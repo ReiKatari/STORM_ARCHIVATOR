@@ -1,4 +1,6 @@
+pub mod arch;
 pub mod arj;
+pub mod containers;
 pub mod cpio;
 pub mod iso9660;
 pub mod rpm;

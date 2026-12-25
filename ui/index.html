@@ -20,132 +20,154 @@
   <div class="resize-grip grip-sw" data-resize="sw"></div>
 
   <div class="app-shell">
-    <!-- Titlebar -->
+    <!-- Canonical Titlebar with Hamburger Sidebar Toggle FIRST (Law 58) -->
     <header class="titlebar">
       <div class="titlebar-left">
+        <button class="tb-icon-btn" id="btnToggleSidebar" type="button" data-i18n-title="tip_toggle_sidebar" data-i18n-aria="tip_toggle_sidebar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
         <img class="title-icon" src="/icon.png" alt="STORM ARCHIVATOR" />
-        <span class="title-text" id="titlebarText">STORM ARCHIVATOR 1.0.0</span>
+        <span class="title-text" id="titlebarText">STORM ARCHIVATOR</span>
         <span class="live-pill">
           <span class="pulse-dot" id="liveDot"></span>
-          <span id="liveStatusText">READY</span>
+          <span id="liveStatusText" data-i18n="status_ready">READY</span>
         </span>
+        <button class="update-pill-btn hidden" id="btnUpdatePill" type="button"></button>
       </div>
       <div class="titlebar-drag" id="titlebarDrag"></div>
       <div class="titlebar-quick">
-        <button class="tb-icon-btn" id="btnTopOpen" title="Open">
+        <button class="tb-icon-btn" id="btnTopOpen" type="button" data-i18n-title="btn_open_arch" data-i18n-aria="btn_open_arch">
           <svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
         </button>
-        <button class="tb-icon-btn" id="btnTopSettings" title="Settings">
+        <button class="tb-icon-btn" id="btnTopFormats" type="button" data-i18n-title="btn_formats_matrix" data-i18n-aria="btn_formats_matrix">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+        </button>
+        <button class="tb-icon-btn" id="btnTopSettings" type="button" data-i18n-title="settings_title" data-i18n-aria="settings_title">
           <svg viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.1H21a2 2 0 1 1 0 4h-.09c-.65.08-1.16.5-1.51 1.1z"/></svg>
         </button>
       </div>
       <div class="win-controls">
-        <button class="win-btn" id="btnWinMin" aria-label="Minimize">
+        <button class="win-btn" id="btnWinMin" type="button" data-i18n-aria="tip_minimize" data-i18n-title="tip_minimize">
           <svg viewBox="0 0 12 12"><line x1="1" y1="6" x2="11" y2="6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
         </button>
-        <button class="win-btn" id="btnWinMax" aria-label="Maximize">
+        <button class="win-btn" id="btnWinMax" type="button" data-i18n-aria="tip_maximize" data-i18n-title="tip_maximize">
           <svg viewBox="0 0 12 12"><rect x="1.8" y="1.8" width="8.4" height="8.4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
         </button>
-        <button class="win-btn close" id="btnWinClose" aria-label="Close">
+        <button class="win-btn close" id="btnWinClose" type="button" data-i18n-aria="tip_close" data-i18n-title="tip_close">
           <svg viewBox="0 0 12 12"><path d="M2.2 2.2L9.8 9.8M9.8 2.2L2.2 9.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
       </div>
     </header>
 
     <div class="workspace">
-      <!-- Sidebar with unique colored SVG icons (zero duplicates) -->
-      <aside class="sidebar">
+      <aside class="sidebar" id="sidebar">
         <div class="brand-hero">
           <img src="/icon.png" alt="STORM ARCHIVATOR" />
           <div>
-            <div class="brand-name"><span class="acc">STORM</span> ARCHIVATOR</div>
+            <div class="brand-name"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
             <div class="brand-sub" data-i18n="app_subtitle">Hyper-Speed Rust Archiver</div>
           </div>
         </div>
 
         <div class="nav-section" data-i18n="sec_main">WORKSPACE</div>
-        <button class="nav-pill active" data-view="explorer">
+        <button class="nav-pill active" data-view="explorer" type="button">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></svg></span>
           <span data-i18n="nav_explorer">Archive Explorer</span>
         </button>
-        <button class="nav-pill" data-view="pack">
+        <button class="nav-pill" data-view="pack" type="button">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
-          <span data-i18n="nav_pack">Quick Pack (.zip)</span>
+          <span data-i18n="nav_pack">Quick Pack</span>
         </button>
-        <button class="nav-pill" data-view="tasks">
+        <button class="nav-pill" data-view="tasks" type="button">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
           <span data-i18n="nav_tasks">Tasks and Speed</span>
           <span class="nav-badge hidden" id="activeJobsBadge">0</span>
         </button>
 
         <div class="nav-section" data-i18n="sec_tools">POWER TOOLS</div>
-        <button class="nav-pill" data-view="convert">
+        <button class="nav-pill" data-view="convert" type="button">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg></span>
           <span data-i18n="nav_convert">Batch Converter</span>
         </button>
-        <button class="nav-pill" data-view="tools">
+        <button class="nav-pill" data-view="tools" type="button">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
-          <span data-i18n="nav_tools">Hash and Repair</span>
+          <span data-i18n="nav_tools">Tools and Compare</span>
         </button>
-        <button class="nav-pill" data-view="benchmark">
+        <button class="nav-pill" data-view="benchmark" type="button">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#06b6d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg></span>
           <span data-i18n="nav_bench">Speed Benchmark</span>
         </button>
-        <button class="nav-pill" data-view="guide">
+        <button class="nav-pill" data-view="guide" type="button">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
           <span data-i18n="nav_guide">Guide</span>
         </button>
 
+        <!-- Canonical Sidebar Telemetry Card (Law 58) -->
         <div class="sidebar-footer">
-          <div class="mini-stat"><span data-i18n="sys_cores">CPU Threads</span><strong class="mono" id="statCores">-</strong></div>
-          <div class="mini-stat"><span data-i18n="sys_formats">Formats</span><strong class="mono" id="statFormats">60+</strong></div>
-          <div class="mini-stat"><span data-i18n="sys_profile">Engine Mode</span><strong id="statProfile">Balanced</strong></div>
+          <div class="sidebar-status-card">
+            <div class="sidebar-status-row"><span data-i18n="sys_ram">RAM</span><strong class="tabular" id="statRam">0</strong></div>
+            <div class="sidebar-status-row"><span data-i18n="sys_cores">CPU Threads</span><strong class="tabular" id="statCores">-</strong></div>
+            <div class="sidebar-status-row"><span data-i18n="sys_formats">Formats</span><strong class="tabular" id="statFormats">160+</strong></div>
+            <div class="sidebar-status-row"><span data-i18n="sys_profile">Engine Mode</span><strong id="statProfile">-</strong></div>
+          </div>
         </div>
       </aside>
 
-      <!-- Views Container -->
       <main class="content">
         <!-- 1. Archive Explorer -->
         <section class="view-pane" id="view-explorer">
           <div class="view-header">
             <div>
               <div class="view-title" id="expTitle" data-i18n="exp_title">Archive Explorer</div>
-              <div class="view-sub" id="expSub" data-i18n="exp_sub">Open any archive or drag and drop files right into this window</div>
+              <div class="view-sub" id="expSub" data-i18n="exp_sub">Open any archive or drag and drop files into this window</div>
             </div>
             <div class="toolbar">
-              <button class="btn-3d primary" id="btnOpenArch" data-i18n="btn_open_arch">Open Archive</button>
-              <button class="btn-3d emerald hidden" id="btnExtractSmart" data-i18n="btn_smart_extract">Smart Extract</button>
-              <button class="btn-3d hidden" id="btnExtractTo" data-i18n="btn_extract_to">Extract To...</button>
-              <button class="btn-3d hidden" id="btnTestArch" data-i18n="btn_test">Test CRC</button>
-              <button class="btn-3d hidden" id="btnAddEntry" data-i18n="btn_add_files">Add Files</button>
-              <button class="btn-3d danger hidden" id="btnDelEntry" data-i18n="btn_delete">Delete</button>
+              <button class="btn-3d primary sm" id="btnOpenArch" type="button" data-i18n="btn_open_arch">Open Archive</button>
+              <button class="btn-3d emerald sm hidden" id="btnExtractSmart" type="button" data-i18n="btn_smart_extract">Smart Extract</button>
+              <button class="btn-3d sm hidden" id="btnExtractTo" type="button" data-i18n="btn_extract_to">Extract To...</button>
+              <button class="btn-3d sm hidden" id="btnTestArch" type="button" data-i18n="btn_test">Test CRC</button>
+              <button class="btn-3d sm hidden" id="btnAnalyzeArch" type="button" data-i18n="btn_analyze">Analyze</button>
+              <button class="btn-3d sm hidden" id="btnScanArch" type="button" data-i18n="btn_scan_av">Scan AV</button>
+              <button class="btn-3d sm hidden" id="btnCommentArch" type="button" data-i18n="btn_comment">Comment</button>
+              <button class="btn-3d sm hidden" id="btnRenameEntry" type="button" data-i18n="btn_rename">Rename</button>
+              <button class="btn-3d sm hidden" id="btnAddEntry" type="button" data-i18n="btn_add_files">Add Files</button>
+              <button class="btn-3d danger sm hidden" id="btnDelEntry" type="button" data-i18n="btn_delete">Delete</button>
             </div>
           </div>
 
           <div class="drop-zone" id="expEmpty">
             <svg viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <h2 data-i18n="empty_heading">Drop Archive or Folder Here</h2>
-            <p data-i18n="empty_desc">Instant zero-copy browsing and parallel SIMD extraction across ZIP, 7Z, RAR5, TAR.ZST, TAR.GZ, TAR.XZ, BZ2, LZ4, BROTLI, CAB, ISO, DEB, RPM, CPIO, LHA, ARJ, MSI, WIM, DMG, and multi-volume split archives.</p>
+            <p data-i18n="empty_desc">Instant browsing and parallel extraction across 160+ formats: ZIP, 7Z, RAR5, ARCH, ARC, TAR.ZST, ASAR, VPK, PAK, WAD, BSA, PHAR, CAB, ISO, DEB, RPM, WIM, DMG, VHDX, and split volumes.</p>
             <div class="toolbar">
-              <button class="btn-3d primary" id="btnEmptyOpen" data-i18n="btn_open_arch">Open Archive</button>
-              <button class="btn-3d" id="btnEmptyPack" data-i18n="btn_create_new">Create Archive (.zip)</button>
+              <button class="btn-3d primary" id="btnEmptyOpen" type="button" data-i18n="btn_open_arch">Open Archive</button>
+              <button class="btn-3d" id="btnEmptyPack" type="button" data-i18n="btn_create_new">Create Archive</button>
+              <button class="btn-3d" id="btnEmptyFormats" type="button" data-i18n="btn_formats_matrix">Formats (160+)</button>
             </div>
             <div class="format-chips" id="recentChips"></div>
           </div>
 
-          <div id="expLoaded" class="hidden" style="display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;">
+          <div id="expLoaded" class="hidden" style="display:flex;flex-direction:column;gap:9px;flex:1;min-height:0;">
             <div class="stats-row">
               <div class="stat-card"><span class="stat-label" data-i18n="col_format">FORMAT</span><span class="stat-val" id="archFmt">-</span><span class="stat-hint mono" id="archLoadMs">-</span></div>
-              <div class="stat-card"><span class="stat-label" data-i18n="stat_files">FILES</span><span class="stat-val tabular" id="archFiles">0</span><span class="stat-hint" id="archDirs">0 dirs</span></div>
-              <div class="stat-card"><span class="stat-label" data-i18n="stat_unpacked">ORIGINAL SIZE</span><span class="stat-val tabular" id="archUncomp">0 B</span><span class="stat-hint" id="archPacked">0 B packed</span></div>
+              <div class="stat-card"><span class="stat-label" data-i18n="stat_files">FILES</span><span class="stat-val tabular" id="archFiles">0</span><span class="stat-hint" id="archDirs">-</span></div>
+              <div class="stat-card"><span class="stat-label" data-i18n="stat_unpacked">ORIGINAL SIZE</span><span class="stat-val tabular" id="archUncomp">-</span><span class="stat-hint" id="archPacked">-</span></div>
               <div class="stat-card"><span class="stat-label" data-i18n="stat_ratio">RATIO</span><span class="stat-val tabular" id="archRatio">0%</span><span class="stat-hint" id="archEnc">UTF-8</span></div>
             </div>
 
             <div class="toolbar" style="justify-content:space-between;">
-              <input class="storm-input" id="expSearch" style="width:280px;" placeholder="Filter archive entries..." data-i18n-ph="ph_filter" />
+              <div class="toolbar">
+                <input class="storm-input" id="expSearch" style="width:240px;" data-i18n-ph="ph_filter" />
+                <div class="breadcrumbs" id="expCrumbs"></div>
+              </div>
               <div class="toolbar">
                 <div class="storm-dd" id="ddEncoding" style="min-width:165px;"></div>
-                <input class="storm-input" id="expPassword" type="password" style="width:170px;" placeholder="Archive password..." data-i18n-ph="ph_password" />
+                <input class="storm-input" id="expPassword" type="password" style="width:155px;" data-i18n-ph="ph_password" />
+                <button class="btn-3d sm" id="btnTryVault" type="button" data-i18n="btn_try_vault">Vault Unlock</button>
               </div>
             </div>
 
@@ -171,7 +193,7 @@
                   <strong style="font-size:12.5px;" data-i18n="preview_title">Quick Preview</strong>
                   <span class="pill-tag mono" id="previewMeta">-</span>
                 </div>
-                <div class="preview-body" id="previewBody" data-i18n="preview_hint">Select any file in the archive to preview text, images, or hex dump instantly.</div>
+                <div class="preview-body" id="previewBody" data-i18n="preview_hint"></div>
               </div>
             </div>
           </div>
@@ -182,28 +204,28 @@
           <div class="view-header">
             <div>
               <div class="view-title" data-i18n="pack_title">Quick Pack and File Browser</div>
-              <div class="view-sub" data-i18n="pack_sub">Default .zip uses HyperZIP parallel striped DEFLATE with SIMD AVX2 and Smart Auto-Store</div>
+              <div class="view-sub" data-i18n="pack_sub">HyperZIP v2 overlapped 3-stage pipeline with adaptive stored stripes and multi-point entropy probe</div>
             </div>
             <div class="toolbar">
-              <button class="btn-3d" id="btnPackAddFiles" data-i18n="btn_add_files">Add Files</button>
-              <button class="btn-3d" id="btnPackAddFolder" data-i18n="btn_add_folder">Add Folder</button>
-              <button class="btn-3d danger sm" id="btnPackClear" data-i18n="btn_clear">Clear</button>
+              <button class="btn-3d sm" id="btnPackAddFiles" type="button" data-i18n="btn_add_files">Add Files</button>
+              <button class="btn-3d sm" id="btnPackAddFolder" type="button" data-i18n="btn_add_folder">Add Folder</button>
+              <button class="btn-3d danger sm" id="btnPackClear" type="button" data-i18n="btn_clear">Clear</button>
             </div>
           </div>
 
           <div class="pack-grid">
-            <div class="card" style="display:flex;flex-direction:column;gap:10px;min-height:0;">
+            <div class="card" style="display:flex;flex-direction:column;gap:9px;min-height:0;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <strong data-i18n="pack_sources">Selected Sources</strong>
                 <span class="pill-tag tabular" id="packCount">0</span>
               </div>
               <div class="source-list" id="packSourcesList"></div>
-              <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;min-height:210px;max-height:270px;">
-                <div style="display:flex;align-items:center;gap:8px;">
-                  <div class="storm-dd" id="ddDrive" style="min-width:95px;width:95px;"></div>
+              <div style="border-top:1px solid var(--border);padding-top:9px;display:flex;flex-direction:column;gap:7px;min-height:205px;max-height:260px;">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <div class="storm-dd" id="ddDrive" style="min-width:90px;width:90px;"></div>
                   <input class="storm-input mono" id="fsPathInput" style="flex:1;" />
-                  <button class="btn-3d sm" id="btnFsUp">..</button>
-                  <button class="btn-3d sm primary" id="btnFsAddSel" data-i18n="btn_add_sel">+ Queue</button>
+                  <button class="btn-3d sm" id="btnFsUp" type="button">..</button>
+                  <button class="btn-3d sm primary" id="btnFsAddSel" type="button" data-i18n="btn_add_sel">+ Queue</button>
                 </div>
                 <div class="table-wrap" style="flex:1;">
                   <table class="storm-table">
@@ -219,7 +241,7 @@
                 <label data-i18n="lbl_out_path">Output Archive Path</label>
                 <div style="display:flex;gap:6px;">
                   <input class="storm-input mono" id="packOutPath" style="flex:1;" placeholder="C:\path\archive.zip" />
-                  <button class="btn-3d sm" id="btnPickOut">...</button>
+                  <button class="btn-3d sm" id="btnPickOut" type="button">...</button>
                 </div>
               </div>
               <div class="form-2col">
@@ -234,6 +256,7 @@
               </div>
               <div class="form-row">
                 <label><span data-i18n="lbl_level">Compression Level</span>: <strong class="mono" id="packLevelLbl">3</strong></label>
+                <div class="preset-pills" id="levelPresets"></div>
                 <input type="range" class="storm-range" id="packLevel" min="0" max="6" value="3" />
               </div>
               <div class="form-2col">
@@ -247,23 +270,31 @@
                 </div>
               </div>
               <div class="form-row">
-                <label data-i18n="lbl_password">Encryption Password (Optional AES-256)</label>
-                <input class="storm-input" id="packPassword" type="password" placeholder="Leave empty for unencrypted" data-i18n-ph="ph_opt_pass" />
+                <label data-i18n="lbl_password">Encryption Password</label>
+                <div style="display:flex;gap:6px;">
+                  <input class="storm-input" id="packPassword" type="password" style="flex:1;" data-i18n-ph="ph_opt_pass" />
+                  <button class="btn-3d sm" id="btnGenPass" type="button" data-i18n="btn_gen_pass">Gen</button>
+                </div>
               </div>
               <div class="form-row">
-                <label data-i18n="lbl_excludes">Exclude Patterns (comma-separated)</label>
+                <label data-i18n="lbl_excludes">Exclude Patterns</label>
                 <input class="storm-input mono" id="packExcludes" placeholder="*.tmp, node_modules/, .git/" />
               </div>
               <div class="form-row">
                 <label data-i18n="lbl_comment">Archive Comment</label>
                 <input class="storm-input" id="packComment" />
               </div>
-              <div style="display:flex;flex-direction:column;gap:8px;margin:10px 0 14px;">
-                <label class="storm-check"><input type="checkbox" id="chkAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store">Smart Auto-Store (skip compressed media/JPEG/MP4)</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkAes256" checked /><span class="box"></span><span data-i18n="opt_aes256">AES-256 encryption</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkEncHdr" /><span class="box"></span><span data-i18n="opt_enc_hdr">Encrypt filenames (7z / RAR)</span></label>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px 10px;margin:8px 0 13px;">
+                <label class="storm-check"><input type="checkbox" id="chkAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store_short">Smart Auto-Store</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkAes256" checked /><span class="box"></span><span data-i18n="opt_aes256">AES-256</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkSolid" /><span class="box"></span><span data-i18n="opt_solid">Solid (7z)</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkEncHdr" /><span class="box"></span><span data-i18n="opt_enc_hdr">Encrypt filenames</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkVerifyAfter" /><span class="box"></span><span data-i18n="opt_verify_pack">Verify after pack</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkSeparate" /><span class="box"></span><span data-i18n="opt_separate">Separate archives</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkSfx" /><span class="box"></span><span data-i18n="opt_sfx">Create SFX (.exe)</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkDelSrc" /><span class="box"></span><span data-i18n="opt_del_src">Delete sources</span></label>
               </div>
-              <button class="btn-3d primary" id="btnStartPack" style="width:100%;height:42px;font-size:13.5px;" data-i18n="btn_start_pack">Pack Archive Now</button>
+              <button class="btn-3d primary full-width" id="btnStartPack" type="button" style="height:40px;font-size:13.5px;" data-i18n="btn_start_pack">Pack Archive Now</button>
             </div>
           </div>
         </section>
@@ -273,18 +304,19 @@
           <div class="view-header">
             <div>
               <div class="view-title" data-i18n="tasks_title">Multitasking Queue and Live Speed</div>
-              <div class="view-sub" data-i18n="tasks_sub">Concurrent parallel jobs with pause, resume, low-RAM backpressure, and real-time MB/s telemetry</div>
+              <div class="view-sub" data-i18n="tasks_sub">Concurrent jobs with pause, resume, backpressure, and real-time telemetry</div>
             </div>
             <div class="toolbar">
-              <button class="btn-3d sm" id="btnPauseAll" data-i18n="btn_pause_all">Pause All</button>
-              <button class="btn-3d sm" id="btnResumeAll" data-i18n="btn_resume_all">Resume All</button>
-              <button class="btn-3d sm danger" id="btnClearJobs" data-i18n="btn_clear_done">Clear Done</button>
+              <div class="storm-dd" id="ddPostQueue" style="min-width:165px;"></div>
+              <button class="btn-3d sm" id="btnPauseAll" type="button" data-i18n="btn_pause_all">Pause All</button>
+              <button class="btn-3d sm" id="btnResumeAll" type="button" data-i18n="btn_resume_all">Resume All</button>
+              <button class="btn-3d sm danger" id="btnClearJobs" type="button" data-i18n="btn_clear_done">Clear Done</button>
             </div>
           </div>
           <div class="card chart-card">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong data-i18n="chart_speed">Live Throughput (MB/s)</strong>
-              <span class="pill-tag mono" id="chartPeakLbl">0 MB/s</span>
+              <strong data-i18n="chart_speed">Live Throughput</strong>
+              <span class="pill-tag mono" id="chartPeakLbl">0</span>
             </div>
             <canvas id="speedChart"></canvas>
           </div>
@@ -296,56 +328,103 @@
           <div class="view-header">
             <div>
               <div class="view-title" data-i18n="conv_title">Batch Archive Converter</div>
-              <div class="view-sub" data-i18n="conv_sub">Convert multiple RAR, 7Z, TAR.GZ, LHA, CAB, or ISO archives into ultra-fast .zip / .7z / .tar.zst</div>
+              <div class="view-sub" data-i18n="conv_sub">Convert multiple archives into fast .zip / .7z / .tar.zst / .asar / .pak</div>
             </div>
           </div>
           <div class="card" style="display:flex;flex-direction:column;gap:12px;">
             <div class="form-row">
-              <label data-i18n="lbl_conv_list">Archive Paths (one per line)</label>
-              <textarea class="storm-input mono" id="convPaths" style="height:140px;padding:10px;resize:vertical;" placeholder="C:\path\old1.rar&#10;C:\path\old2.7z"></textarea>
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <label data-i18n="lbl_conv_list">Archive Paths</label>
+                <button class="btn-3d sm" id="btnPickConvFiles" type="button" data-i18n="btn_browse">Browse...</button>
+              </div>
+              <textarea class="storm-input mono" id="convPaths" style="height:140px;padding:10px;resize:vertical;" data-i18n-ph="ph_conv_list"></textarea>
             </div>
             <div class="form-2col">
               <div class="form-row">
                 <label data-i18n="lbl_conv_out">Target Output Folder</label>
-                <input class="storm-input mono" id="convOutDir" placeholder="C:\output" />
+                <div style="display:flex;gap:6px;">
+                  <input class="storm-input mono" id="convOutDir" style="flex:1;" data-i18n-ph="ph_out_dir" />
+                  <button class="btn-3d sm" id="btnPickConvOut" type="button">...</button>
+                </div>
               </div>
               <div class="form-row">
                 <label data-i18n="lbl_format">Target Format</label>
                 <div class="storm-dd" id="ddConvFormat" style="width:100%;"></div>
               </div>
             </div>
-            <button class="btn-3d primary" id="btnStartConvert" style="align-self:flex-start;" data-i18n="btn_convert_now">Convert All Archives</button>
+            <button class="btn-3d primary" id="btnStartConvert" type="button" style="align-self:flex-start;" data-i18n="btn_convert_now">Convert All Archives</button>
           </div>
         </section>
 
-        <!-- 5. Tools: Multi-Hash, Repair, Split/Join -->
+        <!-- 5. Tools: Multi-Hash, Repair, Split/Join & Archive Compare -->
         <section class="view-pane hidden" id="view-tools">
           <div class="view-header">
             <div>
-              <div class="view-title" data-i18n="tools_title">Integrity Hash, Repair and Split Volumes</div>
-              <div class="view-sub" data-i18n="tools_sub">Single-pass SIMD CRC32, MD5, SHA-1, SHA-256, SHA-512, BLAKE3, ZIP recovery, and volume splitting</div>
+              <div class="view-title" data-i18n="tools_title">Hash, Repair, Split and Archive Diff</div>
+              <div class="view-sub" data-i18n="tools_sub">Single-pass SIMD hashes, ZIP recovery, volume splitting, and archive comparison</div>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;overflow-y:auto;padding-right:12px;">
-            <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:13px;overflow-y:auto;padding-right:12px;">
+            <div class="card" style="display:flex;flex-direction:column;gap:9px;">
               <strong data-i18n="hash_title">Multi-Hash Calculator</strong>
-              <input class="storm-input mono" id="hashFilePath" placeholder="C:\path\file.zip" />
-              <button class="btn-3d primary sm" id="btnCalcHash" data-i18n="btn_calc_hash">Compute All Hashes</button>
-              <div class="preview-body mono" id="hashOutput" style="min-height:175px;">-</div>
-            </div>
-            <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-              <strong data-i18n="repair_title">ZIP Recovery and Repair</strong>
-              <input class="storm-input mono" id="repSrcPath" placeholder="Damaged .zip path" />
-              <input class="storm-input mono" id="repOutPath" placeholder="Recovered .zip output path" />
-              <button class="btn-3d emerald sm" id="btnRepairZip" data-i18n="btn_repair">Repair Archive</button>
-              <strong style="margin-top:8px;" data-i18n="split_title">Split / Join Multi-Volume Files</strong>
-              <div style="display:flex;gap:8px;">
-                <input class="storm-input mono" id="splitSrcPath" style="flex:1;" placeholder="File or .001 path" />
-                <input class="storm-input mono" id="splitVolMb" type="number" style="width:86px;" value="100" />
+              <div style="display:flex;gap:6px;">
+                <input class="storm-input mono" id="hashFilePath" style="flex:1;" data-i18n-ph="ph_file_path" />
+                <button class="btn-3d sm" id="btnPickHash" type="button">...</button>
               </div>
-              <div style="display:flex;gap:8px;">
-                <button class="btn-3d sm" id="btnSplitNow" data-i18n="btn_split">Split (MB)</button>
-                <button class="btn-3d sm" id="btnJoinNow" data-i18n="btn_join">Join .001</button>
+              <div style="display:flex;gap:6px;">
+                <input class="storm-input mono" id="hashVerifyVal" style="flex:1;" data-i18n-ph="ph_hash_verify" />
+                <button class="btn-3d primary sm" id="btnCalcHash" type="button" data-i18n="btn_calc_hash">Compute</button>
+                <button class="btn-3d sm" id="btnCopyHash" type="button" data-i18n="btn_copy">Copy</button>
+              </div>
+              <div class="preview-body mono" id="hashOutput" style="min-height:138px;">-</div>
+            </div>
+            <div class="card" style="display:flex;flex-direction:column;gap:9px;">
+              <strong data-i18n="repair_title">ZIP Recovery and Repair</strong>
+              <div style="display:flex;gap:6px;">
+                <input class="storm-input mono" id="repSrcPath" style="flex:1;" data-i18n-ph="ph_damaged_zip" />
+                <button class="btn-3d sm" id="btnPickRepSrc" type="button">...</button>
+              </div>
+              <input class="storm-input mono" id="repOutPath" data-i18n-ph="ph_recovered_zip" />
+              <button class="btn-3d emerald sm" id="btnRepairZip" type="button" data-i18n="btn_repair">Repair Archive</button>
+              <strong style="margin-top:6px;" data-i18n="split_title">Split / Join Volumes</strong>
+              <div style="display:flex;gap:6px;">
+                <input class="storm-input mono" id="splitSrcPath" style="flex:1;" data-i18n-ph="ph_split_path" />
+                <button class="btn-3d sm" id="btnPickSplit" type="button">...</button>
+                <input class="storm-input mono" id="splitVolMb" type="number" style="width:76px;" value="100" />
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn-3d sm" id="btnSplitNow" type="button" data-i18n="btn_split">Split</button>
+                <button class="btn-3d sm" id="btnJoinNow" type="button" data-i18n="btn_join">Join</button>
+              </div>
+            </div>
+
+            <!-- Archive Diff / Compare -->
+            <div class="card" style="grid-column:1 / -1;display:flex;flex-direction:column;gap:9px;">
+              <strong data-i18n="diff_title">Archive Compare (Diff)</strong>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;gap:6px;flex:1;min-width:220px;">
+                  <input class="storm-input mono" id="cmpPathA" style="flex:1;" data-i18n-ph="ph_arch_a" />
+                  <button class="btn-3d sm" id="btnPickCmpA" type="button">...</button>
+                </div>
+                <div style="display:flex;gap:6px;flex:1;min-width:220px;">
+                  <input class="storm-input mono" id="cmpPathB" style="flex:1;" data-i18n-ph="ph_arch_b" />
+                  <button class="btn-3d sm" id="btnPickCmpB" type="button">...</button>
+                </div>
+                <button class="btn-3d primary sm" id="btnCompareArch" type="button" data-i18n="btn_compare">Compare</button>
+              </div>
+              <div id="cmpSummary" class="mono" style="font-size:11.8px;color:var(--muted);"></div>
+              <div class="table-wrap" style="max-height:175px;">
+                <table class="storm-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="col_status">STATUS</th>
+                      <th data-i18n="col_name">NAME</th>
+                      <th data-i18n="col_size_a">SIZE A</th>
+                      <th data-i18n="col_size_b">SIZE B</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cmpTableBody"></tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -356,14 +435,14 @@
           <div class="view-header">
             <div>
               <div class="view-title" data-i18n="bench_title">Live Speed Benchmark</div>
-              <div class="view-sub" data-i18n="bench_sub">Real head-to-head throughput test against WinRAR and 7-Zip on a mixed 64 MB corpus</div>
+              <div class="view-sub" data-i18n="bench_sub">Real head-to-head throughput test against WinRAR and 7-Zip</div>
             </div>
-            <button class="btn-3d primary" id="btnRunBench" data-i18n="btn_run_bench">Run Benchmark</button>
+            <button class="btn-3d primary" id="btnRunBench" type="button" data-i18n="btn_run_bench">Run Benchmark</button>
           </div>
           <div class="card" style="height:310px;min-height:310px;overflow:hidden;display:flex;flex-direction:column;">
             <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-bottom:6px;flex-shrink:0;">
-              <strong style="color:var(--text);" data-i18n="bench_chart_lbl">Throughput Comparison (MB/s - higher is faster)</strong>
-              <span data-i18n="bench_legend">Top bar: Pack  |  Bottom bar: Unpack</span>
+              <strong style="color:var(--text);" data-i18n="bench_chart_lbl">Throughput Comparison</strong>
+              <span data-i18n="bench_legend">Top bar: Pack | Bottom bar: Unpack</span>
             </div>
             <canvas id="benchChart" style="width:100%;height:260px;display:block;"></canvas>
           </div>
@@ -371,7 +450,14 @@
             <table class="storm-table">
               <thead>
                 <tr>
-                  <th>ENGINE</th><th>FORMAT</th><th>PROFILE</th><th>SIZE (MB)</th><th>RATIO</th><th>PACK (MB/s)</th><th>UNPACK (MB/s)</th><th>OK</th>
+                  <th data-i18n="bcol_engine">ENGINE</th>
+                  <th data-i18n="col_format">FORMAT</th>
+                  <th data-i18n="bcol_profile">PROFILE</th>
+                  <th data-i18n="bcol_size">SIZE</th>
+                  <th data-i18n="col_ratio">RATIO</th>
+                  <th data-i18n="bcol_pack">PACK</th>
+                  <th data-i18n="bcol_unpack">UNPACK</th>
+                  <th data-i18n="bcol_ok">OK</th>
                 </tr>
               </thead>
               <tbody id="benchTableBody"></tbody>
@@ -392,61 +478,72 @@
       </main>
     </div>
 
+    <!-- Canonical Unified 3-Zone Statusbar Footer (Law 58) -->
     <footer class="statusbar">
-      <div class="status-group">
-        <span id="statusMain">STORM ARCHIVATOR</span>
-        <span class="mono" id="statusMode">ZIP DEFAULT</span>
+      <div class="status-zone left">
+        <span class="status-dot" id="footDot"></span>
+        <strong id="footApp">STORM ARCHIVATOR</strong>
+        <span id="footState" data-i18n="status_ready">READY</span>
       </div>
-      <div class="status-group mono">
-        <span id="statusWinrar">WinRAR: -</span>
-        <span id="status7z">7-Zip: -</span>
-        <span id="statusPortable"></span>
+      <div class="status-zone center" id="footContext">-</div>
+      <div class="status-zone right mono">
+        <span id="footRam">RAM: 0</span>
+        <span id="footCpu">CPU: 0%</span>
+        <span id="footMode"></span>
+        <span id="footBridges">-</span>
       </div>
     </footer>
   </div>
 
-  <!-- Resizable Settings Modal (No top-right X because footer Close exists) -->
+  <!-- Canonical Resizable Settings Modal (Laws 28, 51, 57) -->
   <div class="modal-backdrop hidden" id="settingsBackdrop">
-    <div class="modal-card settings-modal" id="settingsModal" style="width:900px;height:640px;">
-      <div class="modal-title" data-i18n="settings_title">Settings</div>
+    <div class="modal-card modal-settings" id="settingsModal" style="width:880px;height:640px;">
+      <div class="m-resize mrg-n" data-mdir="n"></div>
+      <div class="m-resize mrg-s" data-mdir="s"></div>
+      <div class="m-resize mrg-w" data-mdir="w"></div>
+      <div class="m-resize mrg-e" data-mdir="e"></div>
+      <div class="m-resize mrg-se" data-mdir="se"></div>
+      <div class="modal-head">
+        <h3 data-i18n="settings_title">Settings</h3>
+      </div>
       <div class="modal-tabs" id="settingsTabs">
-        <button class="tab-btn active" data-tab="appearance" data-i18n="tab_appearance">Appearance</button>
-        <button class="tab-btn" data-tab="engine" data-i18n="tab_engine">Engine and Speed</button>
-        <button class="tab-btn" data-tab="shell" data-i18n="tab_shell">Windows Shell</button>
-        <button class="tab-btn" data-tab="security" data-i18n="tab_security">Security and Vault</button>
-        <button class="tab-btn" data-tab="about" data-i18n="tab_about">Updates and About</button>
+        <button class="modal-tab active" data-tab="appearance" type="button" data-i18n="tab_appearance">Appearance</button>
+        <button class="modal-tab" data-tab="engine" type="button" data-i18n="tab_engine">Engine and Speed</button>
+        <button class="modal-tab" data-tab="shell" type="button" data-i18n="tab_shell">System Integration</button>
+        <button class="modal-tab" data-tab="security" type="button" data-i18n="tab_security">Security and Vault</button>
+        <button class="modal-tab" data-tab="about" type="button" data-i18n="tab_about">About</button>
       </div>
       <div class="modal-body">
-        <!-- Tab: Appearance -->
+        <!-- 1. Canonical Appearance Tab (100% Identical Across All STORM Apps - Law 57) -->
         <div class="stab-pane" id="stab-appearance">
-          <div class="form-2col">
+          <div class="settings-grid">
             <div class="form-row">
-              <label data-i18n="lbl_lang">Language (OS default)</label>
+              <label data-i18n="lbl_lang">Language</label>
               <div class="storm-dd" id="ddLang" style="width:100%;"></div>
             </div>
             <div class="form-row">
-              <label data-i18n="lbl_font">UI Font</label>
-              <div class="storm-dd" id="ddFont" style="width:100%;"></div>
+              <label data-i18n="lbl_scale">UI Scale</label>
+              <div class="storm-dd" id="ddScale" style="width:100%;"></div>
             </div>
           </div>
           <div class="form-row">
-            <label data-i18n="lbl_theme">Dynamic Theme (9)</label>
-            <div class="theme-grid" id="themeGrid"></div>
+            <label data-i18n="lbl_theme">Theme</label>
+            <div class="theme-chips" id="themeChips"></div>
           </div>
           <div class="form-row">
-            <label data-i18n="lbl_accent">Accent Color (13)</label>
-            <div class="accent-grid" id="accentGrid"></div>
+            <label data-i18n="lbl_accent">Accent Color</label>
+            <div class="accent-dots" id="accentDots"></div>
           </div>
           <div class="form-row">
-            <label><span data-i18n="lbl_scale">UI Scale</span>: <strong class="mono" id="scaleLbl">100%</strong></label>
-            <input type="range" class="storm-range" id="rngScale" min="75" max="150" step="5" value="100" />
+            <label data-i18n="lbl_font">Font</label>
+            <div class="font-pills" id="fontPills"></div>
           </div>
           <label class="storm-check"><input type="checkbox" id="chkCloseToTray" checked /><span class="box"></span><span data-i18n="opt_tray">Minimize to system tray on close</span></label>
         </div>
 
-        <!-- Tab: Engine -->
+        <!-- 2. Engine -->
         <div class="stab-pane hidden" id="stab-engine">
-          <div class="form-2col">
+          <div class="settings-grid">
             <div class="form-row">
               <label data-i18n="lbl_default_fmt">Default Packing Format</label>
               <div class="storm-dd" id="ddDefFormat" style="width:100%;"></div>
@@ -461,93 +558,190 @@
             <input type="range" class="storm-range" id="rngThreads" min="1" max="32" value="4" />
           </div>
           <div class="form-row">
-            <label><span data-i18n="lbl_ram">RAM Buffer Limit (MB)</span>: <strong class="mono" id="ramLbl">256</strong></label>
+            <label><span data-i18n="lbl_ram">RAM Buffer Limit</span>: <strong class="mono" id="ramLbl">256</strong></label>
             <input type="range" class="storm-range" id="rngRam" min="32" max="1024" step="32" value="256" />
           </div>
-          <div style="display:flex;flex-direction:column;gap:9px;margin-top:6px;">
-            <label class="storm-check"><input type="checkbox" id="chkDefAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store">Smart Auto-Store (skip compressed media/JPEG/MP4)</span></label>
-            <label class="storm-check"><input type="checkbox" id="chkDefSmartExt" checked /><span class="box"></span><span data-i18n="opt_smart_ext">Smart Extract (auto-create subfolder when multiple roots)</span></label>
+          <div class="form-row">
+            <label><span data-i18n="lbl_max_jobs">Max Concurrent Jobs</span>: <strong class="mono" id="maxJobsLbl">2</strong></label>
+            <input type="range" class="storm-range" id="rngMaxJobs" min="1" max="8" value="2" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
+            <label class="storm-check"><input type="checkbox" id="chkDefAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store">Smart Auto-Store</span></label>
+            <label class="storm-check"><input type="checkbox" id="chkDefSmartExt" checked /><span class="box"></span><span data-i18n="opt_smart_ext">Smart Extract</span></label>
             <label class="storm-check"><input type="checkbox" id="chkDefVerify" checked /><span class="box"></span><span data-i18n="opt_verify">Hardware CRC32 verification</span></label>
           </div>
         </div>
 
-        <!-- Tab: Windows Shell -->
+        <!-- 3. System Integration & 160+ Associations -->
         <div class="stab-pane hidden" id="stab-shell">
-          <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-            <label class="storm-check"><input type="checkbox" id="chkCtxMenu" /><span class="box"></span><span data-i18n="opt_ctx_menu">Enable Windows Explorer cascading context menu (STORM ARCHIVATOR)</span></label>
-            <div style="font-size:12px;color:var(--muted);" data-i18n="ctx_desc">Adds Open, Smart Extract, Extract Here, Test CRC, Pack to .zip (Turbo), Pack to .7z, and Pack to .tar.zst right into Explorer right-click menu.</div>
+          <div class="card" style="display:flex;flex-direction:column;gap:9px;">
+            <label class="storm-check"><input type="checkbox" id="chkCtxMenu" /><span class="box"></span><span data-i18n="opt_ctx_menu">Enable Explorer context menu</span></label>
+            <div style="font-size:12px;color:var(--muted);" data-i18n="ctx_desc"></div>
           </div>
-          <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+          <div class="card" style="display:flex;flex-direction:column;gap:9px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <strong data-i18n="assoc_title">Archive Format Associations (60+ extensions)</strong>
-              <div style="display:flex;gap:6px;">
-                <button class="btn-3d sm" id="btnAssocRec" data-i18n="btn_rec">Recommended</button>
-                <button class="btn-3d sm" id="btnAssocAll" data-i18n="btn_all">Select All</button>
-                <button class="btn-3d sm danger" id="btnAssocClear" data-i18n="btn_clear">Clear</button>
-                <button class="btn-3d sm primary" id="btnAssocApply" data-i18n="btn_apply">Apply Associations</button>
+              <strong data-i18n="assoc_title">Archive Format Associations</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input class="storm-input" id="assocSearch" style="width:150px;height:30px;" data-i18n-ph="ph_filter" />
+                <button class="btn-3d sm" id="btnShowMatrix" type="button" data-i18n="btn_formats_matrix">Formats (160+)</button>
+                <button class="btn-3d sm" id="btnAssocRec" type="button" data-i18n="btn_rec">Recommended</button>
+                <button class="btn-3d sm" id="btnAssocAll" type="button" data-i18n="btn_all">Select All</button>
+                <button class="btn-3d sm danger" id="btnAssocClear" type="button" data-i18n="btn_clear">Clear</button>
+                <button class="btn-3d sm primary" id="btnAssocApply" type="button" data-i18n="btn_apply">Apply</button>
               </div>
             </div>
             <div class="assoc-grid" id="assocGrid"></div>
           </div>
         </div>
 
-        <!-- Tab: Security -->
+        <!-- 4. Security & DPAPI Vault -->
         <div class="stab-pane hidden" id="stab-security">
           <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-            <strong data-i18n="vault_title">Encrypted Password Vault (Windows DPAPI)</strong>
+            <strong data-i18n="vault_title">Encrypted Password Vault</strong>
             <div style="display:flex;gap:8px;">
-              <input class="storm-input" id="vaultLabel" placeholder="Label" style="flex:1;" />
-              <input class="storm-input" id="vaultPass" type="password" placeholder="Password" style="flex:1;" />
-              <button class="btn-3d primary sm" id="btnVaultAdd" data-i18n="btn_save">Save</button>
+              <input class="storm-input" id="vaultLabel" style="flex:1;" data-i18n-ph="ph_vault_label" />
+              <input class="storm-input" id="vaultPass" type="password" style="flex:1;" data-i18n-ph="ph_vault_pass" />
+              <button class="btn-3d primary sm" id="btnVaultAdd" type="button" data-i18n="btn_save">Save</button>
             </div>
             <div id="vaultList" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
           <div class="card">
-            <label class="storm-check"><input type="checkbox" id="chkDefAes" checked /><span class="box"></span><span data-i18n="opt_aes256">Use AES-256 encryption by default</span></label>
+            <label class="storm-check"><input type="checkbox" id="chkDefAes" checked /><span class="box"></span><span data-i18n="opt_aes256_def">AES-256 default</span></label>
           </div>
         </div>
 
-        <!-- Tab: Updates & About -->
+        <!-- 5. Canonical About Tab (100% Identical Across All STORM Apps - Law 57) -->
         <div class="stab-pane hidden" id="stab-about">
-          <div class="card" style="display:flex;align-items:center;gap:16px;">
-            <img src="/icon.png" style="width:68px;height:68px;border-radius:16px;" alt="logo" />
-            <div style="flex:1;">
-              <div style="font-size:18px;font-weight:800;">STORM ARCHIVATOR</div>
-              <div class="mono" style="color:var(--accent);font-weight:700;" id="aboutVersion">1.0.0</div>
-              <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="aboutSys">-</div>
+          <div style="display:flex;align-items:center;gap:14px;">
+            <img src="/icon.png" style="width:64px;height:64px;border-radius:14px;flex-shrink:0;" alt="STORM ARCHIVATOR" />
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:20px;font-weight:900;"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
+              <div class="tabular" style="font-size:12px;color:var(--muted);margin-top:2px;" id="aboutVersion">1.1.0</div>
+              <p style="font-size:12.5px;color:var(--muted);margin-top:4px;" data-i18n="about_desc"></p>
             </div>
-            <button class="btn-3d primary" id="btnCheckUpdates" data-i18n="btn_check_upd">Check Updates</button>
+            <button class="btn-3d primary" id="btnCheckUpdates" type="button" data-i18n="btn_check_upd">Check Updates</button>
           </div>
-          <div class="card" style="display:flex;gap:10px;flex-wrap:wrap;">
-            <button class="btn-3d sm" id="btnLinkSgw">STORM GAMES WORLD</button>
-            <button class="btn-3d sm" id="btnLinkGh">GitHub</button>
+          <div class="card" style="background:var(--bg-2);font-size:12.2px;line-height:1.6;">
+            <strong style="display:block;margin-bottom:4px;" data-i18n="about_sys_title">System and Engine</strong>
+            <div id="aboutSys" class="mono">-</div>
+          </div>
+          <div class="card" style="background:var(--bg-2);font-size:12.2px;line-height:1.6;">
+            <strong style="display:block;margin-bottom:4px;" data-i18n="ack_title">Acknowledgments</strong>
+            <div>7-Zip, WinRAR / UnRAR, PeaZip, FreeArc, Zstandard, libdeflate, zlib-rs, LZ4, Brotli</div>
+            <div>Rust, tokio, axum, rayon, tao, wry, sevenz-rust2, blake3, memmap2</div>
+            <div>STORM TORRENT, STORM READER, STORM LIMITS - STORM AURORA FLUID</div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+            <button class="btn-3d sm" id="btnLinkSgw" type="button">STORM GAMES WORLD</button>
+            <button class="btn-3d sm" id="btnLinkGh" type="button">GitHub</button>
           </div>
         </div>
       </div>
-      <div class="modal-footer">
-        <button class="btn-3d primary" id="btnSettingsClose" data-i18n="btn_close">Close</button>
+      <div class="modal-foot">
+        <button class="btn-3d primary" id="btnSettingsClose" type="button" data-i18n="btn_close">Close</button>
       </div>
     </div>
   </div>
 
-  <!-- Canonical Update Modal -->
+  <!-- Canonical STORM Update Modal (100% Identical Across All STORM Apps - Laws 53 & 57) -->
   <div class="modal-backdrop hidden" id="updateBackdrop">
-    <div class="modal-card" style="width:560px;">
-      <div class="modal-title" id="updTitle">Update Available</div>
-      <div style="display:flex;align-items:center;justify-content:center;gap:14px;font-size:16px;font-weight:800;" class="mono">
-        <span id="updCurVer">1.0.0</span>
-        <span style="color:var(--accent);">-&gt;</span>
-        <span id="updNewVer" style="color:var(--emerald);">1.0.1</span>
+    <div class="modal-card storm-upd-modal">
+      <div class="storm-upd-head">
+        <div class="storm-upd-icon-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>
+        </div>
+        <div class="storm-upd-title-col">
+          <h3 data-i18n="upd_title">Update Available</h3>
+          <span class="storm-upd-sub">STORM ARCHIVATOR</span>
+        </div>
       </div>
-      <div style="display:flex;justify-content:center;gap:8px;">
-        <button class="btn-3d sm primary" id="btnMirrorSgw">STORM GAMES WORLD</button>
-        <button class="btn-3d sm" id="btnMirrorGh">GitHub</button>
+      <div class="modal-body storm-upd-body">
+        <div class="storm-upd-ver-card">
+          <div class="storm-upd-ver-col">
+            <span class="storm-upd-kicker" data-i18n="upd_current">CURRENT</span>
+            <strong class="storm-upd-ver tabular" id="updCurVer">1.1.0</strong>
+          </div>
+          <div class="storm-upd-arrow">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          </div>
+          <div class="storm-upd-ver-col right">
+            <span class="storm-upd-kicker" data-i18n="upd_new">NEW</span>
+            <strong class="storm-upd-ver accent tabular" id="updNewVer">-</strong>
+          </div>
+        </div>
+        <div class="upd-meta-chips" id="updMetaChips"></div>
+        <div class="upd-md" id="updNotes"></div>
+        <div class="storm-upd-mirrors">
+          <button class="storm-upd-mirror active" id="btnMirrorSgw" type="button">STORM GAMES WORLD</button>
+          <button class="storm-upd-mirror" id="btnMirrorGh" type="button">GitHub</button>
+        </div>
+        <div class="storm-upd-prog hidden" id="updProgWrap">
+          <div class="job-bar"><div id="updProgBar" style="width:0%;"></div></div>
+          <div class="mono" style="font-size:11px;margin-top:4px;text-align:center;" id="updProgTxt">0%</div>
+        </div>
+        <button class="btn-3d primary full-width storm-upd-cta" id="btnUpdInstall" type="button" data-i18n="btn_update">Update</button>
+        <div class="storm-upd-secondary">
+          <button class="btn-3d" id="btnUpdLater" type="button" data-i18n="btn_later">Later</button>
+          <button class="btn-3d" id="btnUpdSkip" type="button" data-i18n="btn_skip">Skip</button>
+        </div>
+        <button class="storm-upd-link-btn" id="btnUpdOpenRel" type="button" data-i18n="btn_open_release">Open Release Page</button>
       </div>
-      <div class="preview-body" id="updNotes" style="max-height:180px;"></div>
-      <div class="modal-footer">
-        <button class="btn-3d primary" id="btnUpdInstall" data-i18n="btn_update">Update</button>
-        <button class="btn-3d" id="btnUpdLater" data-i18n="btn_later">Later</button>
-        <button class="btn-3d" id="btnUpdSkip" data-i18n="btn_skip">Skip</button>
+    </div>
+  </div>
+
+  <!-- Formats Matrix Modal (160+ extensions) -->
+  <div class="modal-backdrop hidden" id="formatsBackdrop">
+    <div class="modal-card" style="width:860px;height:600px;">
+      <div class="modal-head">
+        <h3 data-i18n="formats_modal_title">Supported Formats Matrix</h3>
+        <input class="storm-input" id="fmtMatrixSearch" style="width:220px;height:32px;" data-i18n-ph="ph_filter" />
+      </div>
+      <div class="modal-body">
+        <div class="format-cat-grid" id="formatsMatrixGrid"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-3d primary" id="btnFormatsClose" type="button" data-i18n="btn_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Archive Space & Duplicate Analyzer Modal -->
+  <div class="modal-backdrop hidden" id="analyzeBackdrop">
+    <div class="modal-card" style="width:820px;height:600px;">
+      <div class="modal-head">
+        <h3 data-i18n="analyze_title">Archive Space and Duplicate Analyzer</h3>
+      </div>
+      <div class="modal-body" id="analyzeBody"></div>
+      <div class="modal-foot">
+        <button class="btn-3d primary" id="btnAnalyzeClose" type="button" data-i18n="btn_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Comment Editor Modal -->
+  <div class="modal-backdrop hidden" id="commentBackdrop">
+    <div class="modal-card" style="width:520px;">
+      <div class="modal-head"><h3 data-i18n="comment_title">Archive Comment</h3></div>
+      <div class="modal-body">
+        <textarea class="storm-input mono" id="commentText" style="height:140px;padding:10px;resize:vertical;"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-3d primary" id="btnCommentSave" type="button" data-i18n="btn_save">Save</button>
+        <button class="btn-3d" id="btnCommentClose" type="button" data-i18n="btn_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename Entry Modal -->
+  <div class="modal-backdrop hidden" id="renameBackdrop">
+    <div class="modal-card" style="width:480px;">
+      <div class="modal-head"><h3 data-i18n="rename_title">Rename Archive Entry</h3></div>
+      <div class="modal-body">
+        <input class="storm-input mono" id="renameInput" />
+      </div>
+      <div class="modal-foot">
+        <button class="btn-3d primary" id="btnRenameSave" type="button" data-i18n="btn_save">Save</button>
+        <button class="btn-3d" id="btnRenameClose" type="button" data-i18n="btn_close">Close</button>
       </div>
     </div>
   </div>
@@ -556,7 +750,7 @@
   <div class="drop-overlay hidden" id="dropOverlay">
     <div class="drop-overlay-card">
       <h2 style="font-size:22px;font-weight:800;" data-i18n="drop_overlay_title">Drop to Open or Pack</h2>
-      <p style="color:var(--muted);margin-top:8px;" data-i18n="drop_overlay_sub">Archives open instantly; files and folders queue for HyperZIP packing</p>
+      <p style="color:var(--muted);margin-top:8px;" data-i18n="drop_overlay_sub"></p>
     </div>
   </div>
 

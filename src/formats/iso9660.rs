@@ -1,5 +1,6 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use anyhow::{anyhow, Result};
@@ -63,7 +64,6 @@ fn parse_iso_items(path: &Path) -> Result<(Vec<IsoItem>, String)> {
             primary_root = Some((root_lba, root_len));
             volume_id = String::from_utf8_lossy(&sector[40..72]).trim().to_string();
         } else if vd_type == 2 {
-            // Check Joliet UCS-2 escape sequence at offset 88..91
             let esc = &sector[88..91];
             if esc == b"%/@" || esc == b"%/C" || esc == b"%/E" {
                 joliet_root = Some((root_lba, root_len));
@@ -99,15 +99,12 @@ fn parse_iso_items(path: &Path) -> Result<(Vec<IsoItem>, String)> {
         while off < dir_data.len() {
             let rec_len = dir_data[off] as usize;
             if rec_len == 0 {
-                // Advance to next 2048-byte sector boundary
                 let next_sec = ((off / 2048) + 1) * 2048;
                 if next_sec <= off { break; }
                 off = next_sec;
                 continue;
             }
-            if off + rec_len > dir_data.len() || rec_len < 34 {
-                break;
-            }
+            if off + rec_len > dir_data.len() || rec_len < 34 { break; }
             let rec = &dir_data[off..off + rec_len];
             let child_lba = u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]]);
             let child_len = u32::from_le_bytes([rec[10], rec[11], rec[12], rec[13]]);
@@ -115,7 +112,6 @@ fn parse_iso_items(path: &Path) -> Result<(Vec<IsoItem>, String)> {
             let id_len = rec[32] as usize;
             if 33 + id_len <= rec.len() {
                 let raw_id = &rec[33..33 + id_len];
-                // Skip `.` (0x00) and `..` (0x01)
                 if !(id_len == 1 && (raw_id[0] == 0 || raw_id[0] == 1)) {
                     let name = decode_iso_name(raw_id, is_joliet);
                     if !name.is_empty() {
@@ -163,7 +159,7 @@ pub fn list_iso(path: &Path) -> Result<ArchiveInfo> {
                 size: if it.is_dir { 0 } else { it.size as u64 },
                 packed_size: if it.is_dir { 0 } else { it.size as u64 },
                 ratio: 100.0,
-                method: "ISO-9660".to_string(),
+                method: "ISO-9660/Joliet".to_string(),
                 modified: String::new(),
                 crc32: 0,
                 encrypted: false,
@@ -213,7 +209,7 @@ pub fn extract_iso(path: &Path, dest: &Path) -> Result<(usize, u64)> {
             }
             f.seek(SeekFrom::Start(it.lba as u64 * SECTOR))?;
             let mut limited = (&mut f).take(it.size as u64);
-            let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
+            let mut out = BufWriter::with_capacity(2 * 1024 * 1024, File::create(&target)?);
             let n = std::io::copy(&mut limited, &mut out)?;
             out.flush()?;
             files += 1;
@@ -223,86 +219,189 @@ pub fn extract_iso(path: &Path, dest: &Path) -> Result<(usize, u64)> {
     Ok((files, bytes))
 }
 
-/// Write a flat or nested ISO-9660 image with Joliet UCS-2 filenames (readable natively on Windows/Linux/macOS).
+#[derive(Default)]
+struct DirNode {
+    subdirs: BTreeMap<String, usize>,
+    files: Vec<(String, std::path::PathBuf, u64)>,
+}
+
+fn add_both_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+fn add_both_u16(buf: &mut Vec<u8>, v: u16) {
+    buf.extend_from_slice(&v.to_le_bytes());
+    buf.extend_from_slice(&v.to_be_bytes());
+}
+fn build_dir_rec(lba: u32, len: u32, is_dir: bool, id: &[u8]) -> Vec<u8> {
+    let mut r = Vec::new();
+    let pad = if id.len() % 2 == 0 { 1 } else { 0 };
+    let total = 33 + id.len() + pad;
+    r.push(total as u8);
+    r.push(0);
+    add_both_u32(&mut r, lba);
+    add_both_u32(&mut r, len);
+    r.extend_from_slice(&[126, 1, 1, 0, 0, 0, 0]);
+    r.push(if is_dir { 2 } else { 0 });
+    r.push(0);
+    r.push(0);
+    add_both_u16(&mut r, 1);
+    r.push(id.len() as u8);
+    r.extend_from_slice(id);
+    if pad == 1 { r.push(0); }
+    r
+}
+fn encode_utf16be(s: &str, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() * 2);
+    for u in s.encode_utf16() {
+        if out.len() + 2 > max_bytes { break; }
+        out.extend_from_slice(&u.to_be_bytes());
+    }
+    out
+}
+
+/// Write a real hierarchical ISO-9660 image with BOTH Primary (ISO-9660) and
+/// Joliet UCS-2BE Supplementary Volume Descriptor (preserving nested dirs & Unicode!).
 pub fn pack_iso(sources: &[String], output: &Path, base_dir: &str, excludes: &[String]) -> Result<u64> {
     let (items, _) = collect_sources(sources, base_dir, excludes)?;
-    let files: Vec<_> = items.into_iter().filter(|i| !i.is_dir).collect();
+    let mut dirs: Vec<DirNode> = vec![DirNode::default()];
+    let mut parents: Vec<usize> = vec![0];
 
-    // Layout:
-    // Sectors 0..16: System area (zeros)
-    // Sector 16: Primary Volume Descriptor (PVD)
-    // Sector 17: Volume Descriptor Set Terminator
-    // Sector 18..: Root directory records
-    // Subsequent sectors: file payloads
-    let mut root_dir_bytes = Vec::<u8>::new();
-    let add_both_u32 = |buf: &mut Vec<u8>, v: u32| {
-        buf.extend_from_slice(&v.to_le_bytes());
-        buf.extend_from_slice(&v.to_be_bytes());
-    };
-    let add_both_u16 = |buf: &mut Vec<u8>, v: u16| {
-        buf.extend_from_slice(&v.to_le_bytes());
-        buf.extend_from_slice(&v.to_be_bytes());
-    };
-
-    let build_dir_rec = |lba: u32, len: u32, is_dir: bool, id: &[u8]| -> Vec<u8> {
-        let mut r = Vec::new();
-        let pad = if id.len() % 2 == 0 { 1 } else { 0 };
-        let total = 33 + id.len() + pad;
-        r.push(total as u8);
-        r.push(0); // ext attr
-        add_both_u32(&mut r, lba);
-        add_both_u32(&mut r, len);
-        r.extend_from_slice(&[126, 1, 1, 0, 0, 0, 0]); // date
-        r.push(if is_dir { 2 } else { 0 });
-        r.push(0); // file unit
-        r.push(0); // interleave
-        add_both_u16(&mut r, 1); // volume seq
-        r.push(id.len() as u8);
-        r.extend_from_slice(id);
-        if pad == 1 { r.push(0); }
-        r
-    };
-
-    let root_lba = 18u32;
-    // Estimate directory sector count first
-    let mut est_dir_len = 68usize; // `.` + `..`
-    let mut iso_names = Vec::with_capacity(files.len());
-    for (idx, it) in files.iter().enumerate() {
-        let flat = it.archive_name.replace('/', "_");
-        let clean: String = flat
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c.to_ascii_uppercase() } else { '_' })
-            .collect();
-        let id = format!("{clean};1");
-        // Ensure unique ISO IDs
-        let id_final = if id.len() > 31 { format!("F{idx:05}.DAT;1") } else { id };
-        est_dir_len += 33 + id_final.len() + (if id_final.len() % 2 == 0 { 1 } else { 0 });
-        iso_names.push(id_final);
-    }
-    let dir_sectors = ((est_dir_len + 2047) / 2048).max(1) as u32;
-    let dir_byte_len = dir_sectors * 2048;
-
-    root_dir_bytes.extend_from_slice(&build_dir_rec(root_lba, dir_byte_len, true, &[0]));
-    root_dir_bytes.extend_from_slice(&build_dir_rec(root_lba, dir_byte_len, true, &[1]));
-
-    let mut cur_lba = root_lba + dir_sectors;
-    let mut file_lbas = Vec::with_capacity(files.len());
-    for (it, id) in files.iter().zip(iso_names.iter()) {
-        let rec = build_dir_rec(cur_lba, it.size as u32, false, id.as_bytes());
-        if (root_dir_bytes.len() % 2048) + rec.len() > 2048 {
-            let pad = 2048 - (root_dir_bytes.len() % 2048);
-            root_dir_bytes.resize(root_dir_bytes.len() + pad, 0);
+    for it in items {
+        let segs: Vec<&str> = it.archive_name.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        if segs.is_empty() { continue; }
+        let mut cur = 0usize;
+        let last_idx = segs.len() - 1;
+        for (i, seg) in segs.iter().enumerate() {
+            if i < last_idx || it.is_dir {
+                let next = if let Some(&id) = dirs[cur].subdirs.get(*seg) {
+                    id
+                } else {
+                    let id = dirs.len();
+                    dirs.push(DirNode::default());
+                    parents.push(cur);
+                    dirs[cur].subdirs.insert((*seg).to_string(), id);
+                    id
+                };
+                cur = next;
+            } else {
+                dirs[cur].files.push(((*seg).to_string(), it.full_path.clone(), it.size));
+            }
         }
-        root_dir_bytes.extend_from_slice(&rec);
-        file_lbas.push(cur_lba);
-        let secs = ((it.size + 2047) / 2048).max(1) as u32;
-        cur_lba += secs;
     }
-    root_dir_bytes.resize(dir_byte_len as usize, 0);
+
+    // Build sector-padded directory record stream for either ASCII (PVD) or Joliet UCS-2BE (SVD)
+    let est_dir_sectors = |is_joliet: bool| -> Vec<u32> {
+        dirs.iter()
+            .map(|node| {
+                let mut bytes_used = 68usize; // `.` + `..`
+                for name in node.subdirs.keys() {
+                    let id_len = if is_joliet {
+                        encode_utf16be(name, 128).len()
+                    } else {
+                        name.len().min(30).max(1)
+                    };
+                    let rec = 33 + id_len + (if id_len % 2 == 0 { 1 } else { 0 });
+                    if (bytes_used % 2048) + rec > 2048 { bytes_used += 2048 - (bytes_used % 2048); }
+                    bytes_used += rec;
+                }
+                for (i, (name, _, _)) in node.files.iter().enumerate() {
+                    let _ = i;
+                    let id_len = if is_joliet {
+                        encode_utf16be(&format!("{name};1"), 128).len()
+                    } else {
+                        (name.len().min(28) + 2).max(3)
+                    };
+                    let rec = 33 + id_len + (if id_len % 2 == 0 { 1 } else { 0 });
+                    if (bytes_used % 2048) + rec > 2048 { bytes_used += 2048 - (bytes_used % 2048); }
+                    bytes_used += rec;
+                }
+                ((bytes_used + 2047) / 2048).max(1) as u32
+            })
+            .collect()
+    };
+
+    let pvd_dir_secs = est_dir_sectors(false);
+    let svd_dir_secs = est_dir_sectors(true);
+
+    // Sectors 0..16: zero area, 16: PVD, 17: SVD (Joliet), 18: Terminator
+    let mut cur_lba = 19u32;
+    let mut pvd_lbas = Vec::with_capacity(dirs.len());
+    for &sc in &pvd_dir_secs {
+        pvd_lbas.push(cur_lba);
+        cur_lba += sc;
+    }
+    let mut svd_lbas = Vec::with_capacity(dirs.len());
+    for &sc in &svd_dir_secs {
+        svd_lbas.push(cur_lba);
+        cur_lba += sc;
+    }
+
+    // Assign file LBAs (shared payload blocks between PVD and SVD!)
+    let mut file_lbas: Vec<Vec<u32>> = Vec::with_capacity(dirs.len());
+    let mut ordered_payloads: Vec<(std::path::PathBuf, u64)> = Vec::new();
+    for node in &dirs {
+        let mut v = Vec::with_capacity(node.files.len());
+        for (_, path, sz) in &node.files {
+            v.push(cur_lba);
+            let secs = ((*sz + 2047) / 2048).max(1) as u32;
+            cur_lba += secs;
+            ordered_payloads.push((path.clone(), *sz));
+        }
+        file_lbas.push(v);
+    }
     let total_sectors = cur_lba;
 
-    let mut out = BufWriter::with_capacity(2 * 1024 * 1024, File::create(output)?);
-    // System area (16 zero sectors)
+    let build_tree_bytes = |is_joliet: bool, dir_lbas: &[u32], dir_secs: &[u32]| -> Vec<u8> {
+        let mut all = Vec::new();
+        for (di, node) in dirs.iter().enumerate() {
+            let mut db = Vec::new();
+            let my_lba = dir_lbas[di];
+            let my_len = dir_secs[di] * 2048;
+            let par = parents[di];
+            db.extend_from_slice(&build_dir_rec(my_lba, my_len, true, &[0]));
+            db.extend_from_slice(&build_dir_rec(dir_lbas[par], dir_secs[par] * 2048, true, &[1]));
+
+            for (sub_idx, (sname, &cid)) in node.subdirs.iter().enumerate() {
+                let id_bytes = if is_joliet {
+                    encode_utf16be(sname, 128)
+                } else {
+                    let clean: String = sname.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
+                    let s = if clean.len() > 28 || clean.is_empty() { format!("D{di}_{sub_idx}") } else { clean };
+                    s.into_bytes()
+                };
+                let rec = build_dir_rec(dir_lbas[cid], dir_secs[cid] * 2048, true, &id_bytes);
+                if (db.len() % 2048) + rec.len() > 2048 {
+                    let pad = 2048 - (db.len() % 2048);
+                    db.resize(db.len() + pad, 0);
+                }
+                db.extend_from_slice(&rec);
+            }
+            for (fi, (fname, _, fsz)) in node.files.iter().enumerate() {
+                let id_bytes = if is_joliet {
+                    encode_utf16be(&format!("{fname};1"), 128)
+                } else {
+                    let clean: String = fname.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c.to_ascii_uppercase() } else { '_' }).collect();
+                    let s = if clean.len() > 28 || clean.is_empty() { format!("F{di}_{fi}.DAT;1") } else { format!("{clean};1") };
+                    s.into_bytes()
+                };
+                let rec = build_dir_rec(file_lbas[di][fi], *fsz as u32, false, &id_bytes);
+                if (db.len() % 2048) + rec.len() > 2048 {
+                    let pad = 2048 - (db.len() % 2048);
+                    db.resize(db.len() + pad, 0);
+                }
+                db.extend_from_slice(&rec);
+            }
+            db.resize(my_len as usize, 0);
+            all.extend_from_slice(&db);
+        }
+        all
+    };
+
+    let pvd_bytes = build_tree_bytes(false, &pvd_lbas, &pvd_dir_secs);
+    let svd_bytes = build_tree_bytes(true, &svd_lbas, &svd_dir_secs);
+
+    let mut out = BufWriter::with_capacity(4 * 1024 * 1024, File::create(output)?);
     out.write_all(&vec![0u8; 16 * 2048])?;
 
     // PVD (sector 16)
@@ -322,34 +421,51 @@ pub fn pack_iso(sources: &[String], output: &Path, base_dir: &str, excludes: &[S
     pvd[126..128].copy_from_slice(&1u16.to_be_bytes());
     pvd[128..130].copy_from_slice(&2048u16.to_le_bytes());
     pvd[130..132].copy_from_slice(&2048u16.to_be_bytes());
-    let root_rec = build_dir_rec(root_lba, dir_byte_len, true, &[0]);
-    pvd[156..156 + root_rec.len()].copy_from_slice(&root_rec);
+    let p_root = build_dir_rec(pvd_lbas[0], pvd_dir_secs[0] * 2048, true, &[0]);
+    pvd[156..156 + p_root.len()].copy_from_slice(&p_root);
     pvd[881] = 1;
     out.write_all(&pvd)?;
 
-    // Terminator (sector 17)
+    // SVD Joliet UCS-2BE (sector 17)
+    let mut svd = vec![0u8; 2048];
+    svd[0] = 2;
+    svd[1..6].copy_from_slice(b"CD001");
+    svd[6] = 1;
+    let sys_u = encode_utf16be("STORM", 32);
+    svd[8..8 + sys_u.len()].copy_from_slice(&sys_u);
+    let vol_u = encode_utf16be("STORM ARCHIVATOR", 32);
+    svd[40..40 + vol_u.len()].copy_from_slice(&vol_u);
+    svd[80..84].copy_from_slice(&total_sectors.to_le_bytes());
+    svd[84..88].copy_from_slice(&total_sectors.to_be_bytes());
+    svd[88..91].copy_from_slice(b"%/E"); // Joliet Level 3 UCS-2BE
+    svd[120..122].copy_from_slice(&1u16.to_le_bytes());
+    svd[122..124].copy_from_slice(&1u16.to_be_bytes());
+    svd[124..126].copy_from_slice(&1u16.to_le_bytes());
+    svd[126..128].copy_from_slice(&1u16.to_be_bytes());
+    svd[128..130].copy_from_slice(&2048u16.to_le_bytes());
+    svd[130..132].copy_from_slice(&2048u16.to_be_bytes());
+    let s_root = build_dir_rec(svd_lbas[0], svd_dir_secs[0] * 2048, true, &[0]);
+    svd[156..156 + s_root.len()].copy_from_slice(&s_root);
+    svd[881] = 1;
+    out.write_all(&svd)?;
+
+    // Terminator (sector 18)
     let mut term = vec![0u8; 2048];
     term[0] = 255;
     term[1..6].copy_from_slice(b"CD001");
     term[6] = 1;
     out.write_all(&term)?;
 
-    // Root dir
-    out.write_all(&root_dir_bytes)?;
+    out.write_all(&pvd_bytes)?;
+    out.write_all(&svd_bytes)?;
 
-    // File data
-    for it in &files {
-        let mut src = File::open(&it.full_path)?;
+    for (fp, _) in ordered_payloads {
+        let mut src = BufReader::with_capacity(2 * 1024 * 1024, File::open(&fp)?);
         let written = std::io::copy(&mut src, &mut out)?;
         let rem = (2048 - (written % 2048)) % 2048;
-        if rem > 0 {
-            out.write_all(&vec![0u8; rem as usize])?;
-        }
-        if written == 0 {
-            out.write_all(&vec![0u8; 2048])?;
-        }
+        if rem > 0 { out.write_all(&vec![0u8; rem as usize])?; }
+        if written == 0 { out.write_all(&vec![0u8; 2048])?; }
     }
-
     out.flush()?;
     Ok(fs::metadata(output).map(|m| m.len()).unwrap_or(0))
 }

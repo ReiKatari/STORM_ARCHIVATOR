@@ -79,6 +79,14 @@ pub struct PackOptions {
     pub excludes: Vec<String>,
     #[serde(default)]
     pub base_dir: String,
+    #[serde(default)]
+    pub delete_sources_after: bool,
+    #[serde(default)]
+    pub verify_after_pack: bool,
+    #[serde(default)]
+    pub sfx: bool,
+    #[serde(default)]
+    pub separate_archives: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +260,10 @@ pub struct AppSettings {
     pub last_dir: String,
     #[serde(default)]
     pub password_vault: Vec<VaultEntry>,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub post_queue_action: String,
 }
 
 impl Default for AppSettings {
@@ -281,6 +293,8 @@ impl Default for AppSettings {
             skipped_version: String::new(),
             last_dir: String::new(),
             password_vault: Vec::new(),
+            sidebar_collapsed: false,
+            post_queue_action: String::new(),
         }
     }
 }
@@ -463,6 +477,8 @@ pub enum UserEvent {
     PickFolderToPack,
     PickExtractDir(String),
     PickOutputArchive(String, String),
+    PickFilesToAddToArchive(String),
+    PickFileForInput(String),
     LaunchUpdate(String),
     CheckUpdateNow,
     ShowInExplorer(String),

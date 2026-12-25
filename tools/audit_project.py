@@ -84,8 +84,52 @@ def check_i18n() -> list[str]:
             issues.append(f"ui/i18n.js has {len(data['langs'])} packs (expected 16)")
         for lang, miss in data["missing"].items():
             issues.append(f"ui/i18n.js [{lang}] missing {len(miss)} keys: {miss[:5]}")
+        # Verify every key referenced in index.html, app.js, charts.js, guide.js exists in en pack
+        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        app = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+        charts = (ROOT / "ui" / "charts.js").read_text(encoding="utf-8")
+        guide = (ROOT / "ui" / "guide.js").read_text(encoding="utf-8")
+        used = set(re.findall(r'data-i18n(?:-(?:ph|title|aria))?="([^"]+)"', html))
+        used |= set(re.findall(r'\bt\("([a-z0-9_]+)"\)', app + "\n" + charts))
+        used |= set(re.findall(r'(?:titleKey|descKey):\s*"([^"]+)"', guide))
+        en_raw = subprocess.run(
+            ["node", "-e",
+             "const fs=require('fs'),vm=require('vm');const code=fs.readFileSync(process.argv[1],'utf8');"
+             "const ctx={window:{},document:{documentElement:{},querySelectorAll:()=>[]}};"
+             "vm.runInNewContext(code.replace('const PACKS = {', 'const PACKS = window.__PACKS = {'),ctx);"
+             "console.log(JSON.stringify(Object.keys(ctx.window.__PACKS.en||{})));",
+             str(ROOT / "ui" / "i18n.js")],
+            capture_output=True, text=True,
+        )
+        if en_raw.returncode == 0 and en_raw.stdout.strip():
+            en_keys = set(json.loads(en_raw.stdout))
+            unmapped = sorted(used - en_keys)
+            if unmapped:
+                issues.append(f"UI references missing i18n keys: {unmapped[:10]}")
     else:
         issues.append(f"ui/i18n.js parity check failed: {res.stderr[:200]}")
+    return issues
+
+
+def check_version_parity() -> list[str]:
+    issues = []
+    cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.M)
+    if not m:
+        return ["Cargo.toml version not found"]
+    ver = m.group(1)
+    csproj = (ROOT / "installer" / "StormArchivator.Installer.csproj").read_text(encoding="utf-8")
+    if f"<Version>{ver}</Version>" not in csproj:
+        issues.append(f"csproj Version mismatch (expected {ver})")
+    prog = (ROOT / "installer" / "Program.cs").read_text(encoding="utf-8")
+    if f'AppVersion = "{ver}"' not in prog:
+        issues.append(f"Program.cs AppVersion mismatch (expected {ver})")
+    man = (ROOT / "installer" / "app.manifest").read_text(encoding="utf-8")
+    if f'version="{ver}.0"' not in man:
+        issues.append(f"app.manifest version mismatch (expected {ver}.0)")
+    ps1 = (ROOT / "tools" / "sign_and_package.ps1").read_text(encoding="utf-8")
+    if f'$Version = "{ver}"' not in ps1:
+        issues.append(f"sign_and_package.ps1 Version mismatch (expected {ver})")
     return issues
 
 
@@ -94,11 +138,12 @@ def main() -> None:
     issues.extend(check_dashes())
     issues.extend(check_readme())
     issues.extend(check_i18n())
+    issues.extend(check_version_parity())
     if issues:
         for i in issues:
             print("[FAIL]", i)
         sys.exit(1)
-    print("[PASS] Zero forbidden dashes, README clean (no version/license/copyright, >=3 screenshots), 16 languages OK.")
+    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK.")
 
 
 if __name__ == "__main__":

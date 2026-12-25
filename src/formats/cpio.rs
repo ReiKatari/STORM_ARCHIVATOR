@@ -165,26 +165,30 @@ pub fn extract_cpio_stream<R: Read>(r: &mut R, dest: &Path) -> Result<(usize, u6
         if name == "TRAILER!!!" { break; }
 
         let is_dir = (mode & 0o170000) == 0o040000;
-        let mut payload = vec![0u8; size as usize];
-        if size > 0 {
-            r.read_exact(&mut payload)?;
-        }
-        if is_newc {
-            let p = pad4(size) as usize;
-            if p > 0 { let mut pad = [0u8; 4]; r.read_exact(&mut pad[..p])?; }
-        }
-
         if let Some(target) = safe_join_extract(dest, &name) {
             if is_dir {
                 let _ = fs::create_dir_all(&target);
+                if size > 0 {
+                    let _ = std::io::copy(&mut r.take(size), &mut std::io::sink())?;
+                }
             } else {
                 if let Some(parent) = target.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                fs::write(&target, &payload)?;
+                let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
+                if size > 0 {
+                    std::io::copy(&mut r.take(size), &mut out)?;
+                }
+                out.flush()?;
                 files += 1;
                 bytes += size;
             }
+        } else if size > 0 {
+            let _ = std::io::copy(&mut r.take(size), &mut std::io::sink())?;
+        }
+        if is_newc {
+            let p = pad4(size) as usize;
+            if p > 0 { let mut pad = [0u8; 4]; r.read_exact(&mut pad[..p])?; }
         }
     }
     Ok((files, bytes))

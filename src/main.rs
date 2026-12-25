@@ -144,11 +144,15 @@ fn maybe_run_cli(args: &[String]) -> Option<i32> {
                 password: String::new(),
                 aes256: true,
                 encrypt_headers: false,
-                solid: false,
+                solid: true,
                 split_mb: 0,
                 comment: String::new(),
                 excludes: Vec::new(),
                 base_dir,
+                delete_sources_after: false,
+                verify_after_pack: false,
+                sfx: false,
+                separate_archives: false,
             };
             let t0 = std::time::Instant::now();
             match pack_archive(&opts, Arc::new(NoopProgress)) {
@@ -403,6 +407,10 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
                 comment: String::new(),
                 excludes: Vec::new(),
                 base_dir: parent.to_string_lossy().to_string(),
+                delete_sources_after: false,
+                verify_after_pack: false,
+                sfx: false,
+                separate_archives: false,
             });
             eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
         }
@@ -430,6 +438,9 @@ fn main() {
     let settings = Arc::new(Mutex::new(storage::load_settings()));
     let (events_tx, _) = broadcast::channel::<String>(128);
     let jobs = JobManager::new(events_tx.clone());
+    if let Ok(s) = settings.lock() {
+        jobs.set_max_concurrent(s.max_concurrent_jobs);
+    }
     let token = web::generate_token();
     let http_client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().unwrap();
     let last_update = Arc::new(Mutex::new(None));
@@ -626,13 +637,57 @@ fn main() {
                     let p2 = proxy.clone();
                     std::thread::spawn(move || {
                         if let Some(f) = rfd::FileDialog::new()
-                            .add_filter("Archives", &["zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "zst", "tzst", "lz4", "br", "cab", "iso", "ar", "deb", "rpm", "cpio", "lzh", "lha", "arj", "xar", "msi", "wim", "chm", "dmg", "001"])
+                            .add_filter("Archives", storm_archivator_core::engine::entropy::ALL_ASSOCIATED_EXTENSIONS)
                             .add_filter("All files", &["*"])
                             .pick_file()
                         {
                             let s = f.to_string_lossy().to_string();
                             let _ = p2.send_event(UserEvent::EvalJs(format!(
                                 "window.__stormOpenArchive && window.__stormOpenArchive({})",
+                                js_escape_json(&json!(s))
+                            )));
+                        }
+                    });
+                }
+                UserEvent::PickFilesToAddToArchive(arch_path) => {
+                    let p2 = proxy.clone();
+                    std::thread::spawn(move || {
+                        if let Some(files) = rfd::FileDialog::new().pick_files() {
+                            let list: Vec<String> = files.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+                            let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                "window.__stormOnAddToArchivePicked && window.__stormOnAddToArchivePicked({}, {})",
+                                js_escape_json(&json!(arch_path)),
+                                js_escape_json(&json!(list))
+                            )));
+                        }
+                    });
+                }
+                UserEvent::PickFileForInput(target_id) => {
+                    let p2 = proxy.clone();
+                    std::thread::spawn(move || {
+                        if target_id == "convOutDir" {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                let s = folder.to_string_lossy().to_string();
+                                let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                    "window.__stormOnFileInputPicked && window.__stormOnFileInputPicked({}, {})",
+                                    js_escape_json(&json!(target_id)),
+                                    js_escape_json(&json!(s))
+                                )));
+                            }
+                        } else if target_id == "convPaths" {
+                            if let Some(files) = rfd::FileDialog::new().pick_files() {
+                                let list: Vec<String> = files.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+                                let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                    "window.__stormOnFileInputPicked && window.__stormOnFileInputPicked({}, {})",
+                                    js_escape_json(&json!(target_id)),
+                                    js_escape_json(&json!(list.join("\n")))
+                                )));
+                            }
+                        } else if let Some(file) = rfd::FileDialog::new().pick_file() {
+                            let s = file.to_string_lossy().to_string();
+                            let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                "window.__stormOnFileInputPicked && window.__stormOnFileInputPicked({}, {})",
+                                js_escape_json(&json!(target_id)),
                                 js_escape_json(&json!(s))
                             )));
                         }

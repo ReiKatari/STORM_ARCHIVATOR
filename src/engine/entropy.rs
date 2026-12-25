@@ -2,16 +2,27 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// Extensions that are almost always already compressed or encrypted.
+use serde::{Deserialize, Serialize};
+
+/// Extensions that are almost always already compressed, encrypted, or packed game assets.
 /// Auto-Store skips pointless CPU deflate and copies them at NVMe wire speed.
 const INCOMPRESSIBLE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "jxl", "webp", "avif", "heic", "heif", "png", "gif", "mp4", "m4v", "mkv",
-    "avi", "mov", "webm", "wmv", "flv", "ts", "mts", "mp3", "m4a", "aac", "ogg", "oga", "opus",
-    "flac", "wma", "zip", "7z", "rar", "gz", "gzip", "tgz", "xz", "txz", "zst", "zstd", "tzst",
-    "bz2", "bzip2", "tbz2", "lz4", "br", "brotli", "lzma", "lz", "cab", "deb", "rpm", "apk",
-    "aab", "ipa", "xpi", "crx", "jar", "war", "ear", "whl", "nupkg", "vsix", "epub", "cbz",
-    "cbr", "docx", "xlsx", "pptx", "odt", "ods", "odp", "woff2", "pdf", "dmg", "zpaq", "arj",
-    "lha", "lzh", "xar", "pkg", "chm", "wim", "esd", "swm", "squashfs",
+    // Images & textures
+    "jpg", "jpeg", "jxl", "webp", "avif", "heic", "heif", "png", "gif", "dds", "ktx2", "bc7", "exr",
+    // Video
+    "mp4", "m4v", "mkv", "avi", "mov", "webm", "wmv", "flv", "ts", "mts", "m2ts", "vob",
+    // Audio
+    "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wma", "wem", "fsb", "bnk",
+    // Archives & packages
+    "zip", "zipx", "7z", "rar", "gz", "gzip", "tgz", "xz", "txz", "zst", "zstd", "tzst",
+    "bz2", "bzip2", "tbz2", "lz4", "br", "brotli", "lzma", "lz", "sz", "cab", "deb", "udeb",
+    "rpm", "apk", "xapk", "apkm", "aab", "ipa", "xpi", "crx", "jar", "war", "ear", "whl",
+    "nupkg", "vsix", "epub", "cbz", "cbr", "cb7", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+    "appx", "msix", "woff2", "pdf", "dmg", "zpaq", "arj", "lha", "lzh", "xar", "pkg", "chm",
+    "wim", "esd", "swm", "squashfs", "ace", "arc", "wrc", "r00", "r01", "z01", "001", "sfx",
+    // Game engines & disk images
+    "pak", "ucas", "utoc", "pck", "vpk", "bsa", "ba2", "arch00", "arch01", "arch05", "arch06",
+    "bundle", "assets", "ress", "asar", "iso", "vmdk", "vhd", "vhdx", "qcow2", "vdi", "sqlite", "db",
 ];
 
 #[inline]
@@ -32,29 +43,90 @@ pub fn shannon_entropy(sample: &[u8]) -> f64 {
     for &b in sample {
         counts[b as usize] += 1;
     }
-    let len = sample.len() as f64;
+    let inv_len = 1.0f64 / sample.len() as f64;
     let mut h = 0.0f64;
     for &c in &counts {
         if c > 0 {
-            let p = c as f64 / len;
+            let p = c as f64 * inv_len;
             h -= p * p.log2();
         }
     }
     h
 }
 
-/// Decide whether to skip compression (store verbatim) for maximum speed.
-/// Returns `true` when Auto-Store believes compression would waste CPU for < 1% gain.
+/// Fast in-memory Auto-Store check for small/medium buffers or stripes.
 pub fn should_auto_store(path: &Path, sample: &[u8]) -> bool {
     if sample.len() < 128 {
         return false;
     }
     let h = shannon_entropy(sample);
     if is_likely_incompressible_ext(path) {
-        // Still allow compression if someone saved a compressible BMP/XML with wrong ext
-        return h > 7.45;
+        return h > 7.20;
     }
-    h > 7.92
+    h > 7.72
+}
+
+/// Multi-point Auto-Store probe for large files (>= 64 KB).
+/// Samples 3 strategic 4 KB windows (15%, 50%, 85%) to avoid uncompressed headers/TOCs at offset 0,
+/// computes median entropy, and runs a 16 KB level-1 trial deflate on borderline files (>= 1 MB).
+pub fn should_auto_store_file(path: &Path, file: &mut File, size: u64) -> bool {
+    if size < 4096 {
+        return false;
+    }
+    let known = is_likely_incompressible_ext(path);
+    if size < 64 * 1024 {
+        let mut s = [0u8; 4096];
+        let n = file.read(&mut s).unwrap_or(0);
+        let _ = file.seek(SeekFrom::Start(0));
+        if n < 128 { return false; }
+        let h = shannon_entropy(&s[..n]);
+        return if known { h > 7.20 } else { h > 7.72 };
+    }
+
+    let offsets = [
+        (size * 15) / 100,
+        (size * 50) / 100,
+        ((size * 85) / 100).min(size.saturating_sub(4096)),
+    ];
+    let mut hs = [0.0f64; 3];
+    let mut buf = [0u8; 4096];
+    for (i, off) in offsets.iter().enumerate() {
+        if file.seek(SeekFrom::Start(*off)).is_ok() {
+            let n = file.read(&mut buf).unwrap_or(0);
+            hs[i] = shannon_entropy(&buf[..n]);
+        }
+    }
+    hs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = hs[1];
+
+    let hard_hit = if known { median > 7.20 } else { median > 7.72 };
+    if hard_hit {
+        let _ = file.seek(SeekFrom::Start(0));
+        return true;
+    }
+
+    // Borderline trial: compress 16 KB at level 1 from the 50% midpoint
+    if size >= 1024 * 1024 && median >= 7.15 {
+        let mid = (size / 2).min(size.saturating_sub(16384));
+        if file.seek(SeekFrom::Start(mid)).is_ok() {
+            let mut trial_in = [0u8; 16384];
+            if file.read_exact(&mut trial_in).is_ok() {
+                if let Some(lvl) = libdeflater::CompressionLvl::new(1).ok() {
+                    let mut comp = libdeflater::Compressor::new(lvl);
+                    let mut trial_out = vec![0u8; comp.deflate_compress_bound(trial_in.len())];
+                    if let Ok(n) = comp.deflate_compress(&trial_in, &mut trial_out) {
+                        let _ = file.seek(SeekFrom::Start(0));
+                        if n as f64 >= trial_in.len() as f64 * 0.96 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = file.seek(SeekFrom::Start(0));
+    false
 }
 
 /// Known archive format identifiers detected by magic bytes or extension.
@@ -94,11 +166,21 @@ pub enum ArchiveFormat {
     Lha,
     Arj,
     Xar,
+    ArchLtar,
+    SeaArc,
+    FreeArc,
+    Asar,
+    Vpk,
+    Pak,
+    Wad,
+    Bsa,
+    Phar,
     Wim,
     Chm,
     Dmg,
     SquashFs,
     Zpaq,
+    SevenZBridge,
     UuEncoded,
     SplitVolume,
     Unknown,
@@ -141,11 +223,21 @@ impl ArchiveFormat {
             Self::Lha => "lzh",
             Self::Arj => "arj",
             Self::Xar => "xar",
+            Self::ArchLtar => "arch",
+            Self::SeaArc => "arc",
+            Self::FreeArc => "arc",
+            Self::Asar => "asar",
+            Self::Vpk => "vpk",
+            Self::Pak => "pak",
+            Self::Wad => "wad",
+            Self::Bsa => "bsa",
+            Self::Phar => "phar",
             Self::Wim => "wim",
             Self::Chm => "chm",
             Self::Dmg => "dmg",
             Self::SquashFs => "squashfs",
             Self::Zpaq => "zpaq",
+            Self::SevenZBridge => "img",
             Self::UuEncoded => "uue",
             Self::SplitVolume => "001",
             Self::Unknown => "unknown",
@@ -188,19 +280,30 @@ impl ArchiveFormat {
             Self::Lha => "LHA / LZH",
             Self::Arj => "ARJ",
             Self::Xar => "XAR / PKG",
+            Self::ArchLtar => "ARCH (Lithtech LTAR)",
+            Self::SeaArc => "SEA ARC",
+            Self::FreeArc => "FreeArc (.arc/.arch)",
+            Self::Asar => "Electron ASAR",
+            Self::Vpk => "Valve VPK",
+            Self::Pak => "Quake PAK",
+            Self::Wad => "Doom WAD",
+            Self::Bsa => "Bethesda BSA/BA2",
+            Self::Phar => "PHP PHAR",
             Self::Wim => "Windows WIM",
             Self::Chm => "Microsoft CHM",
             Self::Dmg => "Apple DMG",
             Self::SquashFs => "SquashFS",
             Self::Zpaq => "ZPAQ",
-            Self::UuEncoded => "UU/XX/B64",
+            Self::SevenZBridge => "Disk / OS / Firmware",
+            Self::UuEncoded => "UU / XX / B64",
             Self::SplitVolume => "Split Volume",
             Self::Unknown => "Unknown",
         }
     }
 }
 
-/// Detect archive format from file extension first (for compound `.tar.*`), then magic bytes.
+/// Detect archive format from compound extensions first, then universal magic-byte sniffing
+/// (so `.arch`, `.bin`, `.dat`, or renamed containers always dispatch to the real engine!).
 pub fn detect_format(path: &Path) -> ArchiveFormat {
     let fname = path
         .file_name()
@@ -239,7 +342,7 @@ pub fn detect_format(path: &Path) -> ArchiveFormat {
     if fname.ends_with(".tar.z") || fname.ends_with(".taz") {
         return ArchiveFormat::TarZ;
     }
-    if fname.ends_with(".deb") {
+    if fname.ends_with(".deb") || fname.ends_with(".udeb") || fname.ends_with(".ipk") || fname.ends_with(".opk") {
         return ArchiveFormat::Deb;
     }
     if fname.ends_with(".rpm") {
@@ -248,8 +351,11 @@ pub fn detect_format(path: &Path) -> ArchiveFormat {
     if fname.ends_with(".001") {
         return ArchiveFormat::SplitVolume;
     }
+    if fname.ends_with(".phar") {
+        return ArchiveFormat::Phar;
+    }
 
-    // Magic byte sniffing overrides misleading extensions (e.g. .bin / .dat / renamed archive)
+    // Universal magic-byte sniffing (handles .arch, .dat, renamed archives, SFX, etc.)
     if let Ok(mut f) = File::open(path) {
         let mut head = [0u8; 512];
         let n = f.read(&mut head).unwrap_or(0);
@@ -266,6 +372,27 @@ pub fn detect_format(path: &Path) -> ArchiveFormat {
         }
         if h.len() >= 8 && &h[0..8] == b"Rar!\x1A\x07\x01\x00" {
             return ArchiveFormat::Rar;
+        }
+        if h.len() >= 4 && &h[0..4] == b"LTAR" {
+            return ArchiveFormat::ArchLtar;
+        }
+        if h.len() >= 4 && &h[0..4] == b"ArC\x01" {
+            return ArchiveFormat::FreeArc;
+        }
+        if h.len() >= 4 && &h[0..4] == b"PACK" {
+            return ArchiveFormat::Pak;
+        }
+        if h.len() >= 4 && &h[0..4] == [0x34, 0x12, 0xAA, 0x55] {
+            return ArchiveFormat::Vpk;
+        }
+        if h.len() >= 4 && (&h[0..4] == b"IWAD" || &h[0..4] == b"PWAD") {
+            return ArchiveFormat::Wad;
+        }
+        if h.len() >= 4 && (&h[0..4] == b"BSA\0" || &h[0..4] == b"BTDX") {
+            return ArchiveFormat::Bsa;
+        }
+        if h.len() >= 16 && u32::from_le_bytes([h[0], h[1], h[2], h[3]]) == 4 && h[16..].windows(8).any(|w| w == b"\"files\":") {
+            return ArchiveFormat::Asar;
         }
         if h.len() >= 4 && &h[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
             return ArchiveFormat::Zst;
@@ -321,7 +448,7 @@ pub fn detect_format(path: &Path) -> ArchiveFormat {
         if h.len() >= 4 && &h[0..4] == b"ITSF" {
             return ArchiveFormat::Chm;
         }
-        if h.len() >= 4 && (&h[0..4] == b"hsqs" || &h[0..4] == b"sqsh") {
+        if h.len() >= 4 && (&h[0..4] == b"hsqs" || &h[0..4] == b"sqsh" || &h[0..4] == b"shsq" || &h[0..4] == b"qshs") {
             return ArchiveFormat::SquashFs;
         }
         if h.len() >= 4 && (&h[0..4] == b"zPQ\x01" || &h[0..4] == b"7kSt") {
@@ -332,6 +459,21 @@ pub fn detect_format(path: &Path) -> ArchiveFormat {
         }
         if h.starts_with(b"begin ") || h.starts_with(b"begin-base64 ") {
             return ArchiveFormat::UuEncoded;
+        }
+        if h.len() >= 8 && &h[0..8] == b"conectix" {
+            return ArchiveFormat::SevenZBridge;
+        }
+        if h.len() >= 8 && &h[0..8] == b"vhdxfile" {
+            return ArchiveFormat::SevenZBridge;
+        }
+        if h.len() >= 4 && &h[0..4] == b"KDMV" {
+            return ArchiveFormat::SevenZBridge;
+        }
+        if h.len() >= 4 && &h[0..4] == [0x51, 0x46, 0x49, 0xFB] {
+            return ArchiveFormat::SevenZBridge;
+        }
+        if h.len() >= 15 && &h[0..2] == [0x1A, 0x01] || (h.len() >= 15 && h[0] == 0x1A && matches!(h[1], 2..=9) && fname.ends_with(".arc")) {
+            return ArchiveFormat::SeaArc;
         }
 
         // ISO-9660 primary volume descriptor signature `CD001` at offset 0x8001
@@ -349,19 +491,31 @@ pub fn detect_format(path: &Path) -> ArchiveFormat {
                     return ArchiveFormat::Dmg;
                 }
             }
+            // Check if PE executable (.exe) is actually a self-extracting ZIP archive (SFX)
+            if h.len() >= 2 && &h[0..2] == b"MZ" && fname.ends_with(".exe") {
+                let tail_len = meta.len().min(65557);
+                if f.seek(SeekFrom::End(-(tail_len as i64))).is_ok() {
+                    let mut tail = vec![0u8; tail_len as usize];
+                    if f.read_exact(&mut tail).is_ok() && tail.windows(4).any(|w| w == b"PK\x05\x06") {
+                        return ArchiveFormat::Zip;
+                    }
+                }
+            }
         }
     }
 
-    // Fallback to extension mapping
+    // Extension fallback (160+ extensions)
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-        "zip" | "zipx" | "jar" | "war" | "ear" | "apk" | "aab" | "ipa" | "xpi" | "crx"
-        | "whl" | "nupkg" | "vsix" | "epub" | "cbz" | "docx" | "xlsx" | "pptx" | "odt"
-        | "ods" | "odp" | "kmz" | "mcpack" | "mcworld" | "pk3" | "pk4" | "fb2z" => ArchiveFormat::Zip,
+        "zip" | "zipx" | "z01" | "jar" | "war" | "ear" | "apk" | "xapk" | "apkm" | "aab" | "ipa"
+        | "xpi" | "crx" | "whl" | "nupkg" | "vsix" | "epub" | "cbz" | "docx" | "dotx" | "xlsx"
+        | "xltx" | "pptx" | "potx" | "odt" | "ods" | "odp" | "odg" | "odf" | "odb" | "oxt"
+        | "kmz" | "mcpack" | "mcworld" | "mcaddon" | "pk3" | "pk4" | "pk7" | "scs" | "love"
+        | "sb3" | "3mf" | "usdz" | "appx" | "msix" | "msixbundle" | "fb2z" => ArchiveFormat::Zip,
         "7z" | "cb7" => ArchiveFormat::SevenZ,
-        "rar" | "cbr" | "r00" => ArchiveFormat::Rar,
-        "tar" | "cbt" => ArchiveFormat::Tar,
+        "rar" | "cbr" | "r00" | "r01" => ArchiveFormat::Rar,
+        "tar" | "cbt" | "ova" | "gem" | "crate" => ArchiveFormat::Tar,
         "zst" | "zstd" => ArchiveFormat::Zst,
-        "gz" | "gzip" => ArchiveFormat::Gz,
+        "gz" | "gzip" | "svgz" => ArchiveFormat::Gz,
         "xz" => ArchiveFormat::Xz,
         "bz2" | "bzip2" => ArchiveFormat::Bz2,
         "lz4" => ArchiveFormat::Lz4,
@@ -374,32 +528,114 @@ pub fn detect_format(path: &Path) -> ArchiveFormat {
         "ar" | "a" | "lib" => ArchiveFormat::Ar,
         "cpio" => ArchiveFormat::Cpio,
         "iso" => ArchiveFormat::Iso,
-        "msi" | "msp" | "cfb" | "ole" | "doc" | "xls" | "ppt" => ArchiveFormat::Cfb,
+        "msi" | "msp" | "msm" | "cfb" | "ole" | "doc" | "xls" | "ppt" | "aaf" => ArchiveFormat::Cfb,
         "lha" | "lzh" => ArchiveFormat::Lha,
-        "arj" => ArchiveFormat::Arj,
-        "xar" | "pkg" => ArchiveFormat::Xar,
-        "wim" | "esd" | "swm" => ArchiveFormat::Wim,
-        "chm" => ArchiveFormat::Chm,
+        "arj" | "a01" => ArchiveFormat::Arj,
+        "xar" | "pkg" | "xip" => ArchiveFormat::Xar,
+        "arch" | "arch00" | "arch01" | "arch05" | "arch06" => ArchiveFormat::ArchLtar,
+        "arc" | "wrc" => ArchiveFormat::FreeArc,
+        "asar" => ArchiveFormat::Asar,
+        "vpk" => ArchiveFormat::Vpk,
+        "pak" => ArchiveFormat::Pak,
+        "wad" => ArchiveFormat::Wad,
+        "bsa" | "ba2" => ArchiveFormat::Bsa,
+        "phar" => ArchiveFormat::Phar,
+        "wim" | "esd" | "swm" | "ppkg" => ArchiveFormat::Wim,
+        "chm" | "chi" | "chq" | "chw" => ArchiveFormat::Chm,
         "dmg" => ArchiveFormat::Dmg,
         "squashfs" | "sfs" | "snap" => ArchiveFormat::SquashFs,
         "zpaq" => ArchiveFormat::Zpaq,
+        "udf" | "img" | "ima" | "vhd" | "vhdx" | "avhdx" | "vmdk" | "vdi" | "qcow" | "qcow2"
+        | "qcow2c" | "apfs" | "hfs" | "hfsx" | "ntfs" | "fat" | "ext" | "ext2" | "ext3" | "ext4"
+        | "cramfs" | "simg" | "mbr" | "gpt" | "apm" | "lpimg" | "nsis" | "hxs" | "hxi" | "hxr"
+        | "hxq" | "hxw" | "lit" | "mslz" | "pmd" | "swf" | "elf" | "macho" | "scap" | "uefif"
+        | "obj" | "ace" | "cba" | "zoo" | "sit" | "dar" | "pea" => ArchiveFormat::SevenZBridge,
         "uu" | "uue" | "xxe" | "b64" | "hqx" => ArchiveFormat::UuEncoded,
         _ => ArchiveFormat::Unknown,
     }
 }
 
-/// Complete list of supported archive extensions for Windows associations & UI matrix.
+/// Complete list of 160+ supported archive, package, disk, firmware & game container extensions.
 pub const ALL_ASSOCIATED_EXTENSIONS: &[&str] = &[
-    "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz2", "tbz",
-    "zst", "zstd", "tzst", "lz4", "tlz4", "br", "tbr", "lzma", "tlz", "lz", "sz", "z",
-    "cab", "iso", "ar", "deb", "rpm", "cpio", "msi", "msp", "lha", "lzh", "arj",
-    "xar", "pkg", "wim", "esd", "swm", "chm", "dmg", "squashfs", "zpaq",
-    "cbz", "cbr", "cb7", "cbt", "jar", "war", "ear", "apk", "xpi", "crx", "whl",
-    "nupkg", "vsix", "epub", "uue", "uu", "xxe", "001",
+    // Core & Multi-codec Archives
+    "zip", "zipx", "z01", "7z", "rar", "r00", "r01", "tar", "ova", "gem", "crate",
+    "gz", "gzip", "tgz", "svgz", "xz", "txz", "bz2", "bzip2", "tbz2", "tbz",
+    "zst", "zstd", "tzst", "lz4", "tlz4", "br", "tbr", "lzma", "tlz", "lz", "sz", "z", "taz",
+    // Classic, .arch & High-Compression Formats
+    "arch", "arch00", "arch01", "arch05", "arch06", "arc", "wrc",
+    "cab", "lha", "lzh", "arj", "a01", "ace", "zoo", "sit", "pea", "dar", "zpaq", "pmd",
+    "uue", "uu", "xxe", "b64", "hqx", "001", "sfx",
+    // Game & App Containers
+    "asar", "vpk", "pak", "wad", "bsa", "ba2", "phar", "pk3", "pk4", "pk7",
+    "mcpack", "mcworld", "mcaddon", "scs", "love", "sb3", "3mf", "usdz",
+    // OS Packages & Installers
+    "ar", "a", "lib", "deb", "udeb", "ipk", "opk", "rpm", "cpio",
+    "msi", "msp", "msm", "cfb", "ole", "xar", "pkg", "xip",
+    "wim", "esd", "swm", "ppkg", "chm", "chi", "chq", "chw",
+    "hxs", "hxi", "hxr", "hxq", "hxw", "lit", "nsis", "mslz",
+    // Disk, VM & Filesystem Images
+    "iso", "udf", "img", "ima", "dmg", "squashfs", "sfs", "snap",
+    "vhd", "vhdx", "avhdx", "vmdk", "vdi", "qcow", "qcow2", "qcow2c",
+    "apfs", "hfs", "hfsx", "ntfs", "fat", "ext", "ext2", "ext3", "ext4",
+    "cramfs", "simg", "mbr", "gpt", "apm", "lpimg",
+    // Firmware & Binary Containers
+    "elf", "macho", "scap", "uefif", "obj", "swf", "flv",
+    // App, Document & Comic Containers (ZIP/RAR/7z/TAR based)
+    "cbz", "cbr", "cb7", "cbt", "cba",
+    "jar", "war", "ear", "apk", "xapk", "apkm", "aab", "ipa", "xpi", "crx",
+    "whl", "nupkg", "vsix", "appx", "msix", "msixbundle", "epub", "fb2z", "kmz",
+    "docx", "dotx", "xlsx", "xltx", "pptx", "potx", "odt", "ods", "odp", "odg", "odf", "odb", "oxt",
 ];
 
 pub const RECOMMENDED_EXTENSIONS: &[&str] = &[
-    "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz2",
-    "zst", "tzst", "lz4", "br", "lzma", "cab", "iso", "lzh", "lha", "arj",
-    "cpio", "deb", "rpm", "wim", "001",
+    "zip", "zipx", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz2",
+    "zst", "tzst", "lz4", "br", "lzma", "arch", "arch00", "arch05", "arc",
+    "cab", "iso", "lzh", "lha", "arj", "cpio", "deb", "rpm", "wim", "asar", "pak", "vpk", "001",
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FormatDescriptor {
+    pub category: String,
+    pub label: String,
+    pub extensions: Vec<String>,
+    pub can_read: bool,
+    pub can_write: bool,
+    pub engine: String,
+}
+
+pub fn format_catalog() -> Vec<FormatDescriptor> {
+    let mk = |cat: &str, label: &str, exts: &[&str], r: bool, w: bool, eng: &str| FormatDescriptor {
+        category: cat.to_string(),
+        label: label.to_string(),
+        extensions: exts.iter().map(|s| s.to_string()).collect(),
+        can_read: r,
+        can_write: w,
+        engine: eng.to_string(),
+    };
+    vec![
+        mk("core", "ZIP / ZIP64 (HyperZIP v2)", &["zip", "zipx", "z01", "sfx"], true, true, "native"),
+        mk("core", "7-Zip (LZMA2/Zstd/PPMd)", &["7z", "cb7"], true, true, "native"),
+        mk("core", "RAR / RAR4 / RAR5", &["rar", "r00", "r01", "cbr"], true, false, "native"),
+        mk("core", "TAR & Streams", &["tar", "tar.zst", "tzst", "tar.gz", "tgz", "tar.xz", "txz", "tar.bz2", "tbz2", "tbz", "tar.lz4", "tlz4", "tar.br", "tbr", "tar.sz", "tar.lzma", "tlz", "tar.lz", "tar.z", "taz", "ova", "gem", "crate"], true, true, "native"),
+        mk("core", "Single-File Codecs", &["zst", "zstd", "gz", "gzip", "svgz", "xz", "bz2", "bzip2", "lz4", "br", "brotli", "lzma", "lz", "sz", "z", "pmd"], true, true, "native"),
+        mk("classic", "ARCH / Lithtech LTAR", &["arch", "arch00", "arch01", "arch05", "arch06"], true, false, "native"),
+        mk("classic", "ARC / FreeArc", &["arc", "wrc"], true, false, "native+bridge"),
+        mk("classic", "Microsoft CAB", &["cab"], true, true, "native"),
+        mk("classic", "LHA / LZH / ARJ", &["lha", "lzh", "arj", "a01"], true, false, "native"),
+        mk("classic", "Legacy / Text Encodings", &["uue", "uu", "xxe", "b64", "hqx", "ace", "cba", "zoo", "sit", "pea", "dar", "zpaq", "001"], true, false, "native+bridge"),
+        mk("games", "Electron ASAR", &["asar"], true, true, "native"),
+        mk("games", "Quake / Half-Life PAK", &["pak"], true, true, "native"),
+        mk("games", "Valve Source VPK", &["vpk"], true, false, "native"),
+        mk("games", "Doom / Build WAD", &["wad"], true, false, "native"),
+        mk("games", "Bethesda BSA / BA2", &["bsa", "ba2"], true, false, "native"),
+        mk("games", "Game Asset Packages", &["pk3", "pk4", "pk7", "mcpack", "mcworld", "mcaddon", "scs", "love", "sb3"], true, true, "native"),
+        mk("packages", "Unix AR / DEB / RPM / CPIO", &["ar", "a", "lib", "deb", "udeb", "ipk", "opk", "rpm", "cpio"], true, true, "native"),
+        mk("packages", "MSI / OLE / XAR / PKG", &["msi", "msp", "msm", "cfb", "ole", "xar", "pkg", "xip"], true, false, "native"),
+        mk("packages", "Windows WIM / CHM / NSIS", &["wim", "esd", "swm", "ppkg", "chm", "chi", "chq", "chw", "hxs", "hxi", "hxr", "hxq", "hxw", "lit", "nsis", "mslz"], true, true, "bridge"),
+        mk("packages", "PHP PHAR & Mobile/App", &["phar", "apk", "xapk", "apkm", "aab", "ipa", "appx", "msix", "msixbundle", "jar", "war", "ear", "xpi", "crx", "whl", "nupkg", "vsix"], true, true, "native"),
+        mk("disks", "ISO-9660 / Joliet", &["iso"], true, true, "native"),
+        mk("disks", "VM & Disk Images", &["udf", "img", "ima", "dmg", "squashfs", "sfs", "snap", "vhd", "vhdx", "avhdx", "vmdk", "vdi", "qcow", "qcow2", "qcow2c", "apfs", "hfs", "hfsx", "ntfs", "fat", "ext", "ext2", "ext3", "ext4", "cramfs", "simg", "mbr", "gpt", "apm", "lpimg"], true, false, "bridge"),
+        mk("docs", "Documents, 3D & Comics", &["epub", "fb2z", "cbz", "cbt", "docx", "dotx", "xlsx", "xltx", "pptx", "potx", "odt", "ods", "odp", "odg", "odf", "odb", "oxt", "kmz", "3mf", "usdz"], true, true, "native"),
+        mk("firmware", "Firmware & Binaries", &["elf", "macho", "scap", "uefif", "obj", "swf", "flv"], true, false, "bridge"),
+    ]
+}

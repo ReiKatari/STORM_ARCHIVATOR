@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use anyhow::{anyhow, Result};
@@ -152,8 +152,9 @@ pub fn extract_arj(path: &Path, dest: &Path) -> Result<(usize, u64)> {
                 f.seek(SeekFrom::Start(e.data_offset))?;
                 let mut buf = vec![0u8; e.comp_size as usize];
                 f.read_exact(&mut buf)?;
-                let mut out = File::create(&target)?;
+                let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
                 out.write_all(&buf)?;
+                out.flush()?;
                 files += 1;
                 bytes += e.comp_size as u64;
             }

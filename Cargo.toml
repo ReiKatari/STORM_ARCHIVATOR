@@ -1,6 +1,6 @@
 [package]
 name = "storm_archivator"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "STORM ARCHIVATOR - Ultra-fast multi-threaded archiver with STORM AURORA FLUID interface"
 
@@ -11,6 +11,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "storm_archivator"
 path = "src/main.rs"
+
+[[bin]]
+name = "storm_sfx"
+path = "src/bin/storm_sfx.rs"
 
 [profile.release]
 opt-level = 3

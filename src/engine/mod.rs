@@ -4,5 +4,6 @@ pub mod entropy;
 pub mod jobs;
 pub mod scheduler;
 pub mod security;
+pub mod sfx;
 pub mod tools;
 pub mod zip_fast;

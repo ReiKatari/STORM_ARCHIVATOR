@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use anyhow::{anyhow, Result};
@@ -7,10 +7,23 @@ use anyhow::{anyhow, Result};
 use crate::engine::security::safe_join_extract;
 use crate::models::{ArchiveEntry, ArchiveInfo};
 
-/// Decode UUencoded / Base64-wrapped text archives (`.uu`, `.uue`, `.b64`).
+/// Decode UUencoded / XXencoded / Base64-wrapped text archives (`.uu`, `.uue`, `.xxe`, `.b64`).
+fn is_xx_encoded(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("xxe"))
+        .unwrap_or(false)
+}
+
+fn xx_val(b: u8) -> u8 {
+    const TABLE: &[u8] = b"+-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    TABLE.iter().position(|&c| c == b).unwrap_or(0) as u8
+}
+
 pub fn list_uue(path: &Path) -> Result<ArchiveInfo> {
     let file_size = fs::metadata(path)?.len();
     let content = fs::read_to_string(path).unwrap_or_default();
+    let is_xx = is_xx_encoded(path);
     let mut entries = Vec::new();
     let mut idx = 0usize;
     for line in content.lines() {
@@ -28,7 +41,7 @@ pub fn list_uue(path: &Path) -> Result<ArchiveInfo> {
                     size: file_size,
                     packed_size: file_size,
                     ratio: 100.0,
-                    method: if t.starts_with("begin-base64") { "Base64" } else { "UUencode" }.to_string(),
+                    method: if t.starts_with("begin-base64") { "Base64" } else if is_xx { "XXencode" } else { "UUencode" }.to_string(),
                     modified: String::new(),
                     crc32: 0,
                     encrypted: false,
@@ -43,8 +56,8 @@ pub fn list_uue(path: &Path) -> Result<ArchiveInfo> {
     Ok(ArchiveInfo {
         path: path.to_string_lossy().to_string(),
         file_name: path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string(),
-        format: "uue".to_string(),
-        format_display: "UUencode / B64".to_string(),
+        format: if is_xx { "xxe" } else { "uue" }.to_string(),
+        format_display: "UU / XX / B64".to_string(),
         file_size,
         total_uncompressed: file_size,
         total_packed: file_size,
@@ -65,6 +78,7 @@ pub fn list_uue(path: &Path) -> Result<ArchiveInfo> {
 
 pub fn extract_uue(path: &Path, dest: &Path) -> Result<(usize, u64)> {
     fs::create_dir_all(dest)?;
+    let is_xx = is_xx_encoded(path);
     let mut raw = String::new();
     File::open(path)?.read_to_string(&mut raw)?;
     let mut files = 0usize;
@@ -78,19 +92,20 @@ pub fn extract_uue(path: &Path, dest: &Path) -> Result<(usize, u64)> {
             if parts.len() != 2 { continue; }
             let name = parts[1].trim();
             let mut decoded = Vec::new();
+            let map_ch = |c: u8| if is_xx { xx_val(c) } else { (c.wrapping_sub(32)) & 0x3F };
             for dl in lines.by_ref() {
                 if dl.trim() == "end" { break; }
                 let b = dl.as_bytes();
                 if b.is_empty() { continue; }
-                let count = ((b[0].wrapping_sub(32)) & 0x3F) as usize;
+                let count = map_ch(b[0]) as usize;
                 if count == 0 { continue; }
                 let mut i = 1usize;
                 let mut produced = 0usize;
                 while produced < count && i + 3 < b.len() {
-                    let c0 = (b[i].wrapping_sub(32)) & 0x3F;
-                    let c1 = (b[i + 1].wrapping_sub(32)) & 0x3F;
-                    let c2 = (b[i + 2].wrapping_sub(32)) & 0x3F;
-                    let c3 = (b[i + 3].wrapping_sub(32)) & 0x3F;
+                    let c0 = map_ch(b[i]);
+                    let c1 = map_ch(b[i + 1]);
+                    let c2 = map_ch(b[i + 2]);
+                    let c3 = map_ch(b[i + 3]);
                     decoded.push((c0 << 2) | (c1 >> 4)); produced += 1;
                     if produced < count { decoded.push((c1 << 4) | (c2 >> 2)); produced += 1; }
                     if produced < count { decoded.push((c2 << 6) | c3); produced += 1; }
@@ -99,8 +114,9 @@ pub fn extract_uue(path: &Path, dest: &Path) -> Result<(usize, u64)> {
             }
             if let Some(target) = safe_join_extract(dest, name) {
                 if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
-                let mut out = File::create(target)?;
+                let mut out = BufWriter::with_capacity(256 * 1024, File::create(target)?);
                 out.write_all(&decoded)?;
+                out.flush()?;
                 files += 1;
                 bytes += decoded.len() as u64;
             }
@@ -119,8 +135,9 @@ pub fn extract_uue(path: &Path, dest: &Path) -> Result<(usize, u64)> {
                 .map_err(|e| anyhow!("Base64 decode error: {e}"))?;
             if let Some(target) = safe_join_extract(dest, name) {
                 if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
-                let mut out = File::create(target)?;
+                let mut out = BufWriter::with_capacity(256 * 1024, File::create(target)?);
                 out.write_all(&decoded)?;
+                out.flush()?;
                 files += 1;
                 bytes += decoded.len() as u64;
             }

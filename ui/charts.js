@@ -7,6 +7,10 @@
     return v || fallback;
   }
 
+  function unitMbs() {
+    return (window.STORM_I18N && window.STORM_I18N.t("unit_mbs")) || "MB/s";
+  }
+
   window.StormCharts = {
     drawThroughputChart(canvas, samples) {
       if (!canvas) return;
@@ -26,11 +30,11 @@
       const accent = cssVar("--accent", "#8b5cf6");
       const accentRgb = cssVar("--accent-rgb", "139, 92, 246");
       const muted = cssVar("--muted", "#94a3b8");
+      const unit = unitMbs();
       const padL = 54, padR = 16, padT = 14, padB = 24;
       const pw = w - padL - padR;
       const ph = h - padT - padB;
 
-      // Grid lines
       ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
       ctx.lineWidth = 1;
       ctx.font = "11px JetBrains Mono, Consolas, monospace";
@@ -44,8 +48,7 @@
         ctx.moveTo(padL, y);
         ctx.lineTo(padL + pw, y);
         ctx.stroke();
-        const label = `${Math.round(maxV * (1 - i / 4))}`;
-        ctx.fillText(label, 8, y + 4);
+        ctx.fillText(`${Math.round(maxV * (1 - i / 4))}`, 8, y + 4);
       }
 
       if (vals.length >= 2) {
@@ -90,11 +93,11 @@
         ctx.stroke();
       } else {
         ctx.fillStyle = muted;
-        ctx.fillText("MB/s", padL + 8, padT + ph / 2);
+        ctx.fillText(unit, padL + 8, padT + ph / 2);
       }
 
       ctx.fillStyle = muted;
-      ctx.fillText("MB/s", padL, h - 6);
+      ctx.fillText(unit, padL, h - 6);
       ctx.restore();
     },
 
@@ -120,7 +123,8 @@
       const text = cssVar("--text", "#f8fafc");
       const muted = cssVar("--muted", "#94a3b8");
       const accent = cssVar("--accent", "#8b5cf6");
-      const padL = 200, padR = 76, padT = 8, padB = 8;
+      const unit = unitMbs();
+      const padL = 205, padR = 82, padT = 6, padB = 6;
       const pw = Math.max(80, w - padL - padR);
       const availH = Math.max(80, h - padT - padB);
       const rowH = Math.max(24, Math.floor(availH / rows.length));
@@ -148,12 +152,12 @@
         ctx.fillRect(padL, by1, pW, barH);
         ctx.fillStyle = text;
         ctx.font = "600 10px JetBrains Mono, Consolas, monospace";
-        ctx.fillText(`${Math.round(r.pack_mb_s || 0)} MB/s`, padL + pW + 6, by1);
+        ctx.fillText(`${Math.round(r.pack_mb_s || 0)} ${unit}`, padL + pW + 6, by1);
 
         ctx.fillStyle = isStorm ? "#10b981" : "rgba(56,189,248,0.50)";
         ctx.fillRect(padL, by2, uW, barH);
         ctx.fillStyle = muted;
-        ctx.fillText(`${Math.round(r.unpack_mb_s || 0)} MB/s`, padL + uW + 6, by2);
+        ctx.fillText(`${Math.round(r.unpack_mb_s || 0)} ${unit}`, padL + uW + 6, by2);
       });
       ctx.restore();
     },
@@ -164,17 +168,14 @@
       const ctx = c.getContext("2d");
       let t = 0;
       const nodes = Array.from({ length: 24 }, (_, i) => ({
-        x: Math.random(),
-        y: Math.random(),
-        vx: (Math.random() - 0.5) * 0.0004,
-        vy: (Math.random() - 0.5) * 0.0004,
+        x: Math.random(), y: Math.random(),
+        vx: (Math.random() - 0.5) * 0.0004, vy: (Math.random() - 0.5) * 0.0004,
         r: 1.5 + (i % 3),
       }));
       function frame() {
         if (document.body.classList.contains("theme-storm")) {
           if (c.width !== window.innerWidth || c.height !== window.innerHeight) {
-            c.width = window.innerWidth;
-            c.height = window.innerHeight;
+            c.width = window.innerWidth; c.height = window.innerHeight;
           }
           t += 0.012;
           ctx.clearRect(0, 0, c.width, c.height);
@@ -187,7 +188,6 @@
           g1.addColorStop(1, "rgba(0, 0, 0, 0)");
           ctx.fillStyle = g1;
           ctx.fillRect(0, 0, c.width, c.height);
-
           nodes.forEach((n) => {
             n.x = (n.x + n.vx + 1) % 1;
             n.y = (n.y + n.vy + 1) % 1;

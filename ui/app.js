@@ -1,17 +1,17 @@
-/* STORM ARCHIVATOR - Main UI Controller */
+/* STORM ARCHIVATOR - Canonical STORM AURORA FLUID UI Controller (Laws 1-60) */
 (function () {
   "use strict";
 
   const THEMES = [
-    { id: "midnight", name: "MIDNIGHT" },
-    { id: "night", name: "NIGHT OLED" },
-    { id: "dark", name: "DARK" },
-    { id: "day", name: "DAY" },
-    { id: "fantasy", name: "FANTASY" },
-    { id: "cyberpunk", name: "CYBERPUNK" },
-    { id: "warhammer", name: "WARHAMMER 40K" },
-    { id: "elemental", name: "ELEMENTAL" },
-    { id: "storm", name: "STORM" },
+    { id: "midnight", swatch: "#141026", labelKey: "theme_midnight" },
+    { id: "night", swatch: "#000000", labelKey: "theme_night" },
+    { id: "dark", swatch: "#1a1e26", labelKey: "theme_dark" },
+    { id: "day", swatch: "#f1f5f9", labelKey: "theme_day" },
+    { id: "fantasy", swatch: "#3d2853", labelKey: "theme_fantasy" },
+    { id: "cyberpunk", swatch: "#fcee09", labelKey: "theme_cyberpunk" },
+    { id: "warhammer", swatch: "#ca8a04", labelKey: "theme_warhammer" },
+    { id: "elemental", swatch: "#0ea5e9", labelKey: "theme_elemental" },
+    { id: "storm", swatch: "#8b5cf6", labelKey: "theme_storm" },
   ];
 
   const ACCENTS = [
@@ -20,35 +20,19 @@
   ];
 
   const FONTS = [
-    "Inter", "Plus Jakarta Sans", "Geist", "Manrope", "Outfit",
-    "Montserrat", "Rubik", "Rajdhani", "JetBrains Mono", "Cascadia Code",
+    { id: "Inter", label: "Inter Variable" },
+    { id: "Plus Jakarta Sans", label: "Plus Jakarta Sans" },
+    { id: "Geist", label: "Geist Sans" },
+    { id: "Manrope", label: "Manrope" },
+    { id: "Outfit", label: "Outfit" },
+    { id: "Montserrat", label: "Montserrat" },
+    { id: "Rubik", label: "Rubik" },
+    { id: "Rajdhani", label: "Rajdhani" },
+    { id: "JetBrains Mono", label: "JetBrains Mono" },
+    { id: "Cascadia Code", label: "Cascadia Code" },
   ];
 
-  const PACK_FORMATS = ["zip", "7z", "tar.zst", "tar.gz", "tar.xz", "tar.bz2", "tar.lz4", "tar.br", "tar", "cab", "ar", "cpio", "iso", "zst", "gz", "xz", "bz2", "lz4", "br"];
-  const PROFILES = [
-    { value: "turbo", label: "Turbo (Max Speed)" },
-    { value: "balanced", label: "Balanced (Recommended)" },
-    { value: "eco", label: "Eco (Low CPU / RAM)" },
-    { value: "custom", label: "Custom" },
-  ];
-  const ENCODINGS = [
-    { value: "auto", label: "Auto Detect" },
-    { value: "utf-8", label: "UTF-8" },
-    { value: "ibm866", label: "CP866 (Russian DOS)" },
-    { value: "windows-1251", label: "Windows-1251" },
-    { value: "shift_jis", label: "Shift-JIS (Japanese)" },
-    { value: "gbk", label: "GBK (Chinese)" },
-    { value: "euc-kr", label: "EUC-KR (Korean)" },
-  ];
-  const METHODS = [
-    { value: "", label: "Auto (HyperZIP)" },
-    { value: "store", label: "Store (No Compression)" },
-    { value: "deflate", label: "Deflate (SIMD)" },
-    { value: "zstd", label: "Zstandard (Zstd)" },
-    { value: "bzip2", label: "BZip2" },
-    { value: "lzma", label: "LZMA / LZMA2" },
-    { value: "xz", label: "XZ" },
-  ];
+  const PACK_FORMATS = ["zip", "7z", "tar.zst", "tar.gz", "tar.xz", "tar.bz2", "tar.lz4", "tar.br", "tar", "asar", "pak", "cab", "ar", "cpio", "iso", "wim", "sfx", "zst", "gz", "xz", "bz2", "lz4", "br"];
 
   const state = {
     token: "",
@@ -56,8 +40,10 @@
     system: {},
     allExts: [],
     recExts: [],
+    formatCatalog: [],
     assocSelected: new Set(),
     archive: null,
+    archiveDir: "",
     selectedEntries: new Set(),
     packSources: [],
     fsEntries: [],
@@ -65,6 +51,7 @@
     fsPath: "",
     jobs: [],
     benchRows: [],
+    telemetry: { cpu_pct: 0, ram_mb: 0 },
     updateInfo: null,
     updateMirror: "sgw",
     curEncoding: "auto",
@@ -73,16 +60,30 @@
     curPackMethod: "",
     curConvFmt: "zip",
     curView: "explorer",
+    drives: ["C:\\"],
+    lastHashReport: null,
   };
 
   function $(id) { return document.getElementById(id); }
+  function t(k) { return (window.STORM_I18N && window.STORM_I18N.t(k)) || k; }
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
 
   function fmtBytes(n) {
-    if (!n || n <= 0) return "0 B";
-    const units = ["B", "KB", "MB", "GB", "TB"];
+    if (!n || n <= 0) return `0 ${t("unit_b")}`;
+    const units = [t("unit_b"), t("unit_kb"), t("unit_mb"), t("unit_gb"), t("unit_tb")];
     let i = 0, v = Number(n);
     while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
     return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+  }
+
+  function fmtDuration(ms) {
+    const s = Math.max(0, Number(ms || 0) / 1000);
+    if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)} ${t("unit_s")}`;
+    const m = Math.floor(s / 60);
+    const rem = Math.round(s % 60);
+    return `${m}:${String(rem).padStart(2, "0")}`;
   }
 
   function hexToRgb(hex) {
@@ -109,7 +110,6 @@
     setTimeout(() => el.remove(), 3600);
   }
 
-  // Custom Volumetric Dropdown Builder (zero native gray OS <select>)
   function mountDropdown(containerId, items, initialVal, onSelect) {
     const wrap = $(containerId);
     if (!wrap) return;
@@ -121,7 +121,7 @@
     const trig = document.createElement("button");
     trig.type = "button";
     trig.className = "storm-dd-trigger";
-    trig.innerHTML = `<span class="lbl">${getLabel(curVal)}</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+    trig.innerHTML = `<span class="lbl">${escapeHtml(getLabel(curVal))}</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
     const menu = document.createElement("div");
     menu.className = "storm-dd-menu hidden";
 
@@ -169,14 +169,151 @@
   });
 
   function updateRangeBg(el) {
+    if (!el) return;
     const min = Number(el.min || 0), max = Number(el.max || 100), val = Number(el.value || 0);
     const pct = ((val - min) / Math.max(1, max - min)) * 100;
     el.style.setProperty("--range-pct", `${pct}%`);
   }
 
+  function profileLabel(id) {
+    const k = `prof_${String(id || "balanced").toLowerCase()}`;
+    return t(k) !== k ? t(k) : id;
+  }
+
+  function rebuildLocalizedDropdowns() {
+    const profiles = [
+      { value: "turbo", label: t("prof_turbo") },
+      { value: "balanced", label: t("prof_balanced") },
+      { value: "eco", label: t("prof_eco") },
+      { value: "custom", label: t("prof_custom") },
+    ];
+    const encodings = [
+      { value: "auto", label: t("enc_auto") },
+      { value: "utf-8", label: t("enc_utf8") },
+      { value: "ibm866", label: t("enc_cp866") },
+      { value: "windows-1251", label: t("enc_win1251") },
+      { value: "shift_jis", label: t("enc_sjis") },
+      { value: "gbk", label: t("enc_gbk") },
+      { value: "euc-kr", label: t("enc_euckr") },
+    ];
+    const methods = [
+      { value: "", label: t("meth_auto") },
+      { value: "store", label: t("meth_store") },
+      { value: "deflate", label: t("meth_deflate") },
+      { value: "zstd", label: t("meth_zstd") },
+      { value: "bzip2", label: t("meth_bzip2") },
+      { value: "lzma", label: t("meth_lzma") },
+      { value: "xz", label: t("meth_xz") },
+    ];
+    const postActions = [
+      { value: "none", label: t("pq_none") },
+      { value: "open_folder", label: t("pq_open_folder") },
+      { value: "notify", label: t("pq_notify") },
+    ];
+    const scaleItems = [
+      { value: "1", label: "100%" },
+      { value: "0.75", label: "75%" },
+      { value: "0.85", label: "85%" },
+      { value: "1.15", label: "115%" },
+      { value: "1.25", label: "125%" },
+      { value: "1.5", label: "150%" },
+      { value: "1.75", label: "175%" },
+      { value: "2", label: "200%" },
+    ];
+    mountDropdown("ddEncoding", encodings, state.curEncoding, (v) => {
+      state.curEncoding = v;
+      if (state.archive) openArchive(state.archive.path, v);
+    });
+    mountDropdown("ddPackFormat", PACK_FORMATS, state.curPackFmt, (v) => {
+      state.curPackFmt = v;
+      if ($("packOutPath").value) {
+        $("packOutPath").value = $("packOutPath").value.replace(/\.(tar\.\w+|\w+)$/i, `.${v}`);
+      }
+      renderFooter();
+    });
+    mountDropdown("ddPackProfile", profiles, state.curPackProfile, (v) => { state.curPackProfile = v; });
+    mountDropdown("ddPackMethod", methods, state.curPackMethod, (v) => { state.curPackMethod = v; });
+    mountDropdown("ddConvFormat", PACK_FORMATS.slice(0, 12), state.curConvFmt, (v) => { state.curConvFmt = v; });
+    mountDropdown("ddDefFormat", PACK_FORMATS.slice(0, 12), state.settings.default_format || "zip", (v) => {
+      saveSettingsPatch({ default_format: v });
+      renderFooter();
+    });
+    mountDropdown("ddDefProfile", profiles, state.settings.resource_profile || "balanced", (v) => {
+      saveSettingsPatch({ resource_profile: v });
+      $("statProfile").textContent = profileLabel(v);
+    });
+    mountDropdown("ddPostQueue", postActions, state.settings.post_queue_action || "none", (v) => saveSettingsPatch({ post_queue_action: v }));
+    const langItems = [{ value: "auto", label: t("lang_auto") }].concat(window.STORM_LANGS.map((l) => ({ value: l.code, label: l.name })));
+    mountDropdown("ddLang", langItems, state.settings.language || "auto", (v) => {
+      saveSettingsPatch({ language: v });
+      applyAppearance();
+    });
+    const curScale = String(state.settings.ui_scale || 1);
+    mountDropdown("ddScale", scaleItems, curScale, (v) => {
+      saveSettingsPatch({ ui_scale: Number(v) });
+      applyAppearance();
+    });
+    mountDropdown("ddDrive", state.drives, state.drives[0] || "C:\\", (v) => loadFs(v));
+  }
+
+  function renderLevelPresets() {
+    const box = $("levelPresets");
+    if (!box) return;
+    const cur = Number($("packLevel").value);
+    const items = [
+      { v: 0, k: "preset_store" }, { v: 1, k: "preset_fastest" }, { v: 2, k: "preset_fast" },
+      { v: 3, k: "preset_normal" }, { v: 5, k: "preset_max" }, { v: 6, k: "preset_ultra" },
+    ];
+    box.innerHTML = "";
+    items.forEach((it) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `preset-pill${cur === it.v ? " active" : ""}`;
+      b.textContent = t(it.k);
+      b.onclick = () => {
+        $("packLevel").value = String(it.v);
+        $("packLevelLbl").textContent = String(it.v);
+        updateRangeBg($("packLevel"));
+        renderLevelPresets();
+      };
+      box.appendChild(b);
+    });
+  }
+
+  function renderFooter() {
+    const active = state.jobs.filter((j) => j.status === "running" || j.status === "paused" || j.status === "queued");
+    const busy = active.some((j) => j.status === "running");
+    $("liveDot").classList.toggle("busy", busy);
+    $("footDot").classList.toggle("busy", busy);
+    const stText = busy ? t("status_busy") : t("status_ready");
+    $("liveStatusText").textContent = stText;
+    $("footState").textContent = stText;
+    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.1.0"}`;
+
+    let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
+    if (active.length > 0) {
+      center = `${t("foot_active_jobs")}: ${active.length}`;
+    } else if (state.archive) {
+      center = `${state.archive.file_name} | ${state.archive.entry_count} ${t("unit_items")}`;
+    }
+    $("footContext").textContent = center;
+
+    const ramText = `${Math.round(state.telemetry.ram_mb || 0)} ${t("unit_mb")}`;
+    const cpuText = `${(state.telemetry.cpu_pct || 0).toFixed(0)}%`;
+    $("statRam").textContent = ramText;
+    $("footRam").textContent = `${t("foot_ram")}: ${ramText}`;
+    $("footCpu").textContent = `${t("foot_cpu")}: ${cpuText}`;
+    $("footMode").textContent = state.system.portable ? t("foot_portable") : t("foot_installed");
+    const wr = state.system.detected_winrar ? t("bridge_ok") : t("bridge_no");
+    const z7 = state.system.detected_7zip ? t("bridge_ok") : t("bridge_no");
+    $("footBridges").textContent = `WinRAR: ${wr} | 7-Zip: ${z7}`;
+  }
+
   function applyAppearance() {
     const s = state.settings;
-    document.body.className = `theme-${s.theme || "midnight"}`;
+    document.body.className = `theme-${s.theme || "midnight"}${s.sidebar_collapsed ? " sidebar-collapsed" : ""}`;
+    $("btnToggleSidebar")?.classList.toggle("active", Boolean(s.sidebar_collapsed));
+
     const acc = s.accent || "#8b5cf6";
     document.documentElement.style.setProperty("--accent", acc);
     document.documentElement.style.setProperty("--accent-rgb", hexToRgb(acc));
@@ -186,14 +323,39 @@
 
     const lang = !s.language || s.language === "auto" ? (state.system.os_language || "en") : s.language;
     window.STORM_I18N.setLang(lang);
+
+    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.1.0"}`;
+    $("aboutVersion").textContent = state.system.version || "1.1.0";
+    $("aboutSys").textContent = `${state.system.cpu_brand || ""} | ${state.system.logical_cores || 0} ${t("unit_threads")} | ${Math.round((state.system.total_ram_mb || 0) / 1024)} ${t("unit_ram_gb")}`;
+    $("statCores").textContent = String(state.system.logical_cores || "-");
+    $("statFormats").textContent = `${state.allExts.length}+`;
+    $("statProfile").textContent = profileLabel(s.resource_profile || "balanced");
+
+    rebuildLocalizedDropdowns();
+    renderLevelPresets();
+    renderThemeChips();
+    renderAccentDots();
+    renderFontPills();
     renderGuide();
-    renderThemeGrid();
-    renderAccentGrid();
+    renderArchiveHeaderStats();
+    renderArchiveEntries();
+    renderPackSources();
+    renderJobs();
+    renderBenchTable();
+    renderVault(state.settings.password_vault || []);
+    renderFooter();
   }
 
   function saveSettingsPatch(patch) {
     Object.assign(state.settings, patch);
     api("/api/settings/save", { method: "POST", body: JSON.stringify(patch) }).catch(() => {});
+  }
+
+  function toggleSidebar() {
+    const next = !state.settings.sidebar_collapsed;
+    saveSettingsPatch({ sidebar_collapsed: next });
+    document.body.classList.toggle("sidebar-collapsed", next);
+    $("btnToggleSidebar")?.classList.toggle("active", next);
   }
 
   function switchView(name) {
@@ -208,6 +370,21 @@
   }
   window.__stormSwitchView = switchView;
 
+  function renderArchiveHeaderStats() {
+    if (!state.archive) return;
+    const info = state.archive;
+    $("expTitle").textContent = info.file_name;
+    $("expSub").textContent = info.path;
+    $("archFmt").textContent = info.format_display;
+    $("archLoadMs").textContent = `${info.load_ms.toFixed(1)} ${t("unit_ms")}`;
+    $("archFiles").textContent = String(info.file_count);
+    $("archDirs").textContent = `${info.dir_count} ${t("unit_dirs")}`;
+    $("archUncomp").textContent = fmtBytes(info.total_uncompressed);
+    $("archPacked").textContent = `${fmtBytes(info.total_packed)} ${t("unit_packed")}`;
+    $("archRatio").textContent = `${info.ratio.toFixed(1)}%`;
+    $("archEnc").textContent = info.encoding_used.toUpperCase();
+  }
+
   async function openArchive(path, encoding) {
     if (!path) return;
     try {
@@ -220,50 +397,75 @@
         }),
       });
       state.archive = info;
+      state.archiveDir = "";
       state.selectedEntries.clear();
       $("expEmpty").classList.add("hidden");
       $("expLoaded").classList.remove("hidden");
       $("expLoaded").style.display = "flex";
-      $("expTitle").textContent = info.file_name;
-      $("expSub").textContent = info.path;
-      $("archFmt").textContent = info.format_display;
-      $("archLoadMs").textContent = `${info.load_ms.toFixed(1)} ms`;
-      $("archFiles").textContent = String(info.file_count);
-      $("archDirs").textContent = `${info.dir_count} dirs`;
-      $("archUncomp").textContent = fmtBytes(info.total_uncompressed);
-      $("archPacked").textContent = `${fmtBytes(info.total_packed)} packed`;
-      $("archRatio").textContent = `${info.ratio.toFixed(1)}%`;
-      $("archEnc").textContent = info.encoding_used.toUpperCase();
+      renderArchiveHeaderStats();
 
-      ["btnExtractSmart", "btnExtractTo", "btnTestArch"].forEach((id) => $(id).classList.remove("hidden"));
-      ["btnAddEntry", "btnDelEntry"].forEach((id) => $(id).classList.toggle("hidden", !info.supports_write));
+      ["btnExtractSmart", "btnExtractTo", "btnTestArch", "btnAnalyzeArch", "btnScanArch"].forEach((id) => $(id).classList.remove("hidden"));
+      ["btnCommentArch", "btnRenameEntry", "btnAddEntry", "btnDelEntry"].forEach((id) => $(id).classList.toggle("hidden", !info.supports_write || info.format !== "zip"));
       renderArchiveEntries();
+      renderFooter();
       switchView("explorer");
-      toast(`${info.file_name} (${info.entry_count} items, ${info.load_ms.toFixed(1)} ms)`);
+      toast(`${info.file_name} (${info.entry_count} ${t("unit_items")}, ${info.load_ms.toFixed(1)} ${t("unit_ms")})`);
     } catch (e) {
       toast(e.message, "err");
     }
   }
   window.__stormOpenArchive = openArchive;
 
+  function renderCrumbs() {
+    const box = $("expCrumbs");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!state.archive) return;
+    const rootBtn = document.createElement("button");
+    rootBtn.type = "button";
+    rootBtn.className = "crumb-btn";
+    rootBtn.textContent = t("crumb_root");
+    rootBtn.onclick = () => { state.archiveDir = ""; renderArchiveEntries(); };
+    box.appendChild(rootBtn);
+    if (!state.archiveDir) return;
+    let acc = "";
+    state.archiveDir.split("/").filter(Boolean).forEach((seg) => {
+      acc += (acc ? "/" : "") + seg;
+      const snap = acc;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "crumb-btn";
+      b.textContent = seg;
+      b.onclick = () => { state.archiveDir = snap; renderArchiveEntries(); };
+      box.appendChild(b);
+    });
+  }
+
   function renderArchiveEntries() {
+    renderCrumbs();
     const body = $("expTableBody");
+    if (!body) return;
     body.innerHTML = "";
     if (!state.archive) return;
     const q = ($("expSearch").value || "").trim().toLowerCase();
-    const list = state.archive.entries
-      .filter((e) => !q || e.path.toLowerCase().includes(q))
+    const prefix = state.archiveDir ? state.archiveDir + "/" : "";
+    const filtered = state.archive.entries
+      .filter((e) => {
+        if (q) return e.path.toLowerCase().includes(q);
+        if (!prefix) return true;
+        return e.path.startsWith(prefix);
+      })
       .slice(0, 1500);
 
-    list.forEach((e) => {
+    filtered.forEach((e) => {
       const tr = document.createElement("tr");
       if (state.selectedEntries.has(e.path)) tr.classList.add("selected");
       const iconSvg = e.is_dir
         ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`
         : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
-      const lock = e.encrypted ? " [AES]" : "";
+      const lock = e.encrypted ? ` [${t("tag_encrypted")}]` : "";
       tr.innerHTML = `
-        <td><span class="cell-name">${iconSvg}<span>${escapeHtml(e.path)}${lock}</span></span></td>
+        <td><span class="cell-name">${iconSvg}<span>${escapeHtml(e.path)}${escapeHtml(lock)}</span></span></td>
         <td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td>
         <td class="mono">${e.is_dir ? "-" : fmtBytes(e.packed_size)}</td>
         <td class="mono">${e.is_dir || !e.size ? "-" : e.ratio.toFixed(1) + "%"}</td>
@@ -282,13 +484,19 @@
         renderArchiveEntries();
         if (!e.is_dir) loadPreview(e.path);
       });
+      tr.addEventListener("dblclick", () => {
+        if (e.is_dir) {
+          state.archiveDir = e.path.replace(/\/+$/, "");
+          renderArchiveEntries();
+        }
+      });
       body.appendChild(tr);
     });
   }
 
   async function loadPreview(entryPath) {
     if (!state.archive) return;
-    $("previewMeta").textContent = "Loading...";
+    $("previewMeta").textContent = t("preview_loading");
     try {
       const p = await api("/api/archive/preview", {
         method: "POST",
@@ -304,30 +512,27 @@
       if (p.kind === "image") {
         box.innerHTML = `<img src="data:${p.mime};base64,${p.content}" alt="${escapeHtml(p.file_name)}" />`;
       } else {
-        box.textContent = p.content + (p.truncated ? "\n\n... [truncated]" : "");
+        box.textContent = p.content + (p.truncated ? `\n\n... [${t("preview_truncated")}]` : "");
       }
     } catch (e) {
-      $("previewMeta").textContent = "ERR";
+      $("previewMeta").textContent = t("preview_err");
       $("previewBody").textContent = e.message;
     }
   }
 
-  function escapeHtml(s) {
-    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
-
   function renderPackSources() {
     const list = $("packSourcesList");
+    if (!list) return;
     list.innerHTML = "";
     $("packCount").textContent = String(state.packSources.length);
     if (!state.packSources.length) {
-      list.innerHTML = `<div style="color:var(--muted);padding:16px;text-align:center;">Drag files/folders here or select from browser below.</div>`;
+      list.innerHTML = `<div style="color:var(--muted);padding:16px;text-align:center;">${escapeHtml(t("pack_empty_src"))}</div>`;
       return;
     }
     state.packSources.forEach((p, idx) => {
       const row = document.createElement("div");
       row.className = "source-chip";
-      row.innerHTML = `<span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p)}</span><button class="btn-3d sm danger icon-sq" style="width:26px;height:26px;">x</button>`;
+      row.innerHTML = `<span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p)}</span><button class="btn-3d sm danger icon-sq" type="button" style="width:26px;height:26px;"><svg viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>`;
       row.querySelector("button").addEventListener("click", () => {
         state.packSources.splice(idx, 1);
         renderPackSources();
@@ -350,6 +555,20 @@
     switchView("pack");
   };
 
+  window.__stormOnAddToArchivePicked = async function (archPath, files) {
+    if (!files || !files.length) return;
+    try {
+      const res = await api("/api/archive/add", { method: "POST", body: JSON.stringify({ archive_path: archPath, entries: files, level: Number(state.settings.default_level || 3) }) });
+      toast(`${t("msg_added_entries")}: ${res.added}`);
+      openArchive(archPath);
+    } catch (e) { toast(e.message, "err"); }
+  };
+
+  window.__stormOnFileInputPicked = function (inputId, value) {
+    const el = $(inputId);
+    if (el) el.value = value;
+  };
+
   window.__stormOnExtractDirPicked = async function (archPath, destDir) {
     try {
       await api("/api/extract", {
@@ -363,10 +582,11 @@
           encoding: state.curEncoding || "auto",
           overwrite: true,
           profile: state.settings.resource_profile || "balanced",
+          preserve_timestamps: true,
         }),
       });
       switchView("tasks");
-      toast("Extraction started");
+      toast(t("msg_extract_started"));
     } catch (e) { toast(e.message, "err"); }
   };
 
@@ -397,7 +617,8 @@
       body.innerHTML = "";
       state.fsEntries.slice(0, 500).forEach((e) => {
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td>${e.is_dir ? "[DIR] " : ""}${escapeHtml(e.name)}</td><td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td><td class="mono">${escapeHtml(e.modified)}</td>`;
+        const prefix = e.is_dir ? `[${t("dir_tag")}] ` : "";
+        tr.innerHTML = `<td>${escapeHtml(prefix + e.name)}</td><td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td><td class="mono">${escapeHtml(e.modified)}</td>`;
         tr.addEventListener("click", (ev) => {
           if (ev.ctrlKey) {
             if (state.fsSelected.has(e.path)) { state.fsSelected.delete(e.path); tr.classList.remove("selected"); }
@@ -419,26 +640,35 @@
     } catch (e) { toast(e.message, "err"); }
   }
 
+  function jobKindLabel(k) {
+    const key = `job_kind_${String(k || "").toLowerCase()}`;
+    return t(key) !== key ? t(key) : String(k || "").toUpperCase();
+  }
+  function jobStatusLabel(s) {
+    const key = `job_status_${String(s || "").toLowerCase()}`;
+    return t(key) !== key ? t(key) : String(s || "").toUpperCase();
+  }
+
   function renderJobs() {
-    const active = state.jobs.filter((j) => j.status === "running" || j.status === "paused");
+    const active = state.jobs.filter((j) => j.status === "running" || j.status === "paused" || j.status === "queued");
     const badge = $("activeJobsBadge");
     badge.textContent = String(active.length);
     badge.classList.toggle("hidden", active.length === 0);
-    $("liveDot").classList.toggle("busy", active.length > 0);
-    $("liveStatusText").textContent = active.length > 0 ? window.STORM_I18N.t("status_busy") : window.STORM_I18N.t("status_ready");
+    renderFooter();
 
     const chartSource = active[0] || state.jobs[0];
     const samples = chartSource ? chartSource.speed_history : [];
     const peak = samples.length ? Math.max(...samples.map((s) => s.mb_s || 0)) : 0;
-    $("chartPeakLbl").textContent = `${peak.toFixed(0)} MB/s peak`;
+    $("chartPeakLbl").textContent = `${peak.toFixed(0)} ${t("unit_mbs")} ${t("unit_peak")}`;
     if (state.curView === "tasks") {
       window.StormCharts.drawThroughputChart($("speedChart"), samples);
     }
 
     const list = $("jobsList");
+    if (!list) return;
     list.innerHTML = "";
     if (!state.jobs.length) {
-      list.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);">No active or recent jobs yet.</div>`;
+      list.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);">${escapeHtml(t("jobs_empty"))}</div>`;
       return;
     }
     state.jobs.forEach((j) => {
@@ -446,26 +676,30 @@
       card.className = "job-card";
       const pct = Math.max(0, Math.min(100, j.progress_pct || 0));
       const btns = [];
-      if (j.status === "running") btns.push(`<button class="btn-3d sm" data-act="pause" data-id="${j.id}">Pause</button>`);
-      if (j.status === "paused") btns.push(`<button class="btn-3d sm emerald" data-act="resume" data-id="${j.id}">Resume</button>`);
-      if (j.status === "running" || j.status === "paused") btns.push(`<button class="btn-3d sm danger" data-act="cancel" data-id="${j.id}">Cancel</button>`);
-      if (j.status === "completed" && j.target && j.target !== "CRC32") btns.push(`<button class="btn-3d sm" data-open="${escapeHtml(j.target)}">Open Folder</button>`);
+      if (j.status === "running") btns.push(`<button class="btn-3d sm" type="button" data-act="pause" data-id="${j.id}">${escapeHtml(t("btn_pause"))}</button>`);
+      if (j.status === "paused") btns.push(`<button class="btn-3d sm emerald" type="button" data-act="resume" data-id="${j.id}">${escapeHtml(t("btn_resume"))}</button>`);
+      if (j.status === "running" || j.status === "paused" || j.status === "queued") btns.push(`<button class="btn-3d sm danger" type="button" data-act="cancel" data-id="${j.id}">${escapeHtml(t("btn_cancel"))}</button>`);
+      if (j.status === "completed" && j.target && j.target !== "CRC32") btns.push(`<button class="btn-3d sm" type="button" data-open="${escapeHtml(j.target)}">${escapeHtml(t("btn_open_folder"))}</button>`);
+
+      const statusClass = j.status === "completed" ? " ok" : (j.status === "failed" ? " err" : (j.status === "paused" ? " warn" : ""));
       card.innerHTML = `
         <div class="job-top">
-          <div>
-            <strong>${escapeHtml(j.title)}</strong>
-            <span class="pill-tag" style="margin-left:8px;">${j.kind.toUpperCase()} | ${j.status.toUpperCase()}</span>
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(j.title)}</strong>
+            <span class="pill-tag${statusClass}">${escapeHtml(jobKindLabel(j.kind))} | ${escapeHtml(jobStatusLabel(j.status))}</span>
           </div>
-          <div style="display:flex;gap:6px;">${btns.join("")}</div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">${btns.join("")}</div>
         </div>
         <div class="job-bar"><div style="width:${pct.toFixed(1)}%;"></div></div>
         <div class="job-meta mono">
           <span><strong>${pct.toFixed(1)}%</strong></span>
-          <span>Speed: <strong>${(j.avg_speed_mb_s || j.speed_mb_s || 0).toFixed(1)} MB/s</strong></span>
-          <span>Done: <strong>${fmtBytes(j.bytes_done)} / ${fmtBytes(j.bytes_total)}</strong></span>
-          <span>Out: <strong>${fmtBytes(j.output_size)}</strong></span>
-          <span>Ratio: <strong>${(j.ratio_pct || 0).toFixed(1)}%</strong></span>
-          <span>Time: <strong>${((j.elapsed_ms || 0) / 1000).toFixed(2)} s</strong></span>
+          <span>${escapeHtml(t("job_speed"))}: <strong>${(j.avg_speed_mb_s || j.speed_mb_s || 0).toFixed(1)} ${escapeHtml(t("unit_mbs"))}</strong></span>
+          <span>${escapeHtml(t("job_done"))}: <strong>${fmtBytes(j.bytes_done)} / ${fmtBytes(j.bytes_total)}</strong></span>
+          <span>${escapeHtml(t("job_out"))}: <strong>${fmtBytes(j.output_size)}</strong></span>
+          <span>${escapeHtml(t("job_ratio"))}: <strong>${(j.ratio_pct || 0).toFixed(1)}%</strong></span>
+          <span>${escapeHtml(t("job_time"))}: <strong>${fmtDuration(j.elapsed_ms)}</strong></span>
+          ${j.eta_ms > 0 ? `<span>${escapeHtml(t("job_eta"))}: <strong>${fmtDuration(j.eta_ms)}</strong></span>` : ""}
+          ${j.current_file ? `<span style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t("job_file"))}: ${escapeHtml(j.current_file)}</span>` : ""}
           ${j.error ? `<span style="color:#f87171;">${escapeHtml(j.error)}</span>` : ""}
         </div>
       `;
@@ -481,32 +715,35 @@
 
   function renderBenchTable() {
     const body = $("benchTableBody");
+    if (!body) return;
     body.innerHTML = "";
     state.benchRows.forEach((r) => {
       const tr = document.createElement("tr");
+      const ok = Boolean(r.verified || r.ok);
       tr.innerHTML = `
         <td><strong>${escapeHtml(r.tool)}</strong></td>
         <td><span class="pill-tag">${escapeHtml(r.format)}</span></td>
         <td>${escapeHtml(r.profile)}</td>
-        <td class="mono">${r.output_mb.toFixed(2)}</td>
-        <td class="mono">${r.ratio_pct.toFixed(1)}%</td>
-        <td class="mono" style="color:var(--emerald);font-weight:700;">${r.pack_mb_s.toFixed(1)}</td>
-        <td class="mono" style="color:#38bdf8;font-weight:700;">${r.unpack_mb_s.toFixed(1)}</td>
-        <td style="color:${(r.verified || r.ok) ? "var(--emerald)" : "#f87171"};font-weight:700;">${(r.verified || r.ok) ? "OK" : "ERR"}</td>
+        <td class="mono">${Number(r.output_mb || 0).toFixed(2)} ${escapeHtml(t("unit_mb"))}</td>
+        <td class="mono">${Number(r.ratio_pct || 0).toFixed(1)}%</td>
+        <td class="mono" style="color:var(--emerald);font-weight:700;">${Number(r.pack_mb_s || 0).toFixed(1)} ${escapeHtml(t("unit_mbs"))}</td>
+        <td class="mono" style="color:#38bdf8;font-weight:700;">${Number(r.unpack_mb_s || 0).toFixed(1)} ${escapeHtml(t("unit_mbs"))}</td>
+        <td style="color:${ok ? "var(--emerald)" : "#f87171"};font-weight:700;">${escapeHtml(ok ? t("ok_label") : t("err_label"))}</td>
       `;
       body.appendChild(tr);
     });
     window.StormCharts.drawBenchmarkBars($("benchChart"), state.benchRows);
   }
 
-  function renderThemeGrid() {
-    const grid = $("themeGrid");
+  function renderThemeChips() {
+    const grid = $("themeChips");
     if (!grid) return;
     grid.innerHTML = "";
     THEMES.forEach((th) => {
       const b = document.createElement("button");
+      b.type = "button";
       b.className = `theme-chip${state.settings.theme === th.id ? " active" : ""}`;
-      b.textContent = th.name;
+      b.innerHTML = `<span class="theme-swatch" style="background:${th.swatch};"></span>${escapeHtml(t(th.labelKey))}`;
       b.addEventListener("click", () => {
         saveSettingsPatch({ theme: th.id });
         applyAppearance();
@@ -515,15 +752,15 @@
     });
   }
 
-  function renderAccentGrid() {
-    const grid = $("accentGrid");
+  function renderAccentDots() {
+    const grid = $("accentDots");
     if (!grid) return;
     grid.innerHTML = "";
     ACCENTS.forEach((hex) => {
       const d = document.createElement("button");
+      d.type = "button";
       d.className = `accent-dot${(state.settings.accent || "").toLowerCase() === hex ? " active" : ""}`;
       d.style.background = hex;
-      d.style.color = hex;
       d.title = hex;
       d.addEventListener("click", () => {
         saveSettingsPatch({ accent: hex });
@@ -533,21 +770,67 @@
     });
   }
 
+  function renderFontPills() {
+    const grid = $("fontPills");
+    if (!grid) return;
+    grid.innerHTML = "";
+    FONTS.forEach((f) => {
+      const p = document.createElement("button");
+      p.type = "button";
+      p.className = `font-pill${(state.settings.font || "Inter") === f.id ? " active" : ""}`;
+      p.style.fontFamily = `"${f.id}", "Inter", "Segoe UI", sans-serif`;
+      p.textContent = f.label;
+      p.addEventListener("click", () => {
+        saveSettingsPatch({ font: f.id });
+        applyAppearance();
+      });
+      grid.appendChild(p);
+    });
+  }
+
   function renderAssocGrid() {
     const grid = $("assocGrid");
     if (!grid) return;
+    const q = ($("assocSearch")?.value || "").trim().toLowerCase();
     grid.innerHTML = "";
-    state.allExts.forEach((ext) => {
-      const lbl = document.createElement("label");
-      lbl.className = "storm-check";
-      const checked = state.assocSelected.has(ext) ? "checked" : "";
-      lbl.innerHTML = `<input type="checkbox" value="${ext}" ${checked} /><span class="box"></span><span class="mono">.${ext}</span>`;
-      lbl.querySelector("input").addEventListener("change", (ev) => {
-        if (ev.target.checked) state.assocSelected.add(ext);
-        else state.assocSelected.delete(ext);
+    state.allExts
+      .filter((ext) => !q || ext.toLowerCase().includes(q))
+      .forEach((ext) => {
+        const lbl = document.createElement("label");
+        lbl.className = "storm-check";
+        const checked = state.assocSelected.has(ext) ? "checked" : "";
+        lbl.innerHTML = `<input type="checkbox" value="${ext}" ${checked} /><span class="box"></span><span class="mono">.${ext}</span>`;
+        lbl.querySelector("input").addEventListener("change", (ev) => {
+          if (ev.target.checked) state.assocSelected.add(ext);
+          else state.assocSelected.delete(ext);
+        });
+        grid.appendChild(lbl);
       });
-      grid.appendChild(lbl);
-    });
+  }
+
+  function renderFormatsMatrix() {
+    const grid = $("formatsMatrixGrid");
+    if (!grid) return;
+    const q = ($("fmtMatrixSearch")?.value || "").trim().toLowerCase();
+    grid.innerHTML = "";
+    (state.formatCatalog || [])
+      .filter((c) => !q || c.label.toLowerCase().includes(q) || c.extensions.some((x) => x.includes(q)))
+      .forEach((cat) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.style.padding = "10px 12px";
+        const rTag = cat.can_read ? `<span class="pill-tag ok">${escapeHtml(t("fmt_read"))}</span>` : "";
+        const wTag = cat.can_write ? `<span class="pill-tag ok">${escapeHtml(t("fmt_write"))}</span>` : "";
+        const eTag = `<span class="pill-tag">${escapeHtml(cat.engine === "native" ? t("fmt_native") : t("fmt_bridge"))}</span>`;
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+            <strong style="font-size:12.5px;">${escapeHtml(cat.label)}</strong>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px;">${rTag}${wTag}${eTag}</div>
+          <div class="mono" style="font-size:11px;color:var(--muted);line-height:1.5;">${cat.extensions.map((x) => "." + x).join(" ")}</div>
+        `;
+        grid.appendChild(card);
+      });
   }
 
   function renderVault(vault) {
@@ -557,9 +840,10 @@
     (vault || []).forEach((v) => {
       const row = document.createElement("div");
       row.className = "source-chip";
-      row.innerHTML = `<span>${escapeHtml(v.label)}</span><button class="btn-3d sm danger">Delete</button>`;
+      row.innerHTML = `<span>${escapeHtml(v.label)}</span><button class="btn-3d sm danger" type="button">${escapeHtml(t("btn_delete"))}</button>`;
       row.querySelector("button").addEventListener("click", async () => {
         const res = await api("/api/vault/delete", { method: "POST", body: JSON.stringify({ id: v.id }) });
+        state.settings.password_vault = res.vault;
         renderVault(res.vault);
       });
       box.appendChild(row);
@@ -573,47 +857,86 @@
     window.STORM_GUIDE_CARDS.forEach((c) => {
       const card = document.createElement("div");
       card.className = "guide-card";
-      card.innerHTML = `<img src="${c.img}" alt="" onerror="this.style.display='none'" /><div class="g-body"><strong>${escapeHtml(window.STORM_I18N.t(c.titleKey))}</strong><p style="font-size:12px;color:var(--muted);line-height:1.5;">${escapeHtml(window.STORM_I18N.t(c.descKey))}</p></div>`;
+      card.innerHTML = `<img src="${c.img}" alt="" onerror="this.style.display='none'" /><div class="g-body"><strong>${escapeHtml(t(c.titleKey))}</strong><p style="font-size:12px;color:var(--muted);line-height:1.5;">${escapeHtml(t(c.descKey))}</p></div>`;
       grid.appendChild(card);
     });
+  }
+
+  function renderUpdateNotesHtml(raw) {
+    const lines = String(raw || "").split(/\r?\n/).slice(0, 60);
+    let html = "";
+    let inList = false;
+    lines.forEach((l) => {
+      const tr = l.trim();
+      if (tr.startsWith("###") || tr.startsWith("##") || tr.startsWith("#")) {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += `<h4>${escapeHtml(tr.replace(/^#+\s*/, ""))}</h4>`;
+      } else if (tr.startsWith("- ") || tr.startsWith("* ")) {
+        if (!inList) { html += "<ul>"; inList = true; }
+        html += `<li>${escapeHtml(tr.slice(2))}</li>`;
+      } else if (tr && !tr.startsWith("<details") && !tr.startsWith("</details") && !tr.startsWith("<summary") && tr !== "---") {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += `<p style="margin-bottom:4px;">${escapeHtml(tr.replace(/^>\s*/, ""))}</p>`;
+      }
+    });
+    if (inList) html += "</ul>";
+    return html || `<p>${escapeHtml(raw || "")}</p>`;
   }
 
   function showUpdateModal(info) {
     state.updateInfo = info;
     $("updCurVer").textContent = info.current_version;
     $("updNewVer").textContent = info.latest_version;
-    $("updNotes").textContent = info.notes || info.title || "";
+    const mirrorLbl = state.updateMirror === "gh" ? "GitHub" : "STORM GAMES WORLD";
+    const sz = state.updateMirror === "gh" ? (info.github_asset_size || info.asset_size) : (info.sgw_asset_size || info.asset_size);
+    const chips = [`<span class="storm-upd-chip active">${escapeHtml(mirrorLbl)}</span>`];
+    if (sz > 0) chips.push(`<span class="storm-upd-chip tabular">${escapeHtml(fmtBytes(sz))}</span>`);
+    if (info.published_at) {
+      const d = new Date(info.published_at);
+      if (!isNaN(d.getTime())) chips.push(`<span class="storm-upd-chip">${escapeHtml(d.toLocaleDateString())}</span>`);
+    }
+    $("updMetaChips").innerHTML = chips.join("");
+    $("updNotes").innerHTML = renderUpdateNotesHtml(info.notes || info.title || "");
+    $("btnMirrorSgw").disabled = !(info.sgw_download_url || info.download_url);
+    $("btnMirrorGh").disabled = !(info.github_download_url || info.download_url);
     $("updateBackdrop").classList.remove("hidden");
   }
+
   window.__stormOnUpdateAvailable = function (info) {
     if (info && info.has_update && info.latest_version !== state.settings.skipped_version) {
+      const pill = $("btnUpdatePill");
+      if (pill) {
+        pill.textContent = `${info.latest_version}`;
+        pill.classList.remove("hidden");
+      }
       showUpdateModal(info);
     }
   };
+  // Law 56: silent when up to date!
   window.__stormOnUpdateResult = function (info) {
     if (info && info.has_update) showUpdateModal(info);
-    else toast(`Up to date (${state.system.version || "1.0.0"})`);
   };
 
   function openSettings() {
     const modal = $("settingsModal");
-    modal.style.width = `${state.settings.settings_modal_w || 900}px`;
+    modal.style.width = `${state.settings.settings_modal_w || 880}px`;
     modal.style.height = `${state.settings.settings_modal_h || 640}px`;
     $("settingsBackdrop").classList.remove("hidden");
     renderAssocGrid();
-    renderThemeGrid();
-    renderAccentGrid();
+    renderThemeChips();
+    renderAccentDots();
+    renderFontPills();
   }
 
   function closeTopModal() {
-    if (!$("updateBackdrop").classList.contains("hidden")) {
-      $("updateBackdrop").classList.add("hidden");
-      return true;
-    }
-    if (!$("settingsBackdrop").classList.contains("hidden")) {
-      persistSettingsModalSize();
-      $("settingsBackdrop").classList.add("hidden");
-      return true;
+    const order = ["renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
+    for (const id of order) {
+      const el = $(id);
+      if (el && !el.classList.contains("hidden")) {
+        if (id === "settingsBackdrop") persistSettingsModalSize();
+        el.classList.add("hidden");
+        return true;
+      }
     }
     return false;
   }
@@ -622,9 +945,36 @@
     const m = $("settingsModal");
     if (!m) return;
     const rect = m.getBoundingClientRect();
-    if (rect.width >= 720 && rect.height >= 500) {
+    if (rect.width >= 640 && rect.height >= 480) {
       saveSettingsPatch({ settings_modal_w: Math.round(rect.width), settings_modal_h: Math.round(rect.height) });
     }
+  }
+
+  function bindModalResize() {
+    const modal = $("settingsModal");
+    if (!modal) return;
+    modal.querySelectorAll(".m-resize").forEach((handle) => {
+      handle.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        const dir = handle.dataset.mdir;
+        const startX = e.clientX, startY = e.clientY;
+        const rect = modal.getBoundingClientRect();
+        const onMove = (ev) => {
+          const dx = ev.clientX - startX, dy = ev.clientY - startY;
+          if (dir.includes("e")) modal.style.width = `${Math.max(640, rect.width + dx)}px`;
+          if (dir.includes("w")) modal.style.width = `${Math.max(640, rect.width - dx)}px`;
+          if (dir.includes("s")) modal.style.height = `${Math.max(480, rect.height + dy)}px`;
+          if (dir.includes("n")) modal.style.height = `${Math.max(480, rect.height - dy)}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          persistSettingsModalSize();
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+    });
   }
 
   function connectSse() {
@@ -636,6 +986,9 @@
         if (msg.type === "jobs") {
           state.jobs = msg.jobs || [];
           renderJobs();
+        } else if (msg.type === "telemetry") {
+          state.telemetry = { cpu_pct: msg.cpu_pct || 0, ram_mb: msg.ram_mb || 0 };
+          renderFooter();
         }
       } catch {}
     };
@@ -649,87 +1002,52 @@
     state.system = boot.system || {};
     state.allExts = boot.all_extensions || [];
     state.recExts = boot.recommended_extensions || [];
+    state.formatCatalog = boot.format_catalog || [];
     state.assocSelected = new Set(state.settings.associated_extensions || state.recExts);
     state.jobs = boot.jobs || [];
-
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.0.0"}`;
-    $("aboutVersion").textContent = state.system.version || "1.0.0";
-    $("aboutSys").textContent = `${state.system.cpu_brand || ""} | ${state.system.logical_cores || 0} threads | ${Math.round((state.system.total_ram_mb || 0) / 1024)} GB RAM`;
-    $("statCores").textContent = String(state.system.logical_cores || "-");
-    $("statFormats").textContent = `${state.allExts.length}+`;
-    $("statProfile").textContent = String(state.settings.resource_profile || "balanced").toUpperCase();
-    $("statusWinrar").textContent = `WinRAR: ${state.system.detected_winrar ? "OK" : "-"}`;
-    $("status7z").textContent = `7-Zip: ${state.system.detected_7zip ? "OK" : "-"}`;
-    $("statusPortable").textContent = state.system.portable ? "PORTABLE" : "";
+    state.drives = boot.drives || ["C:\\"];
+    state.telemetry = boot.telemetry || { cpu_pct: 0, ram_mb: 0 };
 
     state.curPackFmt = state.settings.default_format || "zip";
     state.curPackProfile = state.settings.resource_profile || "balanced";
 
-    // Dropdowns
-    mountDropdown("ddEncoding", ENCODINGS, "auto", (v) => {
-      state.curEncoding = v;
-      if (state.archive) openArchive(state.archive.path, v);
-    });
-    mountDropdown("ddPackFormat", PACK_FORMATS, state.curPackFmt, (v) => {
-      state.curPackFmt = v;
-      if ($("packOutPath").value) {
-        $("packOutPath").value = $("packOutPath").value.replace(/\.(tar\.\w+|\w+)$/i, `.${v}`);
-      }
-    });
-    mountDropdown("ddPackProfile", PROFILES, state.curPackProfile, (v) => { state.curPackProfile = v; });
-    mountDropdown("ddPackMethod", METHODS, "", (v) => { state.curPackMethod = v; });
-    mountDropdown("ddConvFormat", PACK_FORMATS.slice(0, 8), "zip", (v) => { state.curConvFmt = v; });
-    mountDropdown("ddDefFormat", PACK_FORMATS.slice(0, 9), state.curPackFmt, (v) => saveSettingsPatch({ default_format: v }));
-    mountDropdown("ddDefProfile", PROFILES, state.curPackProfile, (v) => {
-      saveSettingsPatch({ resource_profile: v });
-      $("statProfile").textContent = v.toUpperCase();
-    });
-    const langItems = [{ value: "auto", label: "Auto (OS)" }].concat(window.STORM_LANGS.map((l) => ({ value: l.code, label: l.name })));
-    mountDropdown("ddLang", langItems, state.settings.language || "auto", (v) => { saveSettingsPatch({ language: v }); applyAppearance(); });
-    mountDropdown("ddFont", FONTS, state.settings.font || "Inter", (v) => { saveSettingsPatch({ font: v }); applyAppearance(); });
-    const drives = boot.drives || ["C:\\"];
-    mountDropdown("ddDrive", drives, drives[0], (v) => loadFs(v));
-
-    // Recent chips
     const rc = $("recentChips");
     (state.settings.recent_archives || []).slice(0, 6).forEach((rp) => {
       const b = document.createElement("button");
+      b.type = "button";
       b.className = "btn-3d sm";
       b.textContent = rp.split(/[\\/]/).pop();
       b.addEventListener("click", () => openArchive(rp));
       rc.appendChild(b);
     });
 
-    // Checkboxes & sliders sync
     $("chkCloseToTray").checked = state.settings.close_to_tray !== false;
     $("chkDefAutoStore").checked = state.settings.smart_auto_store !== false;
     $("chkDefSmartExt").checked = state.settings.smart_extract !== false;
     $("chkDefVerify").checked = state.settings.verify_after_pack !== false;
     $("chkCtxMenu").checked = Boolean(state.settings.context_menu_enabled);
     $("chkDefAes").checked = state.settings.aes256_default !== false;
-    $("rngScale").value = Math.round((state.settings.ui_scale || 1) * 100);
-    $("scaleLbl").textContent = `${$("rngScale").value}%`;
     $("rngThreads").max = String(state.system.logical_cores || 16);
     $("rngThreads").value = String(state.settings.custom_threads || 4);
     $("thrLbl").textContent = $("rngThreads").value;
     $("rngRam").value = String(state.settings.ram_limit_mb || 256);
     $("ramLbl").textContent = $("rngRam").value;
-    ["packLevel", "rngScale", "rngThreads", "rngRam"].forEach((id) => updateRangeBg($(id)));
+    $("rngMaxJobs").value = String(state.settings.max_concurrent_jobs || 2);
+    $("maxJobsLbl").textContent = $("rngMaxJobs").value;
+    ["packLevel", "rngThreads", "rngRam", "rngMaxJobs"].forEach((id) => updateRangeBg($(id)));
 
-    renderVault(state.settings.password_vault || []);
     applyAppearance();
-    renderPackSources();
-    renderJobs();
-    loadFs(drives[0]);
+    loadFs(state.drives[0]);
     connectSse();
+    bindModalResize();
     bindEvents();
   }
 
   function bindEvents() {
-    // Window controls & drag
     $("btnWinMin").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "minimize" }) });
     $("btnWinMax").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "maximize" }) });
     $("btnWinClose").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "close" }) });
+    $("btnToggleSidebar").onclick = toggleSidebar;
     $("titlebarDrag").addEventListener("mousedown", (e) => {
       if (e.button === 0) api("/api/window", { method: "POST", body: JSON.stringify({ action: "drag" }) });
     });
@@ -739,27 +1057,36 @@
       });
     });
 
-    // Navigation
     document.querySelectorAll(".nav-pill").forEach((b) => b.onclick = () => switchView(b.dataset.view));
     $("btnTopOpen").onclick = $("btnOpenArch").onclick = $("btnEmptyOpen").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_archive" }) });
     $("btnEmptyPack").onclick = () => switchView("pack");
+    $("btnTopFormats").onclick = $("btnEmptyFormats").onclick = $("btnShowMatrix").onclick = () => {
+      renderFormatsMatrix();
+      $("formatsBackdrop").classList.remove("hidden");
+    };
+    $("btnFormatsClose").onclick = () => $("formatsBackdrop").classList.add("hidden");
+    $("fmtMatrixSearch").oninput = renderFormatsMatrix;
+    $("assocSearch").oninput = renderAssocGrid;
     $("btnTopSettings").onclick = openSettings;
+    $("btnUpdatePill").onclick = () => { if (state.updateInfo) showUpdateModal(state.updateInfo); };
     $("btnSettingsClose").onclick = () => { persistSettingsModalSize(); $("settingsBackdrop").classList.add("hidden"); };
 
-    // Click outside to close modals
-    ["settingsBackdrop", "updateBackdrop"].forEach((id) => {
+    ["settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop"].forEach((id) => {
       $(id).addEventListener("pointerdown", (e) => {
         if (e.target === $(id)) closeTopModal();
       });
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") closeTopModal();
+      else if (e.ctrlKey && e.key.toLowerCase() === "b") { e.preventDefault(); toggleSidebar(); }
+      else if (e.key === "F2" && state.curView === "explorer" && state.archive && state.selectedEntries.size === 1) {
+        $("btnRenameEntry").click();
+      }
     });
 
-    // Settings tabs
-    document.querySelectorAll("#settingsTabs .tab-btn").forEach((btn) => {
+    document.querySelectorAll("#settingsTabs .modal-tab").forEach((btn) => {
       btn.onclick = () => {
-        document.querySelectorAll("#settingsTabs .tab-btn").forEach((x) => x.classList.toggle("active", x === btn));
+        document.querySelectorAll("#settingsTabs .modal-tab").forEach((x) => x.classList.toggle("active", x === btn));
         document.querySelectorAll(".stab-pane").forEach((p) => p.classList.toggle("hidden", p.id !== `stab-${btn.dataset.tab}`));
       };
     });
@@ -780,18 +1107,108 @@
     $("btnDelEntry").onclick = async () => {
       if (!state.archive || !state.selectedEntries.size) return;
       try {
-        await api("/api/archive/delete", { method: "POST", body: JSON.stringify({ archive_path: state.archive.path, entries: Array.from(state.selectedEntries) }) });
+        const res = await api("/api/archive/delete", { method: "POST", body: JSON.stringify({ archive_path: state.archive.path, entries: Array.from(state.selectedEntries) }) });
+        toast(`${t("msg_deleted_entries")}: ${res.removed}`);
         openArchive(state.archive.path);
       } catch (e) { toast(e.message, "err"); }
     };
-    $("btnAddEntry").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_files" }) });
+    $("btnAddEntry").onclick = () => {
+      if (!state.archive) return;
+      api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_add_to_archive", arg: state.archive.path }) });
+    };
+    $("btnCommentArch").onclick = () => {
+      if (!state.archive) return;
+      $("commentText").value = state.archive.comment || "";
+      $("commentBackdrop").classList.remove("hidden");
+    };
+    $("btnCommentClose").onclick = () => $("commentBackdrop").classList.add("hidden");
+    $("btnCommentSave").onclick = async () => {
+      if (!state.archive) return;
+      try {
+        await api("/api/archive/comment", { method: "POST", body: JSON.stringify({ archive_path: state.archive.path, comment: $("commentText").value }) });
+        $("commentBackdrop").classList.add("hidden");
+        toast(t("msg_comment_saved"));
+        openArchive(state.archive.path);
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnRenameEntry").onclick = () => {
+      if (!state.archive || state.selectedEntries.size !== 1) return;
+      const [old] = Array.from(state.selectedEntries);
+      $("renameInput").value = old;
+      $("renameBackdrop").classList.remove("hidden");
+    };
+    $("btnRenameClose").onclick = () => $("renameBackdrop").classList.add("hidden");
+    $("btnRenameSave").onclick = async () => {
+      if (!state.archive || state.selectedEntries.size !== 1) return;
+      const [oldName] = Array.from(state.selectedEntries);
+      try {
+        await api("/api/archive/rename", { method: "POST", body: JSON.stringify({ archive_path: state.archive.path, old_name: oldName, new_name: $("renameInput").value.trim() }) });
+        $("renameBackdrop").classList.add("hidden");
+        toast(t("msg_renamed"));
+        openArchive(state.archive.path);
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnAnalyzeArch").onclick = async () => {
+      if (!state.archive) return;
+      try {
+        const rep = await api("/api/archive/analyze", { method: "POST", body: JSON.stringify({ path: state.archive.path, password: $("expPassword").value || "" }) });
+        const extRows = rep.by_extension.map((x) => `<tr><td class="mono">${escapeHtml(x.ext)}</td><td class="mono">${x.count}</td><td class="mono">${fmtBytes(x.size)}</td><td class="mono">${x.ratio_pct.toFixed(1)}%</td></tr>`).join("");
+        const topRows = rep.top_files.map(([p, sz, pk]) => `<tr><td class="mono">${escapeHtml(p)}</td><td class="mono">${fmtBytes(sz)}</td><td class="mono">${fmtBytes(pk)}</td></tr>`).join("");
+        const dupHtml = rep.duplicates.length
+          ? rep.duplicates.map((d) => `<div class="source-chip"><span class="mono">${escapeHtml(d.paths.join(" = "))}</span><span class="pill-tag warn">${escapeHtml(t("an_wasted"))}: ${fmtBytes(d.wasted_bytes)}</span></div>`).join("")
+          : `<div style="color:var(--muted);font-size:12px;">${escapeHtml(t("an_no_dups"))}</div>`;
+        $("analyzeBody").innerHTML = `
+          <div class="stats-row" style="grid-template-columns:repeat(3,1fr);">
+            <div class="stat-card"><span class="stat-label">${escapeHtml(t("stat_unpacked"))}</span><span class="stat-val tabular">${fmtBytes(rep.total_size)}</span></div>
+            <div class="stat-card"><span class="stat-label">${escapeHtml(t("col_packed"))}</span><span class="stat-val tabular">${fmtBytes(rep.total_packed)}</span></div>
+            <div class="stat-card"><span class="stat-label">${escapeHtml(t("an_saved"))}</span><span class="stat-val tabular" style="color:var(--emerald);">${fmtBytes(Math.max(0, rep.saved_bytes))}</span></div>
+          </div>
+          <strong>${escapeHtml(t("an_by_ext"))}</strong>
+          <div class="table-wrap" style="max-height:170px;"><table class="storm-table"><thead><tr><th>${escapeHtml(t("an_ext"))}</th><th>${escapeHtml(t("an_count"))}</th><th>${escapeHtml(t("col_size"))}</th><th>${escapeHtml(t("col_ratio"))}</th></tr></thead><tbody>${extRows}</tbody></table></div>
+          <strong>${escapeHtml(t("an_top_files"))}</strong>
+          <div class="table-wrap" style="max-height:150px;"><table class="storm-table"><thead><tr><th>${escapeHtml(t("col_name"))}</th><th>${escapeHtml(t("col_size"))}</th><th>${escapeHtml(t("col_packed"))}</th></tr></thead><tbody>${topRows}</tbody></table></div>
+          <strong>${escapeHtml(t("an_duplicates"))}</strong>
+          <div style="display:flex;flex-direction:column;gap:6px;">${dupHtml}</div>
+        `;
+        $("analyzeBackdrop").classList.remove("hidden");
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnAnalyzeClose").onclick = () => $("analyzeBackdrop").classList.add("hidden");
+    $("btnScanArch").onclick = async () => {
+      if (!state.archive) return;
+      try {
+        const r = await api("/api/archive/scan", { method: "POST", body: JSON.stringify({ path: state.archive.path }) });
+        if (r.status === "clean") toast(t("msg_av_clean"));
+        else if (r.status === "threat") toast(t("msg_av_threat"), "err");
+        else toast(`${t("msg_av_unavail")}: ${r.details || ""}`, "err");
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnTryVault").onclick = async () => {
+      if (!state.archive) return;
+      try {
+        const r = await api("/api/archive/unlock-vault", { method: "POST", body: JSON.stringify({ path: state.archive.path }) });
+        state.archive = r.archive;
+        renderArchiveHeaderStats();
+        renderArchiveEntries();
+        toast(`${t("msg_vault_matched")}: ${r.matched_label}`);
+      } catch { toast(t("msg_vault_none"), "err"); }
+    };
 
     // Pack actions
     $("btnPackAddFiles").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_files" }) });
     $("btnPackAddFolder").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_folder" }) });
     $("btnPackClear").onclick = () => { state.packSources = []; $("packOutPath").value = ""; renderPackSources(); };
     $("btnPickOut").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_output", arg: `archive.${state.curPackFmt}`, arg2: state.curPackFmt }) });
-    $("packLevel").oninput = (e) => { $("packLevelLbl").textContent = e.target.value; updateRangeBg(e.target); };
+    $("packLevel").oninput = (e) => { $("packLevelLbl").textContent = e.target.value; updateRangeBg(e.target); renderLevelPresets(); };
+    $("btnGenPass").onclick = () => {
+      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*-_";
+      const arr = new Uint8Array(20);
+      crypto.getRandomValues(arr);
+      const pw = Array.from(arr, (b) => chars[b % chars.length]).join("");
+      $("packPassword").value = pw;
+      navigator.clipboard?.writeText(pw).catch(() => {});
+      toast(t("msg_pass_gen"));
+    };
     $("btnFsUp").onclick = () => {
       const p = state.fsPath.replace(/[\\/][^\\/]+[\\/]?$/, "");
       if (p) loadFs(p.length === 2 ? p + "\\" : p);
@@ -801,9 +1218,9 @@
       if (state.fsSelected.size) window.__stormAddPackSources(Array.from(state.fsSelected));
     };
     $("btnStartPack").onclick = async () => {
-      if (!state.packSources.length) return toast("Select files or folders first", "err");
+      if (!state.packSources.length) return toast(t("msg_select_src"), "err");
       const outPath = $("packOutPath").value.trim();
-      if (!outPath) return toast("Specify output archive path", "err");
+      if (!outPath) return toast(t("msg_need_out"), "err");
       const excludes = ($("packExcludes").value || "").split(",").map((s) => s.trim()).filter(Boolean);
       try {
         await api("/api/pack", {
@@ -821,46 +1238,76 @@
             password: $("packPassword").value || "",
             aes256: $("chkAes256").checked,
             encrypt_headers: $("chkEncHdr").checked,
+            solid: $("chkSolid").checked,
             split_mb: Number($("packSplitMb").value || 0),
             comment: $("packComment").value || "",
             excludes,
+            delete_sources_after: $("chkDelSrc").checked,
+            verify_after_pack: $("chkVerifyAfter").checked,
+            sfx: $("chkSfx").checked,
+            separate_archives: $("chkSeparate").checked,
           }),
         });
         switchView("tasks");
-        toast("Packing started");
+        toast(t("msg_pack_started"));
       } catch (e) { toast(e.message, "err"); }
     };
 
-    // Jobs actions
+    // File pickers for Tools / Converter
+    const bindPick = (btnId, targetId) => {
+      const b = $(btnId);
+      if (b) b.onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_file_for", arg: targetId }) });
+    };
+    bindPick("btnPickConvFiles", "convPaths");
+    bindPick("btnPickConvOut", "convOutDir");
+    bindPick("btnPickHash", "hashFilePath");
+    bindPick("btnPickRepSrc", "repSrcPath");
+    bindPick("btnPickSplit", "splitSrcPath");
+    bindPick("btnPickCmpA", "cmpPathA");
+    bindPick("btnPickCmpB", "cmpPathB");
+
     $("btnPauseAll").onclick = () => api("/api/jobs/control", { method: "POST", body: JSON.stringify({ action: "pause_all" }) });
     $("btnResumeAll").onclick = () => api("/api/jobs/control", { method: "POST", body: JSON.stringify({ action: "resume_all" }) });
     $("btnClearJobs").onclick = () => api("/api/jobs/control", { method: "POST", body: JSON.stringify({ action: "clear" }) });
 
-    // Converter & tools
     $("btnStartConvert").onclick = async () => {
       const archives = ($("convPaths").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       const outDir = ($("convOutDir").value || "").trim();
-      if (!archives.length || !outDir) return toast("Provide archives and target folder", "err");
+      if (!archives.length || !outDir) return toast(t("msg_conv_need"), "err");
       await api("/api/batch/convert", { method: "POST", body: JSON.stringify({ archives, output_dir: outDir, target_format: state.curConvFmt, profile: state.settings.resource_profile || "balanced" }) });
       switchView("tasks");
-      toast(`Queued ${archives.length} conversions`);
+      toast(`${t("msg_conv_queued")}: ${archives.length}`);
     };
     $("btnCalcHash").onclick = async () => {
       try {
         const rep = await api("/api/hash", { method: "POST", body: JSON.stringify({ path: $("hashFilePath").value.trim() }) });
-        $("hashOutput").textContent = `SIZE:    ${fmtBytes(rep.size)} (${rep.speed_mb_s.toFixed(0)} MB/s)\nCRC32:   ${rep.crc32}\nMD5:     ${rep.md5}\nSHA-1:   ${rep.sha1}\nSHA-256: ${rep.sha256}\nSHA-512: ${rep.sha512}\nBLAKE3:  ${rep.blake3}`;
+        state.lastHashReport = rep;
+        const txt = `${t("col_size")}: ${fmtBytes(rep.size)} (${rep.speed_mb_s.toFixed(0)} ${t("unit_mbs")})\nCRC32:   ${rep.crc32}\nMD5:     ${rep.md5}\nSHA-1:   ${rep.sha1}\nSHA-256: ${rep.sha256}\nSHA-512: ${rep.sha512}\nBLAKE3:  ${rep.blake3}`;
+        $("hashOutput").textContent = txt;
+        const verify = ($("hashVerifyVal").value || "").trim().toLowerCase();
+        if (verify) {
+          const hit = [rep.crc32, rep.md5, rep.sha1, rep.sha256, rep.sha512, rep.blake3].some((h) => h.toLowerCase() === verify);
+          toast(hit ? t("msg_hash_match") : t("msg_hash_mismatch"), hit ? "ok" : "err");
+        }
       } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnCopyHash").onclick = () => {
+      const txt = $("hashOutput").textContent;
+      if (txt && txt !== "-") {
+        navigator.clipboard?.writeText(txt).catch(() => {});
+        toast(t("msg_copied"));
+      }
     };
     $("btnRepairZip").onclick = async () => {
       try {
         const r = await api("/api/repair", { method: "POST", body: JSON.stringify({ source_path: $("repSrcPath").value.trim(), output_path: $("repOutPath").value.trim() }) });
-        toast(`Recovered ${r.recovered} entries (skipped ${r.skipped})`);
+        toast(`${t("msg_repaired")}: ${r.recovered}`);
       } catch (e) { toast(e.message, "err"); }
     };
     $("btnSplitNow").onclick = async () => {
       try {
         const r = await api("/api/split", { method: "POST", body: JSON.stringify({ path: $("splitSrcPath").value.trim(), volume_mb: Number($("splitVolMb").value || 100) }) });
-        toast(`Created ${r.volumes} volumes`);
+        toast(`${t("msg_split_done")}: ${r.volumes}`);
       } catch (e) { toast(e.message, "err"); }
     };
     $("btnJoinNow").onclick = async () => {
@@ -868,27 +1315,41 @@
       const out = p.replace(/\.001$/i, "");
       try {
         const r = await api("/api/join", { method: "POST", body: JSON.stringify({ path: p, output_path: out }) });
-        toast(`Joined ${fmtBytes(r.bytes)}`);
+        toast(`${t("msg_join_done")}: ${fmtBytes(r.bytes)}`);
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnCompareArch").onclick = async () => {
+      const pa = $("cmpPathA").value.trim(), pb = $("cmpPathB").value.trim();
+      if (!pa || !pb) return;
+      try {
+        const rep = await api("/api/archive/compare", { method: "POST", body: JSON.stringify({ path_a: pa, path_b: pb }) });
+        $("cmpSummary").textContent = `${t("diff_summary")}: +${rep.added.length} / -${rep.removed.length} / ~${rep.modified.length} / =${rep.identical_count}`;
+        const rows = [].concat(
+          rep.added.map((x) => ({ cls: "ok", lbl: t("diff_added"), x })),
+          rep.removed.map((x) => ({ cls: "err", lbl: t("diff_removed"), x })),
+          rep.modified.map((x) => ({ cls: "warn", lbl: t("diff_modified"), x }))
+        );
+        $("cmpTableBody").innerHTML = rows.map(({ cls, lbl, x }) => `
+          <tr><td><span class="pill-tag ${cls}">${escapeHtml(lbl)}</span></td><td class="mono">${escapeHtml(x.path)}</td><td class="mono">${x.size_a ? fmtBytes(x.size_a) : "-"}</td><td class="mono">${x.size_b ? fmtBytes(x.size_b) : "-"}</td></tr>
+        `).join("");
       } catch (e) { toast(e.message, "err"); }
     };
 
-    // Benchmark
     $("btnRunBench").onclick = async () => {
       $("btnRunBench").disabled = true;
-      toast("Running live benchmark...");
+      toast(t("msg_bench_running"));
       try {
         const res = await api("/api/bench", { method: "POST", body: JSON.stringify({ include_external: true }) });
         state.benchRows = res.rows || [];
         renderBenchTable();
-        toast("Benchmark completed!");
+        toast(t("msg_bench_done"));
       } catch (e) { toast(e.message, "err"); }
       $("btnRunBench").disabled = false;
     };
 
-    // Settings controls
-    $("rngScale").oninput = (e) => { $("scaleLbl").textContent = `${e.target.value}%`; updateRangeBg(e.target); saveSettingsPatch({ ui_scale: Number(e.target.value) / 100 }); applyAppearance(); };
     $("rngThreads").oninput = (e) => { $("thrLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ custom_threads: Number(e.target.value) }); };
     $("rngRam").oninput = (e) => { $("ramLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ ram_limit_mb: Number(e.target.value) }); };
+    $("rngMaxJobs").oninput = (e) => { $("maxJobsLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ max_concurrent_jobs: Number(e.target.value) }); };
     $("chkCloseToTray").onchange = (e) => saveSettingsPatch({ close_to_tray: e.target.checked });
     $("chkDefAutoStore").onchange = (e) => saveSettingsPatch({ smart_auto_store: e.target.checked });
     $("chkDefSmartExt").onchange = (e) => saveSettingsPatch({ smart_extract: e.target.checked });
@@ -898,7 +1359,7 @@
     $("chkCtxMenu").onchange = async (e) => {
       try {
         await api("/api/shell/context", { method: "POST", body: JSON.stringify({ enabled: e.target.checked }) });
-        toast(e.target.checked ? "Explorer context menu enabled" : "Explorer context menu removed");
+        toast(e.target.checked ? t("msg_ctx_on") : t("msg_ctx_off"));
       } catch (err) { toast(err.message, "err"); }
     };
     $("btnAssocRec").onclick = () => { state.assocSelected = new Set(state.recExts); renderAssocGrid(); };
@@ -907,12 +1368,12 @@
       state.assocSelected.clear();
       renderAssocGrid();
       await api("/api/shell/assoc", { method: "POST", body: JSON.stringify({ extensions: [], clear: true }) });
-      toast("Associations cleared");
+      toast(t("msg_assoc_cleared"));
     };
     $("btnAssocApply").onclick = async () => {
       try {
         const res = await api("/api/shell/assoc", { method: "POST", body: JSON.stringify({ extensions: Array.from(state.assocSelected) }) });
-        toast(`Associated ${res.count} formats`);
+        toast(`${t("msg_assoc_applied")}: ${res.count}`);
       } catch (e) { toast(e.message, "err"); }
     };
     $("btnVaultAdd").onclick = async () => {
@@ -920,11 +1381,11 @@
       if (!label || !pw) return;
       const res = await api("/api/vault/add", { method: "POST", body: JSON.stringify({ label, password: pw }) });
       $("vaultLabel").value = ""; $("vaultPass").value = "";
+      state.settings.password_vault = res.vault;
       renderVault(res.vault);
-      toast("Password saved with DPAPI");
+      toast(t("msg_vault_saved"));
     };
 
-    // Updates & links
     $("btnCheckUpdates").onclick = async () => {
       try {
         const info = await api("/api/update/check", { method: "POST" });
@@ -933,28 +1394,36 @@
     };
     $("btnLinkSgw").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_url", arg: "https://stormgamesworld.ru/programs?repo=STORM_ARCHIVATOR" }) });
     $("btnLinkGh").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_url", arg: "https://github.com/ReiKatari/STORM_ARCHIVATOR" }) });
-    $("btnMirrorSgw").onclick = () => { state.updateMirror = "sgw"; $("btnMirrorSgw").classList.add("primary"); $("btnMirrorGh").classList.remove("primary"); };
-    $("btnMirrorGh").onclick = () => { state.updateMirror = "gh"; $("btnMirrorGh").classList.add("primary"); $("btnMirrorSgw").classList.remove("primary"); };
+    $("btnMirrorSgw").onclick = () => { state.updateMirror = "sgw"; $("btnMirrorSgw").classList.add("active"); $("btnMirrorGh").classList.remove("active"); if (state.updateInfo) showUpdateModal(state.updateInfo); };
+    $("btnMirrorGh").onclick = () => { state.updateMirror = "gh"; $("btnMirrorGh").classList.add("active"); $("btnMirrorSgw").classList.remove("active"); if (state.updateInfo) showUpdateModal(state.updateInfo); };
     $("btnUpdLater").onclick = () => $("updateBackdrop").classList.add("hidden");
     $("btnUpdSkip").onclick = () => {
       if (state.updateInfo) saveSettingsPatch({ skipped_version: state.updateInfo.latest_version });
       $("updateBackdrop").classList.add("hidden");
+    };
+    $("btnUpdOpenRel").onclick = () => {
+      if (!state.updateInfo) return;
+      const url = state.updateMirror === "gh" ? state.updateInfo.github_release_url : state.updateInfo.sgw_release_url;
+      if (url) api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_url", arg: url }) });
     };
     $("btnUpdInstall").onclick = async () => {
       if (!state.updateInfo) return;
       const url = state.updateMirror === "gh" ? (state.updateInfo.github_download_url || state.updateInfo.download_url) : (state.updateInfo.sgw_download_url || state.updateInfo.download_url);
       const name = state.updateMirror === "gh" ? (state.updateInfo.github_asset_name || state.updateInfo.asset_name) : (state.updateInfo.sgw_asset_name || state.updateInfo.asset_name);
       try {
-        toast("Downloading update...");
+        $("updProgWrap").classList.remove("hidden");
+        $("updProgBar").style.width = "40%";
+        $("updProgTxt").textContent = t("upd_downloading");
         await api("/api/update/install", { method: "POST", body: JSON.stringify({ url, asset_name: name, notes: state.updateInfo.notes || "" }) });
       } catch (e) { toast(e.message, "err"); }
     };
 
-    // Expose hook for screenshot/demo seeding
     window.__stormSeedDemo = function (payload) {
       if (payload.benchRows) { state.benchRows = payload.benchRows; renderBenchTable(); }
       if (payload.jobs) { state.jobs = payload.jobs; renderJobs(); }
       if (payload.sources) { state.packSources = payload.sources; renderPackSources(); }
+      if (payload.language) { state.settings.language = payload.language; applyAppearance(); }
+      if (payload.openSettings) openSettings();
     };
   }
 

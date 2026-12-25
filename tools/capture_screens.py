@@ -27,14 +27,14 @@ def make_demo_zip(path: Path) -> None:
         (d / "assets").mkdir()
         (d / "README.md").write_text(
             "# STORM ARCHIVATOR Demo Archive\n\nUltra-fast parallel ZIP archive powered by HyperZIP.\n"
-            "- SIMD AVX2 libdeflater\n- Parallel striped RFC-1951 deflate\n- Zero-copy mmap extraction\n- 60+ archive formats\n",
+            "- SIMD AVX2 libdeflater\n- Parallel striped RFC-1951 deflate\n- Zero-copy mmap extraction\n- 160+ archive formats\n",
             encoding="utf-8",
         )
         (d / "src" / "engine.rs").write_text(
             "pub fn compress_hyper(data: &[u8]) -> Vec<u8> {\n    // AVX2 / PCLMULQDQ accelerated pipeline\n    data.to_vec()\n}\n" * 6,
             encoding="utf-8",
         )
-        (d / "docs" / "architecture.txt").write_text("STORM AURORA FLUID 56 UI Laws + HyperZIP engine.\n" * 12, encoding="utf-8")
+        (d / "docs" / "architecture.txt").write_text("STORM AURORA FLUID 60 UI Laws + HyperZIP v2 engine.\n" * 12, encoding="utf-8")
         (d / "assets" / "icon.png").write_bytes((ROOT / "assets" / "icon_128.png").read_bytes())
         subprocess.run(
             [str(EXE), "--cli-pack", "zip", "turbo", "3", str(path), str(d)],
@@ -80,10 +80,9 @@ def main() -> None:
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             page.wait_for_timeout(500)
 
-            # Force Russian UI? No, keep clean English/Russian - let's use Russian for main showcase matching SGW/GitHub
-            page.evaluate("""() => {
-                window.STORM_I18N.setLang('ru');
-            }""")
+            # Switch cleanly to Russian UI via app hook (re-renders dropdowns, charts, footer, theme/font chips!)
+            page.evaluate("window.__stormSeedDemo({ language: 'ru' })")
+            page.wait_for_timeout(300)
             # Open demo archive and select README.md for preview
             page.evaluate(f"window.__stormOpenArchive({json.dumps(str(demo_zip))})")
             page.wait_for_timeout(600)

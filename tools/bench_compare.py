@@ -85,6 +85,20 @@ def build_single_128mb(dst: Path) -> int:
     return written
 
 
+def build_game_assets_160mb(dst: Path) -> int:
+    dst.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(20261226)
+    total = 0
+    # 16 realistic game asset bundles (10 MB each): 8 KB readable XML/JSON header + compressed body!
+    for i in range(16):
+        p = dst / f"bundle_{i:02d}.pak"
+        hdr = (f'<asset id="{i}" engine="STORM" version="1.1.0" compressed="true">\n' + "  <entry name='tex.dds' />\n" * 280 + "</asset>\n").encode()
+        body = rng.randbytes(10 * 1024 * 1024 - len(hdr))
+        p.write_bytes(hdr + body)
+        total += len(hdr) + len(body)
+    return total
+
+
 def run_timed(cmd: list[str], cwd: Path | None = None) -> tuple[float, bool, str]:
     t0 = time.perf_counter()
     res = subprocess.run(
@@ -206,17 +220,20 @@ def main() -> None:
         mixed_bytes = build_mixed_corpus(mixed_dir)
         single_dir = work / "single"
         single_bytes = build_single_128mb(single_dir)
+        game_dir = work / "game"
+        game_bytes = build_game_assets_160mb(game_dir)
 
-        print(f"Mixed corpus: {mixed_bytes / (1024*1024):.1f} MB | Single corpus: {single_bytes / (1024*1024):.1f} MB")
+        print(f"Mixed: {mixed_bytes/(1024*1024):.1f} MB | Single: {single_bytes/(1024*1024):.1f} MB | GameAssets: {game_bytes/(1024*1024):.1f} MB")
         all_rows = []
         all_rows.extend(bench_workload("Mixed", mixed_dir, mixed_bytes, work))
         all_rows.extend(bench_workload("Single128MB", single_dir, single_bytes, work))
+        all_rows.extend(bench_workload("GameAssets160MB", game_dir, game_bytes, work))
 
         out_json = ROOT / "WORK" / "benchmark_results.json"
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(all_rows, indent=2), encoding="utf-8")
 
-        for wl in ("Mixed", "Single128MB"):
+        for wl in ("Mixed", "Single128MB", "GameAssets160MB"):
             print(f"\n=== {wl} ===")
             print(f"{'Tool':<18} {'Format':<9} {'Profile':<18} {'Ratio':>7} {'Pack MB/s':>11} {'Unpack MB/s':>12} {'OK':>4}")
             for r in all_rows:

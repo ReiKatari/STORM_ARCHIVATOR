@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -10,16 +10,16 @@ use anyhow::{anyhow, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rayon::prelude::*;
 
-use crate::engine::entropy::{detect_format, ArchiveFormat};
+use crate::engine::entropy::{detect_format, should_auto_store_file, ArchiveFormat};
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::security::{
     normalize_archive_name, safe_join_extract, smart_extract_target, strip_archive_extensions,
 };
 use crate::engine::zip_fast::{
-    collect_sources, extract_zip, extract_zip_entry_bytes, list_zip, pack_zip, test_zip,
-    NoopProgress, ProgressSink,
+    collect_sources, extract_zip, extract_zip_entry_bytes, list_zip, open_seq_read, pack_zip,
+    test_zip, NoopProgress, ProgressSink,
 };
-use crate::formats::{arj, cpio, iso9660, rpm, split, text_enc, xar};
+use crate::formats::{arch, arj, containers, cpio, iso9660, rpm, split, text_enc, xar};
 use crate::models::{ArchiveEntry, ArchiveInfo, ExtractOptions, PackOptions, PreviewPayload};
 use crate::storage::{detect_external_7zip, detect_external_winrar};
 
@@ -67,9 +67,22 @@ pub fn list_archive(path: &Path, encoding_override: Option<&str>, password: &str
         ArchiveFormat::Lha => list_lha(path)?,
         ArchiveFormat::Arj => arj::list_arj(path)?,
         ArchiveFormat::Xar => xar::list_xar(path)?,
+        ArchiveFormat::ArchLtar => arch::list_ltar(path)?,
+        ArchiveFormat::SeaArc => arch::list_sea_arc(path)?,
+        ArchiveFormat::FreeArc => arch::list_freearc(path)
+            .or_else(|_| arch::list_sea_arc(path))
+            .or_else(|_| list_via_external_7z(path, fmt, password))?,
+        ArchiveFormat::Asar => containers::list_asar(path)?,
+        ArchiveFormat::Vpk => containers::list_vpk(path)?,
+        ArchiveFormat::Pak => containers::list_pak(path)?,
+        ArchiveFormat::Wad => containers::list_wad(path)?,
+        ArchiveFormat::Bsa => containers::list_bsa(path)?,
+        ArchiveFormat::Phar => containers::list_phar(path)
+            .or_else(|_| list_zip(path, encoding_override))?,
         ArchiveFormat::UuEncoded => text_enc::list_uue(path)?,
         ArchiveFormat::SplitVolume => list_split(path)?,
-        ArchiveFormat::Wim | ArchiveFormat::Chm | ArchiveFormat::Dmg | ArchiveFormat::SquashFs | ArchiveFormat::Zpaq => {
+        ArchiveFormat::Wim | ArchiveFormat::Chm | ArchiveFormat::Dmg | ArchiveFormat::SquashFs
+        | ArchiveFormat::Zpaq | ArchiveFormat::SevenZBridge => {
             list_via_external_7z(path, fmt, password)?
         }
         ArchiveFormat::Unknown => list_via_external_7z(path, fmt, password)
@@ -117,9 +130,23 @@ pub fn extract_archive(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -
             .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, &opts.password)),
         ArchiveFormat::Xar => xar::extract_xar_raw_toc(&arch_path, &base_dest)
             .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, &opts.password)),
+        ArchiveFormat::ArchLtar => arch::extract_ltar(&arch_path, &base_dest),
+        ArchiveFormat::SeaArc => arch::extract_sea_arc(&arch_path, &base_dest)
+            .or_else(|_| arch::extract_freearc(&arch_path, &base_dest, &opts.password)),
+        ArchiveFormat::FreeArc => arch::extract_freearc(&arch_path, &base_dest, &opts.password)
+            .or_else(|_| arch::extract_sea_arc(&arch_path, &base_dest))
+            .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, &opts.password)),
+        ArchiveFormat::Asar => containers::extract_asar(&arch_path, &base_dest),
+        ArchiveFormat::Vpk => containers::extract_vpk(&arch_path, &base_dest),
+        ArchiveFormat::Pak => containers::extract_pak(&arch_path, &base_dest),
+        ArchiveFormat::Wad => containers::extract_wad(&arch_path, &base_dest),
+        ArchiveFormat::Bsa => containers::extract_bsa(&arch_path, &base_dest),
+        ArchiveFormat::Phar => containers::extract_phar(&arch_path, &base_dest)
+            .or_else(|_| extract_zip(opts, progress)),
         ArchiveFormat::UuEncoded => text_enc::extract_uue(&arch_path, &base_dest),
         ArchiveFormat::SplitVolume => extract_split(&arch_path, &base_dest, opts, progress),
-        ArchiveFormat::Wim | ArchiveFormat::Chm | ArchiveFormat::Dmg | ArchiveFormat::SquashFs | ArchiveFormat::Zpaq => {
+        ArchiveFormat::Wim | ArchiveFormat::Chm | ArchiveFormat::Dmg | ArchiveFormat::SquashFs
+        | ArchiveFormat::Zpaq | ArchiveFormat::SevenZBridge => {
             extract_via_external_7z(&arch_path, &base_dest, &opts.password)
         }
         ArchiveFormat::Unknown => extract_via_external_7z(&arch_path, &base_dest, &opts.password)
@@ -198,16 +225,37 @@ pub fn pack_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Resu
         "ar" => pack_ar(opts),
         "cpio" => cpio::pack_cpio(&opts.sources, &out_path, &opts.base_dir, &opts.excludes),
         "iso" => iso9660::pack_iso(&opts.sources, &out_path, &opts.base_dir, &opts.excludes),
+        "asar" => containers::pack_asar(&opts.sources, &out_path, &opts.base_dir, &opts.excludes),
+        "pak" => containers::pack_pak(&opts.sources, &out_path, &opts.base_dir, &opts.excludes),
+        "wim" => pack_wim_via_7z(opts),
+        "sfx" => crate::engine::sfx::create_sfx_archive(opts, progress),
         "rar" => pack_rar_via_winrar(opts),
         other => Err(anyhow!("Packing format '{other}' is read-only or unsupported")),
     }
 }
 
-/// Test integrity of an archive.
+/// Test integrity of an archive directly in memory (zero `%TEMP%` disk writes for ZIP, RAR, 7z, TAR.*, single streams).
 pub fn test_archive(path: &Path, password: &str, profile: crate::engine::scheduler::ResourceProfile, progress: Arc<dyn ProgressSink>) -> Result<(usize, Vec<String>)> {
-    match detect_format(path) {
+    let fmt = detect_format(path);
+    match fmt {
         ArchiveFormat::Zip => test_zip(path, password, profile, progress),
         ArchiveFormat::Rar => test_rar(path, password),
+        ArchiveFormat::SevenZ => test_7z_mem(path, password, progress),
+        ArchiveFormat::Tar => test_tar_mem(File::open(path)?, progress),
+        ArchiveFormat::TarZst => test_tar_mem(zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))?, progress),
+        ArchiveFormat::TarGz => test_tar_mem(GzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
+        ArchiveFormat::TarXz => test_tar_mem(xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
+        ArchiveFormat::TarBz2 => test_tar_mem(bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
+        ArchiveFormat::TarLz4 => test_tar_mem(lz4_flex::frame::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
+        ArchiveFormat::TarBr => test_tar_mem(brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, File::open(path)?), 65536), progress),
+        ArchiveFormat::TarSnappy => test_tar_mem(snap::read::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
+        ArchiveFormat::Zst => test_stream_mem(zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))?),
+        ArchiveFormat::Gz => test_stream_mem(GzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
+        ArchiveFormat::Xz => test_stream_mem(xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
+        ArchiveFormat::Bz2 => test_stream_mem(bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
+        ArchiveFormat::Lz4 => test_stream_mem(lz4_flex::frame::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
+        ArchiveFormat::Br => test_stream_mem(brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, File::open(path)?), 65536)),
+        ArchiveFormat::Snappy => test_stream_mem(snap::read::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
         _ => {
             let tmp = std::env::temp_dir().join(format!("storm_test_{}", rand::random::<u64>()));
             let opts = ExtractOptions {
@@ -234,14 +282,88 @@ pub fn test_archive(path: &Path, password: &str, profile: crate::engine::schedul
     }
 }
 
+fn test_stream_mem<R: Read>(mut r: R) -> Result<(usize, Vec<String>)> {
+    match std::io::copy(&mut r, &mut std::io::sink()) {
+        Ok(_) => Ok((1, Vec::new())),
+        Err(e) => Ok((0, vec![e.to_string()])),
+    }
+}
+
+fn test_tar_mem<R: Read>(reader: R, progress: Arc<dyn ProgressSink>) -> Result<(usize, Vec<String>)> {
+    let mut ar = tar::Archive::new(reader);
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for item in ar.entries()? {
+        if !progress.check_control() {
+            return Err(anyhow!("Cancelled"));
+        }
+        let mut e = item?;
+        if e.header().entry_type().is_file() {
+            bytes += std::io::copy(&mut e, &mut std::io::sink())?;
+            count += 1;
+            progress.on_progress(bytes, bytes, count, count, "CRC");
+        }
+    }
+    Ok((count, Vec::new()))
+}
+
+fn test_7z_mem(path: &Path, password: &str, progress: Arc<dyn ProgressSink>) -> Result<(usize, Vec<String>)> {
+    let pw = if password.is_empty() {
+        sevenz_rust2::Password::empty()
+    } else {
+        sevenz_rust2::Password::from(password)
+    };
+    let mut reader = sevenz_rust2::ArchiveReader::open(path, pw)
+        .map_err(|e| anyhow!("7z open error: {e}"))?;
+    let total_files = reader.archive().files.len();
+    let total_bytes: u64 = reader.archive().files.iter().map(|f| f.size).sum();
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    let mut errs = Vec::new();
+    let res = reader.for_each_entries(|entry, r| {
+        if !progress.check_control() { return Ok(false); }
+        if !entry.is_directory {
+            let n = std::io::copy(r, &mut std::io::sink())?;
+            bytes += n;
+            count += 1;
+            progress.on_progress(bytes, total_bytes, count, total_files, &entry.name);
+        }
+        Ok(true)
+    });
+    if let Err(e) = res {
+        errs.push(e.to_string());
+    }
+    Ok((count, errs))
+}
+
 /// Extract a single file inside an archive into memory for live Preview Pane.
 pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Option<&str>) -> Result<PreviewPayload> {
     const MAX_PREVIEW: usize = 2 * 1024 * 1024;
     let fmt = detect_format(path);
     let (bytes, full_size, truncated) = match fmt {
         ArchiveFormat::Zip => extract_zip_entry_bytes(path, entry_path, password, encoding, MAX_PREVIEW)?,
+        ArchiveFormat::SevenZ => {
+            let pw = if password.is_empty() { sevenz_rust2::Password::empty() } else { sevenz_rust2::Password::from(password) };
+            let mut reader = sevenz_rust2::ArchiveReader::open(path, pw).map_err(|e| anyhow!("7z error: {e}"))?;
+            let target = normalize_archive_name(entry_path).to_ascii_lowercase();
+            let mut found = None;
+            let _ = reader.for_each_entries(|entry, r| {
+                let norm = normalize_archive_name(&entry.name).to_ascii_lowercase();
+                if norm == target {
+                    let mut buf = Vec::new();
+                    let _ = r.take(MAX_PREVIEW as u64).read_to_end(&mut buf);
+                    found = Some((buf, entry.size, entry.size > MAX_PREVIEW as u64));
+                    return Ok(false);
+                }
+                Ok(true)
+            });
+            found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))?
+        }
+        ArchiveFormat::Tar | ArchiveFormat::TarZst | ArchiveFormat::TarGz | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 | ArchiveFormat::TarLz4 | ArchiveFormat::TarBr | ArchiveFormat::TarSnappy => {
+            preview_tar_mem(path, fmt, entry_path, MAX_PREVIEW)?
+        }
         _ => {
-            // Fallback: extract selected entry into a tiny temp dir
             let tmp = std::env::temp_dir().join(format!("storm_prev_{}", rand::random::<u64>()));
             let opts = ExtractOptions {
                 archive_path: path.to_string_lossy().to_string(),
@@ -484,6 +606,36 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
     Ok((files_done, bytes_done))
 }
 
+struct LazyFileReader {
+    path: PathBuf,
+    inner: Option<BufReader<File>>,
+    eof: bool,
+}
+
+impl LazyFileReader {
+    fn new(path: PathBuf) -> Self {
+        Self { path, inner: None, eof: false }
+    }
+}
+
+impl Read for LazyFileReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.eof {
+            return Ok(0);
+        }
+        if self.inner.is_none() {
+            let f = open_seq_read(&self.path)?;
+            self.inner = Some(BufReader::with_capacity(1024 * 1024, f));
+        }
+        let n = self.inner.as_mut().unwrap().read(buf)?;
+        if n == 0 {
+            self.inner = None;
+            self.eof = true;
+        }
+        Ok(n)
+    }
+}
+
 fn pack_7z(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let out_path = Path::new(&opts.output_path);
     let (items, total_bytes) = collect_sources(&opts.sources, &opts.base_dir, &opts.excludes)?;
@@ -506,19 +658,59 @@ fn pack_7z(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
             let lzma2 = sevenz_rust2::encoder_options::Lzma2Options::from_level_mt(
                 opts.level.clamp(0, 9),
                 sched.threads.min(16) as u32,
-                16 * 1024 * 1024,
+                4 * 1024 * 1024,
             );
             methods.push(lzma2.into());
         }
     }
+    let mut copy_methods = vec![sevenz_rust2::EncoderConfiguration::new(sevenz_rust2::EncoderMethod::COPY)];
     if !opts.password.is_empty() {
         writer.set_encrypt_header(opts.encrypt_headers);
-        methods.insert(0, sevenz_rust2::encoder_options::AesEncoderOptions::new(opts.password.as_str().into()).into());
+        let aes = sevenz_rust2::encoder_options::AesEncoderOptions::new(opts.password.as_str().into());
+        methods.insert(0, aes.clone().into());
+        copy_methods.insert(0, aes.into());
     }
-    writer.set_content_methods(methods);
+    writer.set_content_methods(methods.clone());
+    let mut is_copy_mode = method_lower == "store";
 
     let mut done_bytes = 0u64;
     let mut done_files = 0usize;
+    let solid_max_bytes: u64 = 64 * 1024 * 1024;
+    let solid_max_files: usize = 256;
+    let mut batch_entries: Vec<sevenz_rust2::ArchiveEntry> = Vec::new();
+    let mut batch_readers: Vec<sevenz_rust2::SourceReader<LazyFileReader>> = Vec::new();
+    let mut batch_bytes = 0u64;
+    let mut last_name = String::new();
+
+    let flush_batch = |writer: &mut sevenz_rust2::ArchiveWriter<File>,
+                       is_copy_mode: &mut bool,
+                       batch_entries: &mut Vec<sevenz_rust2::ArchiveEntry>,
+                       batch_readers: &mut Vec<sevenz_rust2::SourceReader<LazyFileReader>>,
+                       batch_bytes: &mut u64,
+                       done_bytes: &mut u64,
+                       done_files: &mut usize,
+                       last_name: &str| -> Result<()> {
+        if batch_entries.is_empty() {
+            return Ok(());
+        }
+        if *is_copy_mode {
+            writer.set_content_methods(methods.clone());
+            *is_copy_mode = false;
+        }
+        let entries = std::mem::take(batch_entries);
+        let readers = std::mem::take(batch_readers);
+        let n_files = entries.len();
+        let n_bytes = *batch_bytes;
+        *batch_bytes = 0;
+        writer
+            .push_archive_entries(entries, readers)
+            .map_err(|e| anyhow!("7z solid batch error: {e}"))?;
+        *done_bytes += n_bytes;
+        *done_files += n_files;
+        progress.on_progress(*done_bytes, total_bytes, *done_files, files_total, last_name);
+        Ok(())
+    };
+
     for item in items {
         if !progress.check_control() {
             return Err(anyhow!("Cancelled"));
@@ -527,8 +719,56 @@ fn pack_7z(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
         if item.is_dir {
             entry.is_directory = true;
             let _ = writer.push_archive_entry(entry, None::<File>);
+            continue;
+        }
+        if item.size == 0 {
+            let _ = writer.push_archive_entry(entry, None::<File>);
+            done_files += 1;
+            progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
+            continue;
+        }
+
+        let auto_store = if opts.smart_auto_store && method_lower != "store" {
+            let mut f = open_seq_read(&item.full_path)?;
+            let hit = should_auto_store_file(&item.full_path, &mut f, item.size);
+            if hit {
+                let _ = f.seek(SeekFrom::Start(0));
+                Some(f)
+            } else {
+                None
+            }
         } else {
-            let f = File::open(&item.full_path)?;
+            None
+        };
+
+        if let Some(f) = auto_store {
+            if !is_copy_mode {
+                writer.set_content_methods(copy_methods.clone());
+                is_copy_mode = true;
+            }
+            writer
+                .push_archive_entry(entry, Some(BufReader::with_capacity(BUF_SZ, f)))
+                .map_err(|e| anyhow!("7z store error: {e}"))?;
+            done_bytes += item.size;
+            done_files += 1;
+            progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
+        } else if opts.solid && method_lower != "store" {
+            if batch_bytes > 0 && (batch_bytes + item.size > solid_max_bytes || batch_entries.len() >= solid_max_files) {
+                flush_batch(
+                    &mut writer, &mut is_copy_mode, &mut batch_entries, &mut batch_readers,
+                    &mut batch_bytes, &mut done_bytes, &mut done_files, &last_name,
+                )?;
+            }
+            last_name = item.archive_name.clone();
+            batch_bytes += item.size;
+            batch_entries.push(entry);
+            batch_readers.push(sevenz_rust2::SourceReader::new(LazyFileReader::new(item.full_path)));
+        } else {
+            if is_copy_mode && method_lower != "store" {
+                writer.set_content_methods(methods.clone());
+                is_copy_mode = false;
+            }
+            let f = open_seq_read(&item.full_path)?;
             writer
                 .push_archive_entry(entry, Some(BufReader::with_capacity(BUF_SZ, f)))
                 .map_err(|e| anyhow!("7z add error: {e}"))?;
@@ -537,6 +777,10 @@ fn pack_7z(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
             progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
         }
     }
+    flush_batch(
+        &mut writer, &mut is_copy_mode, &mut batch_entries, &mut batch_readers,
+        &mut batch_bytes, &mut done_bytes, &mut done_files, &last_name,
+    )?;
     writer.finish().map_err(|e| anyhow!("7z finish error: {e}"))?;
     let sz = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
     progress.on_output_bytes(sz);
@@ -804,38 +1048,73 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
         .iter()
         .map(|s| normalize_archive_name(s).to_ascii_lowercase())
         .collect();
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+    let pool = sched.build_pool()?;
+    let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>)>((sched.threads * 4).clamp(16, 128));
+    let mut created_dirs = HashSet::<PathBuf>::new();
+
     let mut ar = tar::Archive::new(reader);
     let mut files = 0usize;
     let mut bytes = 0u64;
 
-    for item in ar.entries()? {
-        if !progress.check_control() {
-            return Err(anyhow!("Cancelled"));
-        }
-        let mut entry = item?;
-        let raw_p = entry.path()?.to_string_lossy().replace('\\', "/");
-        let norm = normalize_archive_name(&raw_p);
-        if !sel.is_empty() {
-            let nl = norm.to_ascii_lowercase();
-            if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
-                continue;
+    let pipe_res = std::thread::scope(|scope| -> Result<()> {
+        let writer_h = scope.spawn(move || {
+            pool.install(|| {
+                rx.into_iter().par_bridge().for_each(|(target, data)| {
+                    let _ = fs::write(&target, &data);
+                });
+            });
+        });
+
+        for item in ar.entries()? {
+            if !progress.check_control() {
+                drop(tx);
+                let _ = writer_h.join();
+                return Err(anyhow!("Cancelled"));
             }
-        }
-        let Some(target) = safe_join_extract(&dest, &norm) else { continue };
-        if entry.header().entry_type().is_dir() {
-            let _ = fs::create_dir_all(&target);
-        } else if entry.header().entry_type().is_file() {
-            if let Some(p) = target.parent() { let _ = fs::create_dir_all(p); }
-            let mut out = BufWriter::with_capacity(BUF_SZ, File::create(&target)?);
-            let n = std::io::copy(&mut entry, &mut out)?;
-            out.flush()?;
-            files += 1;
-            bytes += n;
-            if files % 16 == 0 {
+            let mut entry = item?;
+            let raw_p = entry.path()?.to_string_lossy().replace('\\', "/");
+            let norm = normalize_archive_name(&raw_p);
+            if !sel.is_empty() {
+                let nl = norm.to_ascii_lowercase();
+                if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                    continue;
+                }
+            }
+            let Some(target) = safe_join_extract(&dest, &norm) else { continue };
+            if entry.header().entry_type().is_dir() {
+                if created_dirs.insert(target.clone()) {
+                    let _ = fs::create_dir_all(&target);
+                }
+            } else if entry.header().entry_type().is_file() {
+                if let Some(p) = target.parent() {
+                    if created_dirs.insert(p.to_path_buf()) {
+                        let _ = fs::create_dir_all(p);
+                    }
+                }
+                let sz = entry.size();
+                if sz <= 4 * 1024 * 1024 {
+                    let mut buf = Vec::with_capacity(sz as usize);
+                    let n = entry.read_to_end(&mut buf)? as u64;
+                    let _ = tx.send((target, buf));
+                    bytes += n;
+                } else {
+                    let out_f = File::create(&target)?;
+                    let _ = out_f.set_len(sz);
+                    let mut out = BufWriter::with_capacity(4 * 1024 * 1024, out_f);
+                    let n = std::io::copy(&mut entry, &mut out)?;
+                    out.flush()?;
+                    bytes += n;
+                }
+                files += 1;
                 progress.on_progress(bytes, bytes, files, files, &norm);
             }
         }
-    }
+        drop(tx);
+        let _ = writer_h.join();
+        Ok(())
+    });
+    pipe_res?;
     Ok((files, bytes))
 }
 
@@ -853,16 +1132,57 @@ fn write_tar_into<W: Write>(opts: &PackOptions, out: W, progress: Arc<dyn Progre
         if item.is_dir {
             let _ = tb.append_dir(&item.archive_name, &item.full_path);
         } else {
-            let mut f = File::open(&item.full_path)?;
+            let mut f = open_seq_read(&item.full_path)?;
             tb.append_file(&item.archive_name, &mut f)?;
             bd += item.size;
             fd += 1;
-            if fd % 8 == 0 || fd == files_total {
-                progress.on_progress(bd, total_bytes, fd, files_total, &item.archive_name);
-            }
+            progress.on_progress(bd, total_bytes, fd, files_total, &item.archive_name);
         }
     }
     tb.into_inner().map_err(|e| anyhow!("TAR finalize error: {e}"))
+}
+
+fn preview_tar_mem(path: &Path, fmt: ArchiveFormat, entry_path: &str, max_bytes: usize) -> Result<(Vec<u8>, u64, bool)> {
+    let target = normalize_archive_name(entry_path).to_ascii_lowercase();
+    let f = BufReader::with_capacity(BUF_SZ, File::open(path)?);
+    let reader: Box<dyn Read> = match fmt {
+        ArchiveFormat::Tar => Box::new(f),
+        ArchiveFormat::TarZst => Box::new(zstd::stream::read::Decoder::new(f)?),
+        ArchiveFormat::TarGz => Box::new(GzDecoder::new(f)),
+        ArchiveFormat::TarXz => Box::new(xz2::read::XzDecoder::new_multi_decoder(f)),
+        ArchiveFormat::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(f)),
+        ArchiveFormat::TarLz4 => Box::new(lz4_flex::frame::FrameDecoder::new(f)),
+        ArchiveFormat::TarBr => Box::new(brotli::Decompressor::new(f, 65536)),
+        ArchiveFormat::TarSnappy => Box::new(snap::read::FrameDecoder::new(f)),
+        _ => return Err(anyhow!("Unsupported TAR preview format")),
+    };
+    let mut ar = tar::Archive::new(reader);
+    for item in ar.entries()? {
+        let e = item?;
+        let norm = normalize_archive_name(&e.path()?.to_string_lossy()).to_ascii_lowercase();
+        if norm == target {
+            let sz = e.size();
+            let mut buf = Vec::new();
+            e.take(max_bytes as u64).read_to_end(&mut buf)?;
+            return Ok((buf, sz, sz > max_bytes as u64));
+        }
+    }
+    Err(anyhow!("Entry not found: {entry_path}"))
+}
+
+fn pack_wim_via_7z(opts: &PackOptions) -> Result<u64> {
+    let Some(zexe) = detect_external_7zip() else {
+        return Err(anyhow!("Packing .wim requires 7z.exe bridge"));
+    };
+    let mut cmd = Command::new(zexe);
+    hide_window(&mut cmd);
+    cmd.arg("a").arg("-twim").arg("-bd").arg("-bso0").arg(&opts.output_path);
+    for s in &opts.sources { cmd.arg(s); }
+    let out = cmd.output()?;
+    if !out.status.success() {
+        return Err(anyhow!("7z WIM pack failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(fs::metadata(&opts.output_path).map(|m| m.len()).unwrap_or(0))
 }
 
 fn pack_tar<F, W>(opts: &PackOptions, progress: Arc<dyn ProgressSink>, wrap: F) -> Result<u64>
@@ -1128,8 +1448,9 @@ fn extract_cab(path: &Path, dest: &Path, opts: &ExtractOptions, progress: Arc<dy
         let mut r = cabinet.read_file(&name)?;
         if let Some(target) = safe_join_extract(dest, &name) {
             if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
-            let mut out = File::create(&target)?;
+            let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
             bytes += std::io::copy(&mut r, &mut out)?;
+            out.flush()?;
             files += 1;
             progress.on_progress(files as u64, total as u64, files, total, &name);
         }
@@ -1219,8 +1540,9 @@ fn extract_ar(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         let mut e = res?;
         let name = String::from_utf8_lossy(e.header().identifier()).trim().to_string();
         if let Some(target) = safe_join_extract(dest, &name) {
-            let mut out = File::create(target)?;
+            let mut out = BufWriter::with_capacity(1024 * 1024, File::create(target)?);
             bytes += std::io::copy(&mut e, &mut out)?;
+            out.flush()?;
             files += 1;
         }
     }
@@ -1346,8 +1668,9 @@ fn extract_cfb(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         } else {
             if let Some(parent) = target.parent() { fs::create_dir_all(parent)?; }
             let mut stream = comp.open_stream(&p)?;
-            let mut out = File::create(&target)?;
+            let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
             bytes += std::io::copy(&mut stream, &mut out)?;
+            out.flush()?;
             files += 1;
         }
     }
@@ -1429,8 +1752,9 @@ fn extract_lha(path: &Path, dest: &Path) -> Result<(usize, u64)> {
                 let _ = fs::create_dir_all(&target);
             } else if reader.is_decoder_supported() {
                 if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
-                let mut out = File::create(&target)?;
+                let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
                 bytes += std::io::copy(&mut reader, &mut out)?;
+                out.flush()?;
                 files += 1;
             }
         }

@@ -182,6 +182,10 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
             comment: String::new(),
             excludes: Vec::new(),
             base_dir: corpus.to_string_lossy().to_string(),
+            delete_sources_after: false,
+            verify_after_pack: false,
+            sfx: false,
+            separate_archives: false,
         };
         let t0 = Instant::now();
         let out_sz = pack_archive(&p_opts, Arc::new(NoopProgress))?;
@@ -297,4 +301,206 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
 
     let _ = fs::remove_dir_all(&base);
     Ok(rows)
+}
+
+#[derive(serde::Serialize)]
+pub struct DiffEntry {
+    pub path: String,
+    pub status: String, // "added" | "removed" | "modified"
+    pub size_a: u64,
+    pub size_b: u64,
+    pub crc_a: u32,
+    pub crc_b: u32,
+}
+
+#[derive(serde::Serialize)]
+pub struct ArchiveDiffReport {
+    pub path_a: String,
+    pub path_b: String,
+    pub total_a: usize,
+    pub total_b: usize,
+    pub identical_count: usize,
+    pub added: Vec<DiffEntry>,
+    pub removed: Vec<DiffEntry>,
+    pub modified: Vec<DiffEntry>,
+}
+
+/// Compare two archives by normalized entry path, uncompressed size, and CRC32.
+pub fn compare_archives(path_a: &Path, path_b: &Path, password_a: &str, password_b: &str) -> Result<ArchiveDiffReport> {
+    let info_a = crate::engine::codecs::list_archive(path_a, None, password_a)?;
+    let info_b = crate::engine::codecs::list_archive(path_b, None, password_b)?;
+
+    let mut map_a = std::collections::BTreeMap::new();
+    for e in info_a.entries.into_iter().filter(|x| !x.is_dir) {
+        map_a.insert(e.path.clone(), (e.size, e.crc32));
+    }
+    let mut map_b = std::collections::BTreeMap::new();
+    for e in info_b.entries.into_iter().filter(|x| !x.is_dir) {
+        map_b.insert(e.path.clone(), (e.size, e.crc32));
+    }
+
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+    let mut identical_count = 0usize;
+
+    for (k, &(sa, ca)) in &map_a {
+        match map_b.get(k) {
+            None => removed.push(DiffEntry { path: k.clone(), status: "removed".to_string(), size_a: sa, size_b: 0, crc_a: ca, crc_b: 0 }),
+            Some(&(sb, cb)) => {
+                if sa == sb && (ca == cb || ca == 0 || cb == 0) {
+                    identical_count += 1;
+                } else {
+                    modified.push(DiffEntry { path: k.clone(), status: "modified".to_string(), size_a: sa, size_b: sb, crc_a: ca, crc_b: cb });
+                }
+            }
+        }
+    }
+    for (k, &(sb, cb)) in &map_b {
+        if !map_a.contains_key(k) {
+            added.push(DiffEntry { path: k.clone(), status: "added".to_string(), size_a: 0, size_b: sb, crc_a: 0, crc_b: cb });
+        }
+    }
+
+    Ok(ArchiveDiffReport {
+        path_a: path_a.to_string_lossy().to_string(),
+        path_b: path_b.to_string_lossy().to_string(),
+        total_a: map_a.len(),
+        total_b: map_b.len(),
+        identical_count,
+        added,
+        removed,
+        modified,
+    })
+}
+
+#[derive(serde::Serialize)]
+pub struct ExtStat {
+    pub ext: String,
+    pub count: usize,
+    pub size: u64,
+    pub packed: u64,
+    pub ratio_pct: f64,
+}
+
+#[derive(serde::Serialize)]
+pub struct DuplicateGroup {
+    pub size: u64,
+    pub crc32: String,
+    pub paths: Vec<String>,
+    pub wasted_bytes: u64,
+}
+
+#[derive(serde::Serialize)]
+pub struct ArchiveAnalysis {
+    pub file_name: String,
+    pub total_files: usize,
+    pub total_size: u64,
+    pub total_packed: u64,
+    pub saved_bytes: i64,
+    pub top_files: Vec<(String, u64, u64)>,
+    pub by_extension: Vec<ExtStat>,
+    pub duplicates: Vec<DuplicateGroup>,
+}
+
+/// Space, extension breakdown, and duplicate (size + CRC32) analyzer for any open archive.
+pub fn analyze_archive(path: &Path, password: &str) -> Result<ArchiveAnalysis> {
+    let info = crate::engine::codecs::list_archive(path, None, password)?;
+    let mut files: Vec<_> = info.entries.into_iter().filter(|e| !e.is_dir).collect();
+
+    let mut ext_map: std::collections::HashMap<String, (usize, u64, u64)> = std::collections::HashMap::new();
+    let mut dup_map: std::collections::HashMap<(u64, u32), Vec<String>> = std::collections::HashMap::new();
+    for e in &files {
+        let ext = Path::new(&e.name)
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|s| format!(".{}", s.to_ascii_lowercase()))
+            .unwrap_or_else(|| "(no ext)".to_string());
+        let slot = ext_map.entry(ext).or_insert((0, 0, 0));
+        slot.0 += 1;
+        slot.1 += e.size;
+        slot.2 += e.packed_size;
+        if e.size > 0 && e.crc32 != 0 {
+            dup_map.entry((e.size, e.crc32)).or_default().push(e.path.clone());
+        }
+    }
+
+    let mut by_extension: Vec<ExtStat> = ext_map
+        .into_iter()
+        .map(|(ext, (count, size, packed))| ExtStat {
+            ext,
+            count,
+            size,
+            packed,
+            ratio_pct: if size > 0 { packed as f64 / size as f64 * 100.0 } else { 0.0 },
+        })
+        .collect();
+    by_extension.sort_by(|a, b| b.size.cmp(&a.size));
+    by_extension.truncate(16);
+
+    files.sort_by(|a, b| b.size.cmp(&a.size));
+    let top_files: Vec<(String, u64, u64)> = files.iter().take(12).map(|e| (e.path.clone(), e.size, e.packed_size)).collect();
+
+    let mut duplicates: Vec<DuplicateGroup> = dup_map
+        .into_iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .map(|((size, crc), paths)| {
+            let wasted = size * (paths.len() as u64 - 1);
+            DuplicateGroup { size, crc32: format!("{crc:08X}"), paths, wasted_bytes: wasted }
+        })
+        .collect();
+    duplicates.sort_by(|a, b| b.wasted_bytes.cmp(&a.wasted_bytes));
+    duplicates.truncate(20);
+
+    let saved_bytes = info.total_uncompressed as i64 - info.total_packed as i64;
+    Ok(ArchiveAnalysis {
+        file_name: info.file_name,
+        total_files: info.file_count,
+        total_size: info.total_uncompressed,
+        total_packed: info.total_packed,
+        saved_bytes,
+        top_files,
+        by_extension,
+        duplicates,
+    })
+}
+
+/// Silently scan a file or archive with Windows Defender (`MpCmdRun.exe -Scan -ScanType 3`).
+pub fn scan_archive_defender(path: &Path) -> serde_json::Value {
+    let mp_candidates = [
+        r"C:\Program Files\Windows Defender\MpCmdRun.exe",
+        r"C:\ProgramData\Microsoft\Windows Defender\Platform",
+    ];
+    let mut mp_exe: Option<PathBuf> = None;
+    if Path::new(mp_candidates[0]).exists() {
+        mp_exe = Some(PathBuf::from(mp_candidates[0]));
+    } else if let Ok(rd) = fs::read_dir(mp_candidates[1]) {
+        let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        if let Some(latest) = dirs.pop() {
+            let cand = latest.join("MpCmdRun.exe");
+            if cand.exists() { mp_exe = Some(cand); }
+        }
+    }
+    let Some(exe) = mp_exe else {
+        return serde_json::json!({ "status": "unavailable", "details": "Windows Defender MpCmdRun.exe not found" });
+    };
+    let mut cmd = Command::new(exe);
+    hide_win(&mut cmd);
+    cmd.arg("-Scan").arg("-ScanType").arg("3").arg("-File").arg(path);
+    match cmd.output() {
+        Ok(out) => {
+            let code = out.status.code().unwrap_or(-1);
+            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let details = if !txt.is_empty() { txt } else { err };
+            let status = match code {
+                0 => "clean",
+                2 => "threat",
+                _ => "error",
+            };
+            serde_json::json!({ "status": status, "code": code, "details": details })
+        }
+        Err(e) => serde_json::json!({ "status": "unavailable", "details": e.to_string() }),
+    }
 }

@@ -83,6 +83,10 @@ fn default_pack(src: &Path, out: &Path, fmt: &str) -> PackOptions {
         comment: "STORM TEST".to_string(),
         excludes: Vec::new(),
         base_dir: src.to_string_lossy().to_string(),
+        delete_sources_after: false,
+        verify_after_pack: false,
+        sfx: false,
+        separate_archives: false,
     }
 }
 
@@ -295,5 +299,124 @@ fn security_cp866_repair_and_split() {
     let joined = base.join("joined.bin");
     join_split_volumes(&base.join("blob.bin.001"), &joined).unwrap();
     assert_eq!(sha256_file(&big), sha256_file(&joined));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hyperzip_adaptive_stored_stripes_interop() {
+    let base = make_temp_dir("adaptive_zip");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+
+    // Build a 10 MB mixed file: 2 MB compressible text, 6 MB pseudo-random incompressible, 2 MB text!
+    // Exercises mixed RFC-1951 deflate + stored BTYPE=00 stripes + BFINAL=1 in the SAME entry!
+    let mixed = src.join("mixed_game_asset.dat");
+    let mut data = Vec::with_capacity(10 * 1024 * 1024);
+    for _ in 0..(2 * 1024 * 1024 / 64) {
+        data.extend_from_slice(b"STORM_COMPRESSIBLE_HEADER_BLOCK_0123456789ABCDEF_REPEAT_PATTERN\n");
+    }
+    let mut st: u64 = 0xCAFE_BABE_DEAD_BEEF;
+    for _ in 0..(6 * 1024 * 1024) {
+        st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        data.push((st >> 32) as u8);
+    }
+    for _ in 0..(2 * 1024 * 1024 / 64) {
+        data.extend_from_slice(b"STORM_COMPRESSIBLE_FOOTER_BLOCK_FEDCBA9876543210_END_OF_STREAM!\n");
+    }
+    fs::write(&mixed, &data).unwrap();
+    let exp_hash = sha256_file(&mixed);
+
+    let arch = base.join("adaptive.zip");
+    let mut p = default_pack(&src, &arch, "zip");
+    p.level = 2;
+    pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+    let (_, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+    assert!(errs.is_empty(), "Adaptive ZIP CRC errors: {errs:?}");
+
+    let ext = base.join("ext");
+    extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
+    assert_eq!(sha256_file(&ext.join("mixed_game_asset.dat")), exp_hash);
+
+    let z7 = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+    if z7.exists() {
+        let s = Command::new(z7).args(["t", arch.to_str().unwrap()]).status().unwrap();
+        assert!(s.success(), "7z.exe rejected adaptive stored-stripe ZIP!");
+    }
+    let py = Command::new("python").args(["-m", "zipfile", "-t", arch.to_str().unwrap()]).status();
+    if let Ok(s) = py {
+        assert!(s.success(), "Python zipfile rejected adaptive stored-stripe ZIP!");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hyperzip_zstd_parallel_roundtrip() {
+    let base = make_temp_dir("zip_zstd_par");
+    let src = base.join("src");
+    let expected = create_sample_tree(&src);
+    let arch = base.join("par_zstd.zip");
+    let mut p = default_pack(&src, &arch, "zip");
+    p.method = "zstd".to_string();
+    p.level = 2;
+    pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+    let (_, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+    assert!(errs.is_empty(), "Parallel Zstd-in-ZIP errors: {errs:?}");
+
+    let ext = base.join("ext");
+    extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
+    verify_tree(&ext, &expected);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn formats_asar_pak_iso_compare_analyze() {
+    let base = make_temp_dir("new_fmts");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("assets/ui")).unwrap();
+    let f1 = src.join("readme.txt");
+    let f2 = src.join("assets/ui/panel.json");
+    let f3 = src.join("dup.txt");
+    fs::write(&f1, "DUPLICATE CONTENT 1234567890 ".repeat(40)).unwrap();
+    fs::write(&f2, r#"{"ui":"STORM AURORA FLUID"}"#.repeat(20)).unwrap();
+    fs::write(&f3, "DUPLICATE CONTENT 1234567890 ".repeat(40)).unwrap();
+    let expected = vec![
+        ("readme.txt".into(), sha256_file(&f1)),
+        ("assets/ui/panel.json".into(), sha256_file(&f2)),
+        ("dup.txt".into(), sha256_file(&f3)),
+    ];
+
+    for fmt in ["asar", "pak", "iso"] {
+        let arch = base.join(format!("pkg.{fmt}"));
+        let ext = base.join(format!("ext_{fmt}"));
+        pack_archive(&default_pack(&src, &arch, fmt), Arc::new(NoopProgress)).unwrap();
+        let info = list_archive(&arch, None, "").unwrap();
+        assert_eq!(info.file_count, 3, "Expected 3 files in {fmt}");
+        extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
+        verify_tree(&ext, &expected);
+    }
+
+    // Compare & Analyze on ZIP
+    let zip_a = base.join("a.zip");
+    pack_archive(&default_pack(&src, &zip_a, "zip"), Arc::new(NoopProgress)).unwrap();
+    let analysis = storm_archivator_core::engine::tools::analyze_archive(&zip_a, "").unwrap();
+    assert_eq!(analysis.total_files, 3);
+    assert!(!analysis.duplicates.is_empty(), "Expected duplicate group for readme.txt == dup.txt");
+
+    fs::write(src.join("extra.log"), "NEW FILE").unwrap();
+    let zip_b = base.join("b.zip");
+    pack_archive(&default_pack(&src, &zip_b, "zip"), Arc::new(NoopProgress)).unwrap();
+    let diff = storm_archivator_core::engine::tools::compare_archives(&zip_a, &zip_b, "", "").unwrap();
+    assert_eq!(diff.added.len(), 1);
+    assert_eq!(diff.identical_count, 3);
+
+    // Format catalog should advertise 160+ extensions including .arch
+    let exts = storm_archivator_core::engine::entropy::ALL_ASSOCIATED_EXTENSIONS;
+    assert!(exts.len() >= 160, "Expected 160+ extensions, got {}", exts.len());
+    assert!(exts.contains(&"arch"), "Missing .arch extension");
+    assert!(exts.contains(&"asar"), "Missing .asar extension");
+    assert!(exts.contains(&"vpk"), "Missing .vpk extension");
+
     let _ = fs::remove_dir_all(&base);
 }

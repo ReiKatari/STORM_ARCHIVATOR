@@ -21,10 +21,10 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::engine::codecs::{list_archive, preview_entry};
-use crate::engine::entropy::{detect_format, ArchiveFormat, ALL_ASSOCIATED_EXTENSIONS, RECOMMENDED_EXTENSIONS};
+use crate::engine::entropy::{detect_format, format_catalog, ArchiveFormat, ALL_ASSOCIATED_EXTENSIONS, RECOMMENDED_EXTENSIONS};
 use crate::engine::jobs::JobManager;
 use crate::engine::scheduler::ResourceProfile;
-use crate::engine::tools::{compute_hashes, run_live_benchmark};
+use crate::engine::tools::{analyze_archive, compare_archives, compute_hashes, run_live_benchmark, scan_archive_defender};
 use crate::engine::zip_fast::{
     add_files_to_zip, delete_zip_entries, join_split_volumes, rename_zip_entry, repair_zip,
     set_zip_comment, split_file_into_volumes,
@@ -174,12 +174,15 @@ async fn api_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
     for v in s_pub.password_vault.iter_mut() {
         v.secret_b64 = "***".to_string();
     }
+    let (cpu_pct, ram_mb) = state.jobs.sample_sys();
     Json(json!({
         "token": state.token,
         "settings": s_pub,
         "system": sys_info,
         "all_extensions": ALL_ASSOCIATED_EXTENSIONS,
         "recommended_extensions": RECOMMENDED_EXTENSIONS,
+        "format_catalog": format_catalog(),
+        "telemetry": { "cpu_pct": cpu_pct, "ram_mb": ram_mb },
         "jobs": state.jobs.snapshot(),
         "drives": list_drives(),
         "update": state.last_update.lock().ok().and_then(|u| u.clone()),
@@ -323,8 +326,90 @@ async fn api_archive_preview(Json(req): Json<PreviewReq>) -> impl IntoResponse {
 }
 
 async fn api_pack(State(state): State<AppState>, Json(opts): Json<PackOptions>) -> impl IntoResponse {
+    if opts.separate_archives && opts.sources.len() > 1 {
+        let mut ids = Vec::new();
+        for src in &opts.sources {
+            let p = Path::new(src);
+            let stem = p.file_stem().and_then(|x| x.to_str()).unwrap_or("archive");
+            let parent = p.parent().unwrap_or_else(|| Path::new("."));
+            let ext = if opts.sfx { "exe" } else { opts.format.trim_start_matches('.') };
+            let mut single = opts.clone();
+            single.sources = vec![src.clone()];
+            single.separate_archives = false;
+            single.output_path = parent.join(format!("{stem}.{ext}")).to_string_lossy().to_string();
+            ids.push(state.jobs.spawn_pack(single));
+        }
+        return Json(json!({ "job_ids": ids, "job_id": ids.first().cloned().unwrap_or_default() }));
+    }
     let id = state.jobs.spawn_pack(opts);
     Json(json!({ "job_id": id }))
+}
+
+#[derive(Deserialize)]
+struct CompareReq {
+    path_a: String,
+    path_b: String,
+    #[serde(default)]
+    password_a: String,
+    #[serde(default)]
+    password_b: String,
+}
+
+async fn api_archive_compare(Json(req): Json<CompareReq>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || {
+        compare_archives(Path::new(&req.path_a), Path::new(&req.path_b), &req.password_a, &req.password_b)
+    }).await {
+        Ok(Ok(rep)) => (StatusCode::OK, Json(json!(rep))),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct PathPassReq {
+    path: String,
+    #[serde(default)]
+    password: String,
+}
+
+async fn api_archive_analyze(Json(req): Json<PathPassReq>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || analyze_archive(Path::new(&req.path), &req.password)).await {
+        Ok(Ok(rep)) => (StatusCode::OK, Json(json!(rep))),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+async fn api_archive_scan(Json(req): Json<HashReq>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || scan_archive_defender(Path::new(&req.path))).await {
+        Ok(val) => (StatusCode::OK, Json(val)),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "status": "error", "details": e.to_string() }))),
+    }
+}
+
+async fn api_archive_unlock_vault(State(state): State<AppState>, Json(req): Json<HashReq>) -> impl IntoResponse {
+    let entries = state.settings.lock().map(|s| s.password_vault.clone()).unwrap_or_default();
+    let p = PathBuf::from(&req.path);
+    let res = tokio::task::spawn_blocking(move || {
+        for v in entries {
+            if let Some(pw) = storage::dpapi_unprotect(&v.secret_b64) {
+                if let Ok(info) = list_archive(&p, None, &pw) {
+                    return Ok((v.label, info));
+                }
+            }
+        }
+        Err(anyhow::anyhow!("No matching password found in vault"))
+    }).await;
+    match res {
+        Ok(Ok((label, info))) => (StatusCode::OK, Json(json!({ "matched_label": label, "archive": info }))),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+async fn api_telemetry(State(state): State<AppState>) -> impl IntoResponse {
+    let (cpu_pct, ram_mb) = state.jobs.sample_sys();
+    Json(json!({ "cpu_pct": cpu_pct, "ram_mb": ram_mb, "active_jobs": state.jobs.active_count() }))
 }
 
 async fn api_extract(State(state): State<AppState>, Json(opts): Json<ExtractOptions>) -> impl IntoResponse {
@@ -404,6 +489,10 @@ async fn api_batch_convert(State(state): State<AppState>, Json(req): Json<BatchC
             comment: String::new(),
             excludes: Vec::new(),
             base_dir: tmp_dir.to_string_lossy().to_string(),
+            delete_sources_after: false,
+            verify_after_pack: false,
+            sfx: false,
+            separate_archives: false,
         };
         let jid = format!("conv_{}", rand::random::<u32>());
         ids.push(jid);
@@ -570,7 +659,12 @@ async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Valu
         if let Some(v) = patch.get("ram_limit_mb").and_then(|x| x.as_u64()) { s.ram_limit_mb = v as usize; }
         if let Some(v) = patch.get("smart_auto_store").and_then(|x| x.as_bool()) { s.smart_auto_store = v; }
         if let Some(v) = patch.get("smart_extract").and_then(|x| x.as_bool()) { s.smart_extract = v; }
-        if let Some(v) = patch.get("max_concurrent_jobs").and_then(|x| x.as_u64()) { s.max_concurrent_jobs = (v as usize).clamp(1, 4); }
+        if let Some(v) = patch.get("max_concurrent_jobs").and_then(|x| x.as_u64()) {
+            s.max_concurrent_jobs = (v as usize).clamp(1, 8);
+            state.jobs.set_max_concurrent(s.max_concurrent_jobs);
+        }
+        if let Some(v) = patch.get("sidebar_collapsed").and_then(|x| x.as_bool()) { s.sidebar_collapsed = v; }
+        if let Some(v) = patch.get("post_queue_action").and_then(|x| x.as_str()) { s.post_queue_action = v.to_string(); }
         if let Some(v) = patch.get("aes256_default").and_then(|x| x.as_bool()) { s.aes256_default = v; }
         if let Some(v) = patch.get("verify_after_pack").and_then(|x| x.as_bool()) { s.verify_after_pack = v; }
         if let Some(v) = patch.get("settings_modal_w").and_then(|x| x.as_u64()) { s.settings_modal_w = (v as u32).clamp(720, 1800); }
@@ -734,6 +828,8 @@ async fn api_window_action(State(state): State<AppState>, Json(req): Json<WinAct
         "pick_folder" => emit_host(&state, UserEvent::PickFolderToPack),
         "pick_extract_dir" => emit_host(&state, UserEvent::PickExtractDir(req.arg)),
         "pick_output" => emit_host(&state, UserEvent::PickOutputArchive(req.arg, req.arg2)),
+        "pick_add_to_archive" => emit_host(&state, UserEvent::PickFilesToAddToArchive(req.arg)),
+        "pick_file_for" => emit_host(&state, UserEvent::PickFileForInput(req.arg)),
         "show_explorer" => emit_host(&state, UserEvent::ShowInExplorer(req.arg)),
         "open_url" => {
             if req.arg.starts_with("https://") {
@@ -793,6 +889,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/archive/rename", post(api_zip_rename))
         .route("/api/archive/comment", post(api_zip_comment))
         .route("/api/archive/add", post(api_zip_add))
+        .route("/api/archive/compare", post(api_archive_compare))
+        .route("/api/archive/analyze", post(api_archive_analyze))
+        .route("/api/archive/scan", post(api_archive_scan))
+        .route("/api/archive/unlock-vault", post(api_archive_unlock_vault))
+        .route("/api/telemetry", get(api_telemetry))
         .route("/api/pack", post(api_pack))
         .route("/api/extract", post(api_extract))
         .route("/api/test", post(api_test))

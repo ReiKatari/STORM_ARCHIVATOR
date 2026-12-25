@@ -1,6 +1,6 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
-use std::fs::{self, File};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -9,7 +9,7 @@ use std::time::{Instant, SystemTime};
 
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
-use chrono::{DateTime, Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, TimeZone, Timelike};
 use crossbeam_channel::bounded;
 use flate2::{Compress, Compression, FlushCompress};
 use memmap2::Mmap;
@@ -19,7 +19,7 @@ use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::engine::crc_combine::{crc32_combine, crc32_fast};
-use crate::engine::entropy::{should_auto_store, ArchiveFormat};
+use crate::engine::entropy::{should_auto_store, should_auto_store_file, shannon_entropy, ArchiveFormat};
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::security::{
     decode_filename_bytes, is_excluded, normalize_archive_name, safe_join_extract,
@@ -28,13 +28,13 @@ use crate::engine::security::{
 use crate::models::{ArchiveEntry, ArchiveInfo, ExtractOptions, PackOptions};
 
 /// Threshold above which a single file uses Parallel Striped RFC-1951 Deflate
-/// (`zlib-rs` SIMD + `crc32_combine` Galois matrix merge).
+/// (`zlib-rs` SIMD + adaptive stored blocks + `crc32_combine` Galois matrix merge).
 const STRIPED_THRESHOLD: u64 = 4 * 1024 * 1024;
 const STRIPE_CHUNK_SIZE: usize = 2 * 1024 * 1024;
+const STORED_PIPE_CHUNK: usize = 4 * 1024 * 1024;
 /// Maximum file size buffered directly inside a single parallel worker item (Path A).
 const FAST_INMEM_LIMIT: u64 = 4 * 1024 * 1024;
-/// Write buffer for sequential archive output stream.
-const OUT_BUF_SIZE: usize = 4 * 1024 * 1024;
+
 /// ZIP Method IDs
 const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
@@ -47,6 +47,29 @@ const METHOD_AES: u16 = 99;
 /// Flags
 const GP_UTF8: u16 = 1 << 11;
 const GP_DATA_DESC: u16 = 1 << 3;
+
+/// Open a file with Windows `FILE_FLAG_SEQUENTIAL_SCAN` (`0x0800_0000`) for maximum NVMe read-ahead.
+pub fn open_seq_read(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0800_0000);
+    }
+    opts.open(path)
+}
+
+#[inline]
+fn profile_out_buf_size(sched: &SchedulerConfig) -> usize {
+    if sched.ram_limit_mb >= 512 {
+        16 * 1024 * 1024
+    } else if sched.ram_limit_mb >= 192 {
+        8 * 1024 * 1024
+    } else {
+        2 * 1024 * 1024
+    }
+}
 
 pub trait ProgressSink: Send + Sync {
     fn on_progress(&self, bytes_done: u64, bytes_total: u64, files_done: usize, files_total: usize, current: &str);
@@ -98,6 +121,32 @@ fn map_zip_level_to_zlib(ui_level: u32) -> Compression {
     }
 }
 
+/// Emit valid byte-aligned RFC-1951 uncompressed (stored, BTYPE=00) blocks.
+/// Each block is up to 65535 bytes; if `is_final_stripe`, the last block sets BFINAL=1.
+fn emit_rfc1951_stored_blocks(raw: &[u8], is_final_stripe: bool, out: &mut Vec<u8>) {
+    let num_blocks = (raw.len() + 65534) / 65535;
+    out.reserve(raw.len() + num_blocks * 5 + 5);
+    if raw.is_empty() {
+        if is_final_stripe {
+            out.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF]);
+        }
+        return;
+    }
+    let mut off = 0usize;
+    while off < raw.len() {
+        let len = (raw.len() - off).min(65535);
+        let is_last_block = is_final_stripe && (off + len == raw.len());
+        let bfinal = if is_last_block { 0x01u8 } else { 0x00u8 };
+        let l16 = len as u16;
+        let nl16 = !l16;
+        out.push(bfinal);
+        out.extend_from_slice(&l16.to_le_bytes());
+        out.extend_from_slice(&nl16.to_le_bytes());
+        out.extend_from_slice(&raw[off..off + len]);
+        off += len;
+    }
+}
+
 fn system_time_to_dos(st: Option<SystemTime>) -> (u16, u16) {
     let dt: DateTime<Local> = st.unwrap_or_else(SystemTime::now).into();
     let year = dt.year().clamp(1980, 2107) as u16;
@@ -109,6 +158,19 @@ fn system_time_to_dos(st: Option<SystemTime>) -> (u16, u16) {
     let dos_date = ((year - 1980) << 9) | (month << 5) | day;
     let dos_time = (hour << 11) | (min << 5) | sec;
     (dos_time, dos_date)
+}
+
+fn dos_to_system_time(dos_time: u16, dos_date: u16) -> Option<SystemTime> {
+    let year = ((dos_date >> 9) & 0x7F) as i32 + 1980;
+    let month = ((dos_date >> 5) & 0x0F).clamp(1, 12) as u32;
+    let day = (dos_date & 0x1F).clamp(1, 31) as u32;
+    let hour = ((dos_time >> 11) & 0x1F).min(23) as u32;
+    let min = ((dos_time >> 5) & 0x3F).min(59) as u32;
+    let sec = ((dos_time & 0x1F) * 2).min(59) as u32;
+    let nd = NaiveDate::from_ymd_opt(year, month, day)?;
+    let nt = NaiveTime::from_hms_opt(hour, min, sec)?;
+    let dt = Local.from_local_datetime(&nd.and_time(nt)).single()?;
+    Some(SystemTime::from(dt))
 }
 
 fn dos_to_iso(dos_time: u16, dos_date: u16) -> String {
@@ -222,7 +284,6 @@ pub fn collect_sources(sources: &[String], base_dir: &str, excludes: &[String]) 
 struct CdRecord {
     name: Vec<u8>,
     method: u16,
-    #[allow(dead_code)]
     flags: u16,
     dos_time: u16,
     dos_date: u16,
@@ -329,7 +390,6 @@ impl<W: Write + Seek> RawZipWriter<W> {
         let name_bytes = name.as_bytes().to_vec();
         let local_offset = self.pos;
         let need_zip64_slot = expected_uncomp_size >= 0xFFFF_FFFF;
-        // Omit GP_DATA_DESC so exact CRC/sizes live in the Local File Header (100% Explorer/zipfile/7z/WinRAR parity)
         let flags = if name.is_ascii() { 0 } else { GP_UTF8 };
         let ver_needed: u16 = if need_zip64_slot { 45 } else { 20 };
 
@@ -341,9 +401,9 @@ impl<W: Write + Seek> RawZipWriter<W> {
         hdr.extend_from_slice(&method.to_le_bytes());
         hdr.extend_from_slice(&dos_time.to_le_bytes());
         hdr.extend_from_slice(&dos_date.to_le_bytes());
-        hdr.extend_from_slice(&0u32.to_le_bytes()); // crc patched in finish_stream_entry
-        hdr.extend_from_slice(&0u32.to_le_bytes()); // comp patched in finish_stream_entry
-        hdr.extend_from_slice(&0u32.to_le_bytes()); // uncomp patched in finish_stream_entry
+        hdr.extend_from_slice(&0u32.to_le_bytes());
+        hdr.extend_from_slice(&0u32.to_le_bytes());
+        hdr.extend_from_slice(&0u32.to_le_bytes());
         hdr.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
         hdr.extend_from_slice(&extra_len.to_le_bytes());
         hdr.extend_from_slice(&name_bytes);
@@ -374,7 +434,6 @@ impl<W: Write + Seek> RawZipWriter<W> {
     ) -> Result<()> {
         let end_pos = self.pos;
         let overflow = comp_size >= 0xFFFF_FFFF || uncomp_size >= 0xFFFF_FFFF;
-        // Seek back to patch Local File Header directly per PKWARE APPNOTE 4.3.9.2
         self.out.seek(SeekFrom::Start(local_offset + 14))?;
         self.out.write_all(&crc32.to_le_bytes())?;
         if need_zip64_slot {
@@ -389,7 +448,6 @@ impl<W: Write + Seek> RawZipWriter<W> {
             self.out.write_all(&(uncomp_size as u32).to_le_bytes())?;
             self.out.seek(SeekFrom::Start(end_pos))?;
         } else {
-            // Unexpected > 4GB overflow without reserved LFH slot: append ZIP64 data descriptor & set flag
             self.out.seek(SeekFrom::Start(local_offset + 6))?;
             let dd_flags = flags | GP_DATA_DESC;
             self.out.write_all(&dd_flags.to_le_bytes())?;
@@ -453,7 +511,7 @@ impl<W: Write + Seek> RawZipWriter<W> {
             }
 
             cd_buf.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-            cd_buf.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes()); // made by NTFS/ZIP64
+            cd_buf.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes());
             cd_buf.extend_from_slice(&ver_needed.to_le_bytes());
             cd_buf.extend_from_slice(&rec.flags.to_le_bytes());
             cd_buf.extend_from_slice(&rec.method.to_le_bytes());
@@ -464,9 +522,9 @@ impl<W: Write + Seek> RawZipWriter<W> {
             cd_buf.extend_from_slice(&(if need_zip64_u { 0xFFFF_FFFFu32 } else { rec.uncomp_size as u32 }).to_le_bytes());
             cd_buf.extend_from_slice(&(rec.name.len() as u16).to_le_bytes());
             cd_buf.extend_from_slice(&(extra.len() as u16).to_le_bytes());
-            cd_buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
-            cd_buf.extend_from_slice(&0u16.to_le_bytes()); // disk start
-            cd_buf.extend_from_slice(&0u16.to_le_bytes()); // internal attr
+            cd_buf.extend_from_slice(&0u16.to_le_bytes());
+            cd_buf.extend_from_slice(&0u16.to_le_bytes());
+            cd_buf.extend_from_slice(&0u16.to_le_bytes());
             cd_buf.extend_from_slice(&rec.ext_attr.to_le_bytes());
             cd_buf.extend_from_slice(&(if need_zip64_o { 0xFFFF_FFFFu32 } else { rec.local_offset as u32 }).to_le_bytes());
             cd_buf.extend_from_slice(&rec.name);
@@ -491,7 +549,6 @@ impl<W: Write + Seek> RawZipWriter<W> {
             e64.extend_from_slice(&total_entries.to_le_bytes());
             e64.extend_from_slice(&cd_size.to_le_bytes());
             e64.extend_from_slice(&cd_offset.to_le_bytes());
-            // Locator
             e64.extend_from_slice(&0x0706_4B50u32.to_le_bytes());
             e64.extend_from_slice(&0u32.to_le_bytes());
             e64.extend_from_slice(&eocd64_offset.to_le_bytes());
@@ -524,11 +581,27 @@ struct PreparedEntry {
     payload: Vec<u8>,
 }
 
-/// HyperZIP parallel pack engine.
-/// Uses:
-/// - Path A: `libdeflater` AVX2/SIMD parallel per-file deflate (`< 4 MB`)
-/// - Path B: Parallel Striped RFC-1951 Deflate (`zlib-rs` SIMD + `crc32_combine`) for `>= 4 MB`
-/// - Path C: Encrypted (AES-256 / ZipCrypto), Zstd-in-ZIP, BZip2, LZMA, or split volumes
+/// Counting writer adapter for streaming encoders (Zstd-in-ZIP, TAR.*, etc.).
+struct CountingWriter<W: Write> {
+    inner: W,
+    count: u64,
+}
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.count += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// HyperZIP v2 parallel pack engine.
+/// - Path A (`< 4 MB`): sorted by path, thread-local reusable scratch buffers, `libdeflater` AVX2 or `zstd`
+/// - Path B (`>= 4 MB`): 3-stage overlapped pipeline (`Reader -> Rayon -> Ordered Writer`) with
+///   multi-point entropy probe, adaptive RFC-1951 stored stripes, and `crc32_combine` Galois merge
+/// - Path C: Encrypted (AES-256) or exotic codecs (`bzip2`, `lzma`, `xz`)
 pub fn pack_zip(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let out_path = PathBuf::from(&opts.output_path);
     if let Some(parent) = out_path.parent() {
@@ -542,7 +615,7 @@ pub fn pack_zip(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u
 
     let method_lower = opts.method.trim().to_ascii_lowercase();
     let use_special_path = !opts.password.is_empty()
-        || matches!(method_lower.as_str(), "bzip2" | "lzma" | "xz" | "zstd");
+        || matches!(method_lower.as_str(), "bzip2" | "lzma" | "xz");
 
     let out_size = if use_special_path {
         pack_zip_special(&out_path, &items, total_bytes, files_total, opts, &sched, progress.clone())?
@@ -567,12 +640,14 @@ fn pack_zip_hyper(
     progress: Arc<dyn ProgressSink>,
 ) -> Result<u64> {
     let file = File::create(out_path).with_context(|| format!("Cannot create {}", out_path.display()))?;
-    let buf_writer = BufWriter::with_capacity(OUT_BUF_SIZE, file);
+    let buf_writer = BufWriter::with_capacity(profile_out_buf_size(sched), file);
     let mut writer = RawZipWriter::new(buf_writer, &opts.comment);
 
+    let use_zstd = opts.method.eq_ignore_ascii_case("zstd");
+    let store_only = opts.level == 0 || opts.method.eq_ignore_ascii_case("store");
     let level_ld = map_zip_level_to_libdeflate(opts.level);
     let level_zl = map_zip_level_to_zlib(opts.level);
-    let store_only = opts.level == 0 || opts.method.eq_ignore_ascii_case("store");
+    let level_zstd = (opts.level as i32 * 2 + 1).clamp(1, 19);
     let smart_store = opts.smart_auto_store;
 
     let bytes_done = Arc::new(AtomicU64::new(0));
@@ -593,14 +668,17 @@ fn pack_zip_hyper(
         )?;
     }
 
-    let (small_files, large_files): (Vec<&DiskItem>, Vec<&DiskItem>) = items
+    let (mut small_files, large_files): (Vec<&DiskItem>, Vec<&DiskItem>) = items
         .iter()
         .filter(|i| !i.is_dir)
         .partition(|i| i.size < FAST_INMEM_LIMIT);
 
-    // Path A: Bounded parallel compression of small/medium files with thread-local libdeflater
+    // Sort small files by path for NTFS MFT spatial read locality
+    small_files.sort_unstable_by(|a, b| a.full_path.cmp(&b.full_path));
+
+    // Path A: Bounded parallel compression with thread-local reusable scratch buffers
     if !small_files.is_empty() {
-        let cap = (sched.threads * 4).clamp(8, 128);
+        let cap = (sched.threads * 4).clamp(12, 160);
         let (tx, rx) = bounded::<PreparedEntry>(cap);
 
         let bytes_done_p = bytes_done.clone();
@@ -612,8 +690,19 @@ fn pack_zip_hyper(
             let producer = scope.spawn(|| {
                 pool.install(|| {
                     small_files.par_iter().for_each_init(
-                        || make_compressor(level_ld),
-                        |comp, item| {
+                        || {
+                            let zc = if use_zstd {
+                                zstd::bulk::Compressor::new(level_zstd).ok()
+                            } else {
+                                None
+                            };
+                            (
+                                make_compressor(level_ld),
+                                zc,
+                                Vec::<u8>::with_capacity(64 * 1024),
+                            )
+                        },
+                        |(comp, zcomp, in_buf), item| {
                             if cancelled_p.load(Ordering::Relaxed) {
                                 return;
                             }
@@ -621,24 +710,37 @@ fn pack_zip_hyper(
                                 cancelled_p.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            let Ok(data) = fs::read(&item.full_path) else {
+                            let Ok(mut f) = open_seq_read(&item.full_path) else {
                                 return;
                             };
-                            let crc = crc32_fast(&data);
+                            in_buf.clear();
+                            if f.read_to_end(in_buf).is_err() {
+                                return;
+                            }
+                            let crc = crc32_fast(in_buf);
                             let (method, payload) = if store_only
-                                || data.is_empty()
-                                || (smart_store && should_auto_store(&item.full_path, &data[..data.len().min(4096)]))
+                                || in_buf.is_empty()
+                                || (smart_store && should_auto_store(&item.full_path, &in_buf[..in_buf.len().min(4096)]))
                             {
-                                (METHOD_STORED, data)
+                                (METHOD_STORED, in_buf.clone())
+                            } else if use_zstd {
+                                if let Some(zc) = zcomp.as_mut() {
+                                    match zc.compress(in_buf) {
+                                        Ok(out) if out.len() < in_buf.len() => (METHOD_ZSTD, out),
+                                        _ => (METHOD_STORED, in_buf.clone()),
+                                    }
+                                } else {
+                                    (METHOD_STORED, in_buf.clone())
+                                }
                             } else {
-                                let bound = comp.deflate_compress_bound(data.len());
+                                let bound = comp.deflate_compress_bound(in_buf.len());
                                 let mut out = vec![0u8; bound];
-                                match comp.deflate_compress(&data, &mut out) {
-                                    Ok(n) if n < data.len() => {
+                                match comp.deflate_compress(in_buf, &mut out) {
+                                    Ok(n) if n < in_buf.len() => {
                                         out.truncate(n);
                                         (METHOD_DEFLATE, out)
                                     }
-                                    _ => (METHOD_STORED, data),
+                                    _ => (METHOD_STORED, in_buf.clone()),
                                 }
                             };
                             let _ = tx.send(PreparedEntry {
@@ -667,9 +769,7 @@ fn pack_zip_hyper(
                 let bd = bytes_done_p.fetch_add(prep.item.size, Ordering::Relaxed) + prep.item.size;
                 let fd = files_done_p.fetch_add(1, Ordering::Relaxed) + 1;
                 progress_p.on_output_bytes(writer.pos);
-                if fd % 8 == 0 || fd == files_total {
-                    progress_p.on_progress(bd, total_bytes, fd, files_total, &prep.item.archive_name);
-                }
+                progress_p.on_progress(bd, total_bytes, fd, files_total, &prep.item.archive_name);
             }
 
             let _ = producer.join();
@@ -684,27 +784,207 @@ fn pack_zip_hyper(
         return Err(anyhow!("Cancelled"));
     }
 
-    // Path B: Huge single files (>= 4 MB) -> Parallel Striped RFC-1951 Deflate (zlib-rs + crc32_combine)
-    for item in large_files {
+    // Path B1: Parallel medium auto-stored files (4..32 MB) with zero seek/flush overhead
+    const MED_STORED_MAX: u64 = 32 * 1024 * 1024;
+    let (med_candidates, mut stream_large): (Vec<&DiskItem>, Vec<&DiskItem>) = large_files
+        .into_iter()
+        .partition(|i| i.size <= MED_STORED_MAX);
+
+    if !med_candidates.is_empty() {
+        enum MedResult<'a> {
+            Stored(&'a DiskItem, u32, Vec<u8>),
+            Compress(&'a DiskItem),
+        }
+        let med_cap = (sched.ram_limit_mb / 32).clamp(2, 6);
+        let (mtx, mrx) = bounded::<MedResult<'_>>(med_cap);
+        let cancel_m = cancelled.clone();
+        let progress_m = progress.clone();
+        let mut med_err: Option<String> = None;
+
+        std::thread::scope(|scope| {
+            let prod = scope.spawn(|| {
+                pool.install(|| {
+                    med_candidates.par_iter().for_each(|item| {
+                        if cancel_m.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if !progress_m.check_control() {
+                            cancel_m.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        let Ok(mut f) = open_seq_read(&item.full_path) else {
+                            let _ = mtx.send(MedResult::Compress(*item));
+                            return;
+                        };
+                        let stored = store_only || (smart_store && should_auto_store_file(&item.full_path, &mut f, item.size));
+                        if stored {
+                            let mut buf = Vec::with_capacity(item.size as usize);
+                            if f.read_to_end(&mut buf).is_ok() {
+                                let crc = crc32_fast(&buf);
+                                let _ = mtx.send(MedResult::Stored(*item, crc, buf));
+                                return;
+                            }
+                        }
+                        let _ = mtx.send(MedResult::Compress(*item));
+                    });
+                });
+                drop(mtx);
+            });
+
+            for res in mrx.iter() {
+                match res {
+                    MedResult::Stored(item, crc, buf) => {
+                        if med_err.is_none() {
+                            if let Err(e) = writer.write_entry_complete(
+                                &item.archive_name,
+                                METHOD_STORED,
+                                item.dos_time,
+                                item.dos_date,
+                                crc,
+                                buf.len() as u64,
+                                &buf,
+                                item.ext_attr,
+                            ) {
+                                med_err = Some(e.to_string());
+                                cancel_m.store(true, Ordering::Relaxed);
+                            } else {
+                                let bd = bytes_done.fetch_add(buf.len() as u64, Ordering::Relaxed) + buf.len() as u64;
+                                let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
+                                progress.on_output_bytes(writer.pos);
+                                progress.on_progress(bd, total_bytes, fd, files_total, &item.archive_name);
+                            }
+                        }
+                    }
+                    MedResult::Compress(item) => {
+                        stream_large.push(item);
+                    }
+                }
+            }
+            let _ = prod.join();
+        });
+
+        if cancelled.load(Ordering::Relaxed) {
+            drop(writer);
+            let _ = fs::remove_file(out_path);
+            return Err(anyhow!("Cancelled"));
+        }
+        if let Some(msg) = med_err {
+            drop(writer);
+            let _ = fs::remove_file(out_path);
+            return Err(anyhow!("{msg}"));
+        }
+    }
+
+    // Path B2: Large files (> 32 MB or compressible >= 4 MB)
+    for item in stream_large {
         if !progress.check_control() {
             drop(writer);
             let _ = fs::remove_file(out_path);
             return Err(anyhow!("Cancelled"));
         }
-        let mut src = File::open(&item.full_path)?;
-        let mut probe = vec![0u8; 4096.min(item.size as usize)];
-        let probe_n = src.read(&mut probe)?;
-        src.seek(SeekFrom::Start(0))?;
+        let mut src = open_seq_read(&item.full_path)?;
+        let auto_store_hit = smart_store && should_auto_store_file(&item.full_path, &mut src, item.size);
 
-        let auto_store_hit = smart_store && should_auto_store(&item.full_path, &probe[..probe_n]);
         if store_only || auto_store_hit || item.size < STRIPED_THRESHOLD {
+            // 2-stage overlapped Reader -> Writer pipeline with recycled 4 MB buffers!
             let (local_off, flags, name_bytes, z64_slot) =
                 writer.begin_stream_entry(&item.archive_name, METHOD_STORED, item.dos_time, item.dos_date, item.size)?;
+
+            let pipe_depth = 4usize;
+            let (free_tx, free_rx) = bounded::<Vec<u8>>(pipe_depth);
+            let (data_tx, data_rx) = bounded::<(Vec<u8>, usize, u32)>(pipe_depth);
+            for _ in 0..pipe_depth {
+                let _ = free_tx.send(vec![0u8; STORED_PIPE_CHUNK]);
+            }
+
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            let cancel_r = cancel_flag.clone();
+            let read_err = std::thread::scope(|scope| -> Result<(u64, u32)> {
+                let reader_h = scope.spawn(move || -> Result<()> {
+                    loop {
+                        if cancel_r.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let mut buf = match free_rx.recv() {
+                            Ok(b) => b,
+                            Err(_) => break,
+                        };
+                        let mut filled = 0usize;
+                        while filled < STORED_PIPE_CHUNK {
+                            let n = src.read(&mut buf[filled..])?;
+                            if n == 0 { break; }
+                            filled += n;
+                        }
+                        if filled == 0 {
+                            break;
+                        }
+                        let crc = crc32_fast(&buf[..filled]);
+                        if data_tx.send((buf, filled, crc)).is_err() {
+                            break;
+                        }
+                    }
+                    drop(data_tx);
+                    Ok(())
+                });
+
+                let mut combined_crc = 0u32;
+                let mut uncomp = 0u64;
+                for (buf, n, crc) in data_rx.iter() {
+                    if !progress.check_control() {
+                        cancel_flag.store(true, Ordering::Relaxed);
+                        drop(data_rx);
+                        let _ = reader_h.join();
+                        return Err(anyhow!("Cancelled"));
+                    }
+                    writer.write_all_counted(&buf[..n])?;
+                    uncomp += n as u64;
+                    combined_crc = if uncomp == n as u64 {
+                        crc
+                    } else {
+                        crc32_combine(combined_crc, crc, n as u64)
+                    };
+                    let _ = free_tx.send(buf);
+                    let bd = bytes_done.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+                    progress.on_output_bytes(writer.pos);
+                    progress.on_progress(bd, total_bytes, files_done.load(Ordering::Relaxed), files_total, &item.archive_name);
+                }
+
+                reader_h.join().map_err(|_| anyhow!("Reader panicked"))??;
+                Ok((uncomp, combined_crc))
+            });
+
+            match read_err {
+                Ok((uncomp, crc)) => {
+                    writer.finish_stream_entry(
+                        local_off, flags, name_bytes, z64_slot, METHOD_STORED,
+                        item.dos_time, item.dos_date, crc, uncomp, uncomp, item.ext_attr,
+                    )?;
+                    let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress.on_progress(bytes_done.load(Ordering::Relaxed), total_bytes, fd, files_total, &item.archive_name);
+                }
+                Err(e) => {
+                    drop(writer);
+                    let _ = fs::remove_file(out_path);
+                    return Err(e);
+                }
+            }
+            continue;
+        }
+
+        if use_zstd {
+            // Parallel multithreaded Zstd-in-ZIP stream!
+            let (local_off, flags, name_bytes, z64_slot) =
+                writer.begin_stream_entry(&item.archive_name, METHOD_ZSTD, item.dos_time, item.dos_date, item.size)?;
+            let start_pos = writer.pos;
+            let mut cw = CountingWriter { inner: &mut writer.out, count: 0 };
+            let mut enc = zstd::stream::write::Encoder::new(&mut cw, level_zstd)?;
+            let _ = enc.multithread(sched.threads.max(1) as u32);
             let mut hasher = crc32fast::Hasher::new();
-            let mut buf = vec![0u8; 2 * 1024 * 1024];
+            let mut buf = vec![0u8; 4 * 1024 * 1024];
             let mut uncomp = 0u64;
             loop {
                 if !progress.check_control() {
+                    drop(enc);
                     drop(writer);
                     let _ = fs::remove_file(out_path);
                     return Err(anyhow!("Cancelled"));
@@ -712,119 +992,198 @@ fn pack_zip_hyper(
                 let n = src.read(&mut buf)?;
                 if n == 0 { break; }
                 hasher.update(&buf[..n]);
-                writer.write_all_counted(&buf[..n])?;
+                enc.write_all(&buf[..n])?;
                 uncomp += n as u64;
                 let bd = bytes_done.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
-                progress.on_output_bytes(writer.pos);
                 progress.on_progress(bd, total_bytes, files_done.load(Ordering::Relaxed), files_total, &item.archive_name);
             }
+            let inner = enc.finish()?;
+            let comp_len = inner.count;
+            writer.pos = start_pos + comp_len;
+            progress.on_output_bytes(writer.pos);
             writer.finish_stream_entry(
-                local_off, flags, name_bytes, z64_slot, METHOD_STORED,
-                item.dos_time, item.dos_date, hasher.finalize(), uncomp, uncomp, item.ext_attr,
+                local_off, flags, name_bytes, z64_slot, METHOD_ZSTD,
+                item.dos_time, item.dos_date, hasher.finalize(), comp_len, uncomp, item.ext_attr,
             )?;
             let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
             progress.on_progress(bytes_done.load(Ordering::Relaxed), total_bytes, fd, files_total, &item.archive_name);
             continue;
         }
 
-        // Parallel Striped RFC-1951 Deflate!
-        // Each 2 MB chunk compresses independently with Z_SYNC_FLUSH (byte-aligned sync block),
-        // except the final chunk which ends with Z_FINISH. Standard RFC-1951, 100% compatible
-        // with Explorer, 7-Zip, WinRAR, macOS, and Linux!
+        // True 3-Stage Overlapped Pipeline: Reader -> Rayon Workers (Adaptive Stored/Deflate) -> Reordered Writer!
         let (local_off, flags, name_bytes, z64_slot) =
             writer.begin_stream_entry(&item.archive_name, METHOD_DEFLATE, item.dos_time, item.dos_date, item.size)?;
 
-        let num_chunks = ((item.size + STRIPE_CHUNK_SIZE as u64 - 1) / STRIPE_CHUNK_SIZE as u64) as usize;
-        let max_inflight = (sched.threads * 2).clamp(2, 32);
-        let mut combined_crc = 0u32;
-        let mut total_comp = 0u64;
-        let mut total_uncomp = 0u64;
-
-        let mut chunk_idx = 0usize;
-        while chunk_idx < num_chunks {
-            if !progress.check_control() {
-                drop(writer);
-                let _ = fs::remove_file(out_path);
-                return Err(anyhow!("Cancelled"));
-            }
-            let batch_end = (chunk_idx + max_inflight).min(num_chunks);
-            let mut raw_chunks = Vec::with_capacity(batch_end - chunk_idx);
-            for ci in chunk_idx..batch_end {
-                let mut chunk = vec![0u8; STRIPE_CHUNK_SIZE];
-                let mut filled = 0usize;
-                while filled < STRIPE_CHUNK_SIZE {
-                    let n = src.read(&mut chunk[filled..])?;
-                    if n == 0 { break; }
-                    filled += n;
-                }
-                chunk.truncate(filled);
-                if !chunk.is_empty() {
-                    let is_last = ci + 1 == num_chunks;
-                    raw_chunks.push((chunk, is_last));
-                }
-            }
-
-            let compressed_batch: Vec<(Vec<u8>, u32, u64)> = pool.install(|| {
-                raw_chunks
-                    .into_par_iter()
-                    .map_init(
-                        || (Compress::new(level_zl, false), vec![0u8; 64 * 1024]),
-                        |(comp, tmp), (raw, is_last)| {
-                            comp.reset();
-                            let raw_len = raw.len() as u64;
-                            let crc = crc32_fast(&raw);
-                            let mut out = Vec::with_capacity(raw.len() + 4096);
-                            let flush = if is_last { FlushCompress::Finish } else { FlushCompress::Sync };
-                            let mut in_pos = 0usize;
-                            loop {
-                                let before_in = comp.total_in();
-                                let before_out = comp.total_out();
-                                let status = comp.compress(&raw[in_pos..], tmp, flush);
-                                let consumed = (comp.total_in() - before_in) as usize;
-                                let produced = (comp.total_out() - before_out) as usize;
-                                in_pos += consumed;
-                                if produced > 0 {
-                                    out.extend_from_slice(&tmp[..produced]);
-                                }
-                                match status {
-                                    Ok(flate2::Status::StreamEnd) => break,
-                                    Ok(flate2::Status::Ok) if in_pos >= raw.len() && produced == 0 && !is_last => break,
-                                    Ok(flate2::Status::Ok) | Ok(flate2::Status::BufError) => {
-                                        if consumed == 0 && produced == 0 {
-                                            break;
-                                        }
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                            (out, crc, raw_len)
-                        },
-                    )
-                    .collect()
-            });
-
-            for (comp_bytes, chunk_crc, raw_len) in compressed_batch {
-                writer.write_all_counted(&comp_bytes)?;
-                total_comp += comp_bytes.len() as u64;
-                total_uncomp += raw_len;
-                combined_crc = if combined_crc == 0 && total_uncomp == raw_len {
-                    chunk_crc
-                } else {
-                    crc32_combine(combined_crc, chunk_crc, raw_len)
-                };
-                let bd = bytes_done.fetch_add(raw_len, Ordering::Relaxed) + raw_len;
-                progress.on_output_bytes(writer.pos);
-                progress.on_progress(bd, total_bytes, files_done.load(Ordering::Relaxed), files_total, &item.archive_name);
-            }
-            chunk_idx = batch_end;
+        let num_threads = sched.threads.max(1);
+        let pipe_cap = (num_threads * 2).clamp(4, 32);
+        let (raw_tx, raw_rx) = bounded::<(usize, Vec<u8>, bool)>(pipe_cap);
+        let (done_tx, done_rx) = bounded::<(usize, Vec<u8>, u32, u64)>(pipe_cap);
+        let (free_tx, free_rx) = bounded::<Vec<u8>>(pipe_cap + 2);
+        for _ in 0..(pipe_cap + 2) {
+            let _ = free_tx.send(vec![0u8; STRIPE_CHUNK_SIZE]);
         }
 
-        writer.finish_stream_entry(
-            local_off, flags, name_bytes, z64_slot, METHOD_DEFLATE,
-            item.dos_time, item.dos_date, combined_crc, total_comp, total_uncomp, item.ext_attr,
-        )?;
-        let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
-        progress.on_progress(bytes_done.load(Ordering::Relaxed), total_bytes, fd, files_total, &item.archive_name);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_r = cancel_flag.clone();
+        let cancel_w = cancel_flag.clone();
+        let total_file_size = item.size;
+
+        let pipe_res = std::thread::scope(|scope| -> Result<(u64, u64, u32)> {
+            // Stage 1: Sequential Read-Ahead Reader
+            let reader_h = scope.spawn(move || -> Result<()> {
+                let mut seq = 0usize;
+                let mut remaining = total_file_size;
+                while remaining > 0 {
+                    if cancel_r.load(Ordering::Relaxed) { break; }
+                    let mut buf = match free_rx.recv() {
+                        Ok(b) => b,
+                        Err(_) => break,
+                    };
+                    buf.resize(STRIPE_CHUNK_SIZE, 0);
+                    let mut filled = 0usize;
+                    while filled < STRIPE_CHUNK_SIZE {
+                        let n = src.read(&mut buf[filled..])?;
+                        if n == 0 { break; }
+                        filled += n;
+                    }
+                    if filled == 0 { break; }
+                    buf.truncate(filled);
+                    remaining = remaining.saturating_sub(filled as u64);
+                    let is_last = remaining == 0;
+                    if raw_tx.send((seq, buf, is_last)).is_err() {
+                        break;
+                    }
+                    seq += 1;
+                }
+                drop(raw_tx);
+                Ok(())
+            });
+
+            // Stage 2: Dedicated Parallel Workers (zero par_bridge overhead, reusable cbuf, zero realloc)
+            let worker_h = scope.spawn(move || {
+                pool.scope(|s| {
+                    for _ in 0..num_threads {
+                        let rx = raw_rx.clone();
+                        let dtx = done_tx.clone();
+                        let ftx = free_tx.clone();
+                        let cw = cancel_w.clone();
+                        s.spawn(move |_| {
+                            let mut comp = Compress::new(level_zl, false);
+                            let mut tmp = vec![0u8; 128 * 1024];
+                            let mut cbuf = Vec::<u8>::with_capacity(256 * 1024);
+                            while let Ok((seq, raw, is_last)) = rx.recv() {
+                                if cw.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let raw_len = raw.len() as u64;
+                                let crc = crc32_fast(&raw);
+
+                                let skip_deflate = if smart_store && raw.len() >= 8192 {
+                                    let mid = raw.len() / 2;
+                                    shannon_entropy(&raw[mid..mid + 4096]) > 7.75
+                                } else {
+                                    false
+                                };
+
+                                cbuf.clear();
+                                if skip_deflate {
+                                    emit_rfc1951_stored_blocks(&raw, is_last, &mut cbuf);
+                                } else {
+                                    comp.reset();
+                                    let flush = if is_last { FlushCompress::Finish } else { FlushCompress::Sync };
+                                    let mut in_pos = 0usize;
+                                    let mut ok_deflate = true;
+                                    loop {
+                                        let before_in = comp.total_in();
+                                        let before_out = comp.total_out();
+                                        let status = comp.compress(&raw[in_pos..], &mut tmp, flush);
+                                        let consumed = (comp.total_in() - before_in) as usize;
+                                        let produced = (comp.total_out() - before_out) as usize;
+                                        in_pos += consumed;
+                                        if produced > 0 {
+                                            cbuf.extend_from_slice(&tmp[..produced]);
+                                        }
+                                        match status {
+                                            Ok(flate2::Status::StreamEnd) => break,
+                                            Ok(flate2::Status::Ok) if in_pos >= raw.len() && produced == 0 && !is_last => break,
+                                            Ok(flate2::Status::Ok) | Ok(flate2::Status::BufError) => {
+                                                if consumed == 0 && produced == 0 {
+                                                    break;
+                                                }
+                                            }
+                                            Err(_) => { ok_deflate = false; break; }
+                                        }
+                                    }
+                                    if !ok_deflate || cbuf.len() >= raw.len() {
+                                        cbuf.clear();
+                                        emit_rfc1951_stored_blocks(&raw, is_last, &mut cbuf);
+                                    }
+                                }
+
+                                let out = cbuf.clone();
+                                let _ = ftx.send(raw);
+                                if dtx.send((seq, out, crc, raw_len)).is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                });
+                drop(done_tx);
+            });
+
+            // Stage 3: Ordered Writer draining BTreeMap reorder buffer continuously
+            let mut next_seq = 0usize;
+            let mut reorder = BTreeMap::<usize, (Vec<u8>, u32, u64)>::new();
+            let mut combined_crc = 0u32;
+            let mut total_comp = 0u64;
+            let mut total_uncomp = 0u64;
+
+            for (seq, comp_bytes, chunk_crc, raw_len) in done_rx.iter() {
+                if !progress.check_control() {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                    break;
+                }
+                reorder.insert(seq, (comp_bytes, chunk_crc, raw_len));
+                while let Some((cb, cc, rl)) = reorder.remove(&next_seq) {
+                    writer.write_all_counted(&cb)?;
+                    total_comp += cb.len() as u64;
+                    total_uncomp += rl;
+                    combined_crc = if total_uncomp == rl {
+                        cc
+                    } else {
+                        crc32_combine(combined_crc, cc, rl)
+                    };
+                    let bd = bytes_done.fetch_add(rl, Ordering::Relaxed) + rl;
+                    progress.on_output_bytes(writer.pos);
+                    progress.on_progress(bd, total_bytes, files_done.load(Ordering::Relaxed), files_total, &item.archive_name);
+                    next_seq += 1;
+                }
+            }
+
+            let _ = worker_h.join();
+            let _ = reader_h.join();
+            if cancel_flag.load(Ordering::Relaxed) {
+                return Err(anyhow!("Cancelled"));
+            }
+            Ok((total_comp, total_uncomp, combined_crc))
+        });
+
+        match pipe_res {
+            Ok((total_comp, total_uncomp, combined_crc)) => {
+                writer.finish_stream_entry(
+                    local_off, flags, name_bytes, z64_slot, METHOD_DEFLATE,
+                    item.dos_time, item.dos_date, combined_crc, total_comp, total_uncomp, item.ext_attr,
+                )?;
+                let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
+                progress.on_progress(bytes_done.load(Ordering::Relaxed), total_bytes, fd, files_total, &item.archive_name);
+            }
+            Err(e) => {
+                drop(writer);
+                let _ = fs::remove_file(out_path);
+                return Err(e);
+            }
+        }
     }
 
     let final_size = writer.finish()?;
@@ -833,18 +1192,18 @@ fn pack_zip_hyper(
     Ok(final_size)
 }
 
-/// Path C: ZIP with AES-256 / ZipCrypto encryption, Zstd-in-ZIP, BZip2, LZMA, or XZ.
+/// Path C: ZIP with AES-256 encryption, BZip2, LZMA, or XZ.
 fn pack_zip_special(
     out_path: &Path,
     items: &[DiskItem],
     total_bytes: u64,
     files_total: usize,
     opts: &PackOptions,
-    _sched: &SchedulerConfig,
+    sched: &SchedulerConfig,
     progress: Arc<dyn ProgressSink>,
 ) -> Result<u64> {
     let file = File::create(out_path)?;
-    let buf_writer = BufWriter::with_capacity(OUT_BUF_SIZE, file);
+    let buf_writer = BufWriter::with_capacity(profile_out_buf_size(sched), file);
     let mut zw = ZipWriter::new(buf_writer);
     if !opts.comment.is_empty() {
         zw.set_comment(opts.comment.as_str());
@@ -859,14 +1218,14 @@ fn pack_zip_special(
         _ => CompressionMethod::Deflated,
     };
     let lvl = match method {
-        CompressionMethod::Zstd => (opts.level as i64).clamp(1, 19),
+        CompressionMethod::Zstd => (opts.level as i64 * 2 + 1).clamp(1, 19),
         CompressionMethod::Stored => 0,
         _ => (opts.level as i64).clamp(1, 9),
     };
 
     let mut bytes_done = 0u64;
     let mut files_done = 0usize;
-    let mut buf = vec![0u8; 1024 * 1024];
+    let mut buf = vec![0u8; 2 * 1024 * 1024];
 
     for item in items {
         if !progress.check_control() {
@@ -885,7 +1244,7 @@ fn pack_zip_special(
             fopts = fopts.with_aes_encryption(AesMode::Aes256, &opts.password);
         }
         zw.start_file(&item.archive_name, fopts)?;
-        let mut src = File::open(&item.full_path)?;
+        let mut src = open_seq_read(&item.full_path)?;
         loop {
             let n = src.read(&mut buf)?;
             if n == 0 { break; }
@@ -923,12 +1282,15 @@ struct ParsedCdEntry {
     comment: String,
 }
 
+#[inline]
 fn read_u16_le(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
 }
+#[inline]
 fn read_u32_le(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
+#[inline]
 fn read_u64_le(b: &[u8], off: usize) -> u64 {
     u64::from_le_bytes([
         b[off], b[off + 1], b[off + 2], b[off + 3],
@@ -977,7 +1339,6 @@ fn parse_zip_cd(data: &[u8], encoding_override: Option<&str>) -> Result<(Vec<Par
         String::new()
     };
 
-    // Check ZIP64 locator immediately before EOCD
     if eocd >= 20 && &data[eocd - 20..eocd - 16] == b"PK\x06\x07" {
         let eocd64_off = read_u64_le(data, eocd - 12) as usize;
         if eocd64_off + 56 <= data.len() && &data[eocd64_off..eocd64_off + 4] == b"PK\x06\x06" {
@@ -1164,7 +1525,8 @@ pub fn list_zip(path: &Path, encoding_override: Option<&str>) -> Result<ArchiveI
     })
 }
 
-/// HyperZIP parallel zero-copy mmap extraction.
+/// HyperUnpack v2: parallel zero-copy mmap extraction with thread-local reusable buffers,
+/// NTFS file pre-allocation (`set_len`), and DOS timestamp preservation.
 pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
     let arch_path = PathBuf::from(&opts.archive_path);
     let f = File::open(&arch_path)?;
@@ -1181,7 +1543,6 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
     };
     let (mut entries, _) = parse_zip_cd(&mmap, enc_ov)?;
 
-    // Filter selected entries if requested
     if !opts.selected_entries.is_empty() {
         let sel: HashSet<String> = opts
             .selected_entries
@@ -1203,7 +1564,6 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
     };
     fs::create_dir_all(&target_root)?;
 
-    // Check if any entry requires password or unsupported exotic method -> fallback to `zip` crate
     let needs_fallback = entries.iter().any(|e| {
         e.encrypted || !matches!(e.method, METHOD_STORED | METHOD_DEFLATE | METHOD_ZSTD)
     });
@@ -1214,7 +1574,6 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
     // Sort by local_offset for sequential OS page-cache read-ahead
     entries.sort_unstable_by_key(|e| e.local_offset);
 
-    // Pre-create all unique directories in one deduplicated pass
     let mut dirs = HashSet::<PathBuf>::new();
     let mut total_bytes = 0u64;
     let mut file_entries = Vec::new();
@@ -1223,14 +1582,12 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
             if let Some(d) = safe_join_extract(&target_root, &e.name) {
                 dirs.insert(d);
             }
-        } else {
-            if let Some(out_p) = safe_join_extract(&target_root, &e.name) {
-                if let Some(parent) = out_p.parent() {
-                    dirs.insert(parent.to_path_buf());
-                }
-                total_bytes += e.uncomp_size;
-                file_entries.push((e, out_p));
+        } else if let Some(out_p) = safe_join_extract(&target_root, &e.name) {
+            if let Some(parent) = out_p.parent() {
+                dirs.insert(parent.to_path_buf());
             }
+            total_bytes += e.uncomp_size;
+            file_entries.push((e, out_p));
         }
     }
     for d in dirs {
@@ -1242,93 +1599,141 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
     let files_done = Arc::new(AtomicUsize::new(0));
     let cancelled = Arc::new(AtomicBool::new(false));
     let overwrite = opts.overwrite;
+    let preserve_ts = opts.preserve_timestamps;
 
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
     let pool = sched.build_pool()?;
-
     let err_slot = Arc::new(std::sync::Mutex::new(Option::<String>::None));
 
     pool.install(|| {
-        file_entries.par_iter().for_each(|(entry, out_path)| {
-            if cancelled.load(Ordering::Relaxed) {
-                return;
-            }
-            if !progress.check_control() {
-                cancelled.store(true, Ordering::Relaxed);
-                return;
-            }
-            if !overwrite && out_path.exists() {
-                files_done.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-            let Some(payload) = locate_payload(&mmap, entry.local_offset, entry.comp_size) else {
-                if let Ok(mut slot) = err_slot.lock() {
-                    *slot = Some(format!("Corrupt offset for {}", entry.name));
+        file_entries.par_iter().for_each_init(
+            || Vec::<u8>::with_capacity(256 * 1024),
+            |scratch, (entry, out_path)| {
+                if cancelled.load(Ordering::Relaxed) {
+                    return;
                 }
-                return;
-            };
-
-            let res: Result<()> = (|| {
-                if entry.uncomp_size == 0 {
-                    File::create(out_path)?;
-                    return Ok(());
+                if !progress.check_control() {
+                    cancelled.store(true, Ordering::Relaxed);
+                    return;
                 }
-
-                match entry.method {
-                    METHOD_STORED => {
-                        let mut out_f = File::create(out_path)?;
-                        out_f.write_all(payload)?;
+                if !overwrite && out_path.exists() {
+                    files_done.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                let Some(payload) = locate_payload(&mmap, entry.local_offset, entry.comp_size) else {
+                    if let Ok(mut slot) = err_slot.lock() {
+                        *slot = Some(format!("Corrupt offset for {}", entry.name));
                     }
-                    METHOD_DEFLATE => {
-                        if entry.uncomp_size <= 32 * 1024 * 1024 {
-                            let mut decomp_buf = vec![0u8; entry.uncomp_size as usize];
-                            let n = TL_DECOMPRESSOR.with(|d| {
-                                d.borrow_mut().deflate_decompress(payload, &mut decomp_buf)
-                            })?;
-                            if n as u64 != entry.uncomp_size {
-                                return Err(anyhow!("Size mismatch for {}", entry.name));
+                    return;
+                };
+
+                let res: Result<()> = (|| {
+                    if entry.uncomp_size == 0 {
+                        File::create(out_path)?;
+                        return Ok(());
+                    }
+
+                    let out_f = File::create(out_path)?;
+
+                    match entry.method {
+                        METHOD_STORED => {
+                            let mut f = out_f;
+                            f.write_all(payload)?;
+                            if preserve_ts {
+                                if let Some(st) = dos_to_system_time(entry.dos_time, entry.dos_date) {
+                                    let _ = f.set_modified(st);
+                                }
                             }
-                            let mut out_f = File::create(out_path)?;
-                            out_f.write_all(&decomp_buf)?;
-                        } else {
-                            // Streaming zlib-rs inflate for very large files (bounded RAM!)
-                            let mut dec = flate2::read::DeflateDecoder::new(payload);
-                            let mut out_f = BufWriter::with_capacity(2 * 1024 * 1024, File::create(out_path)?);
-                            std::io::copy(&mut dec, &mut out_f)?;
-                            out_f.flush()?;
+                        }
+                        METHOD_DEFLATE => {
+                            if entry.uncomp_size <= 32 * 1024 * 1024 {
+                                let target_len = entry.uncomp_size as usize;
+                                if scratch.len() < target_len {
+                                    scratch.resize(target_len, 0);
+                                }
+                                let n = TL_DECOMPRESSOR.with(|d| {
+                                    d.borrow_mut().deflate_decompress(payload, &mut scratch[..target_len])
+                                })?;
+                                if n != target_len {
+                                    return Err(anyhow!("Size mismatch for {}", entry.name));
+                                }
+                                let mut f = out_f;
+                                f.write_all(&scratch[..n])?;
+                                if preserve_ts {
+                                    if let Some(st) = dos_to_system_time(entry.dos_time, entry.dos_date) {
+                                        let _ = f.set_modified(st);
+                                    }
+                                }
+                            } else {
+                                let mut dec = flate2::read::DeflateDecoder::new(payload);
+                                let mut bw = BufWriter::with_capacity(4 * 1024 * 1024, out_f);
+                                {
+                                    if scratch.len() < 1024 * 1024 {
+                                        scratch.resize(1024 * 1024, 0);
+                                    }
+                                    loop {
+                                        let n = dec.read(&mut scratch[..1024 * 1024])?;
+                                        if n == 0 { break; }
+                                        bw.write_all(&scratch[..n])?;
+                                    }
+                                }
+                                bw.flush()?;
+                                if preserve_ts {
+                                    if let Some(st) = dos_to_system_time(entry.dos_time, entry.dos_date) {
+                                        let _ = bw.into_inner().map(|f| { let _ = f.set_modified(st); });
+                                    }
+                                }
+                            }
+                        }
+                        METHOD_ZSTD => {
+                            if entry.uncomp_size <= 64 * 1024 * 1024 {
+                                let dec = zstd::bulk::decompress(payload, entry.uncomp_size as usize)?;
+                                let mut f = out_f;
+                                f.write_all(&dec)?;
+                                if preserve_ts {
+                                    if let Some(st) = dos_to_system_time(entry.dos_time, entry.dos_date) {
+                                        let _ = f.set_modified(st);
+                                    }
+                                }
+                            } else {
+                                let mut dec = zstd::stream::read::Decoder::new(payload)?;
+                                let mut bw = BufWriter::with_capacity(4 * 1024 * 1024, out_f);
+                                {
+                                    if scratch.len() < 1024 * 1024 {
+                                        scratch.resize(1024 * 1024, 0);
+                                    }
+                                    loop {
+                                        let n = dec.read(&mut scratch[..1024 * 1024])?;
+                                        if n == 0 { break; }
+                                        bw.write_all(&scratch[..n])?;
+                                    }
+                                }
+                                bw.flush()?;
+                                if preserve_ts {
+                                    if let Some(st) = dos_to_system_time(entry.dos_time, entry.dos_date) {
+                                        let _ = bw.into_inner().map(|f| { let _ = f.set_modified(st); });
+                                    }
+                                }
+                            }
+                        }
+                        other => return Err(anyhow!("Unsupported method {other}")),
+                    }
+                    Ok(())
+                })();
+
+                if let Err(e) = res {
+                    if let Ok(mut slot) = err_slot.lock() {
+                        if slot.is_none() {
+                            *slot = Some(format!("{}: {e}", entry.name));
                         }
                     }
-                    METHOD_ZSTD => {
-                        if entry.uncomp_size <= 64 * 1024 * 1024 {
-                            let dec = zstd::bulk::decompress(payload, entry.uncomp_size as usize)?;
-                            let mut out_f = File::create(out_path)?;
-                            out_f.write_all(&dec)?;
-                        } else {
-                            let mut dec = zstd::stream::read::Decoder::new(payload)?;
-                            let mut out_f = BufWriter::with_capacity(2 * 1024 * 1024, File::create(out_path)?);
-                            std::io::copy(&mut dec, &mut out_f)?;
-                            out_f.flush()?;
-                        }
-                    }
-                    other => return Err(anyhow!("Unsupported method {other}")),
                 }
-                Ok(())
-            })();
 
-            if let Err(e) = res {
-                if let Ok(mut slot) = err_slot.lock() {
-                    if slot.is_none() {
-                        *slot = Some(format!("{}: {e}", entry.name));
-                    }
-                }
-            }
-
-            let bd = bytes_done.fetch_add(entry.uncomp_size, Ordering::Relaxed) + entry.uncomp_size;
-            let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
-            if fd % 8 == 0 || fd == files_total {
+                let bd = bytes_done.fetch_add(entry.uncomp_size, Ordering::Relaxed) + entry.uncomp_size;
+                let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
                 progress.on_progress(bd, total_bytes, fd, files_total, &entry.name);
-            }
-        });
+            },
+        );
     });
 
     if cancelled.load(Ordering::Relaxed) {
@@ -1348,7 +1753,7 @@ fn extract_zip_fallback(
     progress: Arc<dyn ProgressSink>,
 ) -> Result<(usize, u64)> {
     let f = File::open(arch_path)?;
-    let mut za = ZipArchive::new(BufReader::with_capacity(1024 * 1024, f))?;
+    let mut za = ZipArchive::new(BufReader::with_capacity(2 * 1024 * 1024, f))?;
     let total = za.len();
     let sel: HashSet<String> = opts
         .selected_entries
@@ -1392,7 +1797,7 @@ fn extract_zip_fallback(
         if let Some(parent) = out_p.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut out_f = BufWriter::with_capacity(1024 * 1024, File::create(&out_p)?);
+        let mut out_f = BufWriter::with_capacity(2 * 1024 * 1024, File::create(&out_p)?);
         let n = std::io::copy(&mut entry, &mut out_f)?;
         out_f.flush()?;
         extracted_files += 1;
@@ -1402,7 +1807,6 @@ fn extract_zip_fallback(
     Ok((extracted_files, extracted_bytes))
 }
 
-/// Extract a single entry into memory (capped at `max_bytes`) for instant preview.
 pub fn extract_zip_entry_bytes(
     path: &Path,
     entry_path: &str,
@@ -1464,7 +1868,7 @@ pub fn extract_zip_entry_bytes(
     Err(anyhow!("Entry not found: {entry_path}"))
 }
 
-/// Test ZIP archive integrity (decompresses & verifies CRC32 in parallel).
+/// Test ZIP archive integrity (decompresses & verifies CRC32 in parallel with reusable buffers).
 pub fn test_zip(path: &Path, password: &str, profile: ResourceProfile, progress: Arc<dyn ProgressSink>) -> Result<(usize, Vec<String>)> {
     let f = File::open(path)?;
     let mmap = unsafe { Mmap::map(&f)? };
@@ -1501,61 +1905,65 @@ pub fn test_zip(path: &Path, password: &str, profile: ResourceProfile, progress:
     let pool = sched.build_pool()?;
 
     pool.install(|| {
-        files.par_iter().for_each(|e| {
-            let Some(payload) = locate_payload(&mmap, e.local_offset, e.comp_size) else {
-                if let Ok(mut errs) = errors.lock() { errs.push(format!("{}: bad header", e.name)); }
-                return;
-            };
-            let crc_res: Result<u32> = match e.method {
-                METHOD_STORED => Ok(crc32_fast(payload)),
-                METHOD_DEFLATE => (|| -> Result<u32> {
-                    if e.uncomp_size <= 32 * 1024 * 1024 {
-                        let mut buf = vec![0u8; e.uncomp_size as usize];
-                        TL_DECOMPRESSOR.with(|d| {
-                            d.borrow_mut().deflate_decompress(payload, &mut buf)
-                        })?;
-                        Ok(crc32_fast(&buf))
-                    } else {
-                        let mut dec = flate2::read::DeflateDecoder::new(payload);
+        files.par_iter().for_each_init(
+            || Vec::<u8>::with_capacity(256 * 1024),
+            |scratch, e| {
+                let Some(payload) = locate_payload(&mmap, e.local_offset, e.comp_size) else {
+                    if let Ok(mut errs) = errors.lock() { errs.push(format!("{}: bad header", e.name)); }
+                    return;
+                };
+                let crc_res: Result<u32> = match e.method {
+                    METHOD_STORED => Ok(crc32_fast(payload)),
+                    METHOD_DEFLATE => (|| -> Result<u32> {
+                        if e.uncomp_size <= 32 * 1024 * 1024 {
+                            let target_len = e.uncomp_size as usize;
+                            if scratch.len() < target_len { scratch.resize(target_len, 0); }
+                            TL_DECOMPRESSOR.with(|d| {
+                                d.borrow_mut().deflate_decompress(payload, &mut scratch[..target_len])
+                            })?;
+                            Ok(crc32_fast(&scratch[..target_len]))
+                        } else {
+                            let mut dec = flate2::read::DeflateDecoder::new(payload);
+                            let mut h = crc32fast::Hasher::new();
+                            let mut tmp = vec![0u8; 512 * 1024];
+                            loop {
+                                let n = dec.read(&mut tmp)?;
+                                if n == 0 { break; }
+                                h.update(&tmp[..n]);
+                            }
+                            Ok(h.finalize())
+                        }
+                    })(),
+                    METHOD_ZSTD => (|| -> Result<u32> {
+                        let mut dec = zstd::stream::read::Decoder::new(payload)?;
                         let mut h = crc32fast::Hasher::new();
-                        let mut tmp = vec![0u8; 256 * 1024];
+                        let mut tmp = vec![0u8; 512 * 1024];
                         loop {
                             let n = dec.read(&mut tmp)?;
                             if n == 0 { break; }
                             h.update(&tmp[..n]);
                         }
                         Ok(h.finalize())
+                    })(),
+                    _ => Ok(e.crc32),
+                };
+                match crc_res {
+                    Ok(c) if c == e.crc32 => {}
+                    Ok(c) => {
+                        if let Ok(mut errs) = errors.lock() {
+                            errs.push(format!("{}: CRC mismatch ({c:08X} != {:08X})", e.name, e.crc32));
+                        }
                     }
-                })(),
-                METHOD_ZSTD => (|| -> Result<u32> {
-                    let mut dec = zstd::stream::read::Decoder::new(payload)?;
-                    let mut h = crc32fast::Hasher::new();
-                    let mut tmp = vec![0u8; 256 * 1024];
-                    loop {
-                        let n = dec.read(&mut tmp)?;
-                        if n == 0 { break; }
-                        h.update(&tmp[..n]);
-                    }
-                    Ok(h.finalize())
-                })(),
-                _ => Ok(e.crc32),
-            };
-            match crc_res {
-                Ok(c) if c == e.crc32 => {}
-                Ok(c) => {
-                    if let Ok(mut errs) = errors.lock() {
-                        errs.push(format!("{}: CRC mismatch ({c:08X} != {:08X})", e.name, e.crc32));
+                    Err(err) => {
+                        if let Ok(mut errs) = errors.lock() {
+                            errs.push(format!("{}: {err}", e.name));
+                        }
                     }
                 }
-                Err(err) => {
-                    if let Ok(mut errs) = errors.lock() {
-                        errs.push(format!("{}: {err}", e.name));
-                    }
-                }
-            }
-            let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-            progress.on_progress(d as u64, total as u64, d, total, &e.name);
-        });
+                let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+                progress.on_progress(d as u64, total as u64, d, total, &e.name);
+            },
+        );
     });
 
     let err_list = errors.lock().map(|v| v.clone()).unwrap_or_default();
@@ -1574,7 +1982,7 @@ pub fn delete_zip_entries(path: &Path, entries_to_delete: &[String]) -> Result<u
         let f_in = File::open(path)?;
         let mut za = ZipArchive::new(BufReader::new(f_in))?;
         let f_out = File::create(&tmp)?;
-        let mut zw = ZipWriter::new(BufWriter::with_capacity(OUT_BUF_SIZE, f_out));
+        let mut zw = ZipWriter::new(BufWriter::with_capacity(8 * 1024 * 1024, f_out));
         let mut rm = 0usize;
         for i in 0..za.len() {
             let entry = za.by_index_raw(i)?;
@@ -1604,7 +2012,7 @@ pub fn rename_zip_entry(path: &Path, old_name: &str, new_name: &str) -> Result<(
         let f_in = File::open(path)?;
         let mut za = ZipArchive::new(BufReader::new(f_in))?;
         let f_out = File::create(&tmp)?;
-        let mut zw = ZipWriter::new(BufWriter::with_capacity(OUT_BUF_SIZE, f_out));
+        let mut zw = ZipWriter::new(BufWriter::with_capacity(8 * 1024 * 1024, f_out));
         for i in 0..za.len() {
             let entry = za.by_index_raw(i)?;
             let norm = normalize_archive_name(entry.name()).to_ascii_lowercase();
@@ -1627,7 +2035,7 @@ pub fn set_zip_comment(path: &Path, comment: &str) -> Result<()> {
         let f_in = File::open(path)?;
         let mut za = ZipArchive::new(BufReader::new(f_in))?;
         let f_out = File::create(&tmp)?;
-        let mut zw = ZipWriter::new(BufWriter::with_capacity(OUT_BUF_SIZE, f_out));
+        let mut zw = ZipWriter::new(BufWriter::with_capacity(8 * 1024 * 1024, f_out));
         zw.set_comment(comment);
         for i in 0..za.len() {
             let entry = za.by_index_raw(i)?;
@@ -1639,7 +2047,7 @@ pub fn set_zip_comment(path: &Path, comment: &str) -> Result<()> {
     Ok(())
 }
 
-/// Add files to an existing ZIP archive (raw copies existing entries, compresses new ones).
+/// Add files or folders to an existing ZIP archive (raw copies existing entries, compresses new ones).
 pub fn add_files_to_zip(path: &Path, new_sources: &[String], level: u32) -> Result<usize> {
     let (new_items, _) = collect_sources(new_sources, "", &[])?;
     let tmp = path.with_extension("zip.storm_tmp");
@@ -1648,7 +2056,7 @@ pub fn add_files_to_zip(path: &Path, new_sources: &[String], level: u32) -> Resu
         let f_in = File::open(path)?;
         let mut za = ZipArchive::new(BufReader::new(f_in))?;
         let f_out = File::create(&tmp)?;
-        let mut zw = ZipWriter::new(BufWriter::with_capacity(OUT_BUF_SIZE, f_out));
+        let mut zw = ZipWriter::new(BufWriter::with_capacity(8 * 1024 * 1024, f_out));
         for i in 0..za.len() {
             let entry = za.by_index_raw(i)?;
             zw.raw_copy_file(entry)?;
@@ -1661,7 +2069,7 @@ pub fn add_files_to_zip(path: &Path, new_sources: &[String], level: u32) -> Resu
                 zw.add_directory(&item.archive_name, fopts)?;
             } else {
                 zw.start_file(&item.archive_name, fopts)?;
-                let mut src = File::open(&item.full_path)?;
+                let mut src = open_seq_read(&item.full_path)?;
                 std::io::copy(&mut src, &mut zw)?;
             }
         }
@@ -1671,15 +2079,14 @@ pub fn add_files_to_zip(path: &Path, new_sources: &[String], level: u32) -> Resu
     Ok(added)
 }
 
-/// Repair a damaged or truncated ZIP archive by scanning raw bytes for `PK\x03\x04` Local File Headers
-/// and salvaging every intact or recoverable entry into a brand-new clean `.zip`.
+/// Repair a damaged or truncated ZIP archive by scanning raw bytes for `PK\x03\x04` Local File Headers.
 pub fn repair_zip(damaged_path: &Path, output_path: &Path) -> Result<(usize, usize)> {
     let f = File::open(damaged_path)?;
     let mmap = unsafe { Mmap::map(&f)? };
     let data = &mmap[..];
 
     let out_f = File::create(output_path)?;
-    let mut writer = RawZipWriter::new(BufWriter::with_capacity(OUT_BUF_SIZE, out_f), "Repaired by STORM ARCHIVATOR");
+    let mut writer = RawZipWriter::new(BufWriter::with_capacity(8 * 1024 * 1024, out_f), "Repaired by STORM ARCHIVATOR");
 
     let mut recovered = 0usize;
     let mut skipped = 0usize;
@@ -1715,8 +2122,7 @@ pub fn repair_zip(damaged_path: &Path, output_path: &Path) -> Result<(usize, usi
                     crc == 0 || crc32_fast(payload) == crc
                 } else {
                     let mut dec = flate2::read::DeflateDecoder::new(payload);
-                    let mut out = Vec::new();
-                    dec.read_to_end(&mut out).is_ok()
+                    std::io::copy(&mut dec, &mut std::io::sink()).is_ok()
                 };
                 if ok {
                     writer.write_entry_complete(
@@ -1753,22 +2159,100 @@ fn sanitize_check(name: &str) -> bool {
     !name.is_empty() && !name.contains('\0')
 }
 
+/// Shift all ZIP Central Directory `local_offset` and EOCD `cd_offset` fields by `shift` bytes
+/// so a prepended native SFX executable stub + appended ZIP remain 100% readable by 7-Zip/WinRAR/STORM!
+pub fn patch_zip_offsets_for_sfx(zip_bytes: &mut [u8], shift: u64) -> Result<()> {
+    if zip_bytes.len() < 22 {
+        return Err(anyhow!("ZIP payload too small for SFX"));
+    }
+    let search_start = zip_bytes.len().saturating_sub(65557);
+    let mut eocd_pos = None;
+    for i in (search_start..=zip_bytes.len() - 22).rev() {
+        if &zip_bytes[i..i + 4] == b"PK\x05\x06" {
+            let clen = read_u16_le(zip_bytes, i + 20) as usize;
+            if i + 22 + clen <= zip_bytes.len() {
+                eocd_pos = Some(i);
+                break;
+            }
+        }
+    }
+    let eocd = eocd_pos.ok_or_else(|| anyhow!("ZIP EOCD not found"))?;
+    let mut cd_size = read_u32_le(zip_bytes, eocd + 12) as u64;
+    let mut cd_offset = read_u32_le(zip_bytes, eocd + 16) as u64;
+
+    if eocd >= 20 && &zip_bytes[eocd - 20..eocd - 16] == b"PK\x06\x07" {
+        let eocd64_off = read_u64_le(zip_bytes, eocd - 12);
+        let e64 = eocd64_off as usize;
+        if e64 + 56 <= zip_bytes.len() && &zip_bytes[e64..e64 + 4] == b"PK\x06\x06" {
+            cd_size = read_u64_le(zip_bytes, e64 + 40);
+            cd_offset = read_u64_le(zip_bytes, e64 + 48);
+            let new_cd64 = cd_offset + shift;
+            zip_bytes[e64 + 48..e64 + 56].copy_from_slice(&new_cd64.to_le_bytes());
+        }
+        let new_e64_off = eocd64_off + shift;
+        zip_bytes[eocd - 12..eocd - 4].copy_from_slice(&new_e64_off.to_le_bytes());
+    }
+
+    let mut pos = cd_offset as usize;
+    let end = (cd_offset as usize).saturating_add(cd_size as usize).min(zip_bytes.len());
+    while pos + 46 <= end && &zip_bytes[pos..pos + 4] == b"PK\x01\x02" {
+        let uncomp32 = read_u32_le(zip_bytes, pos + 24);
+        let comp32 = read_u32_le(zip_bytes, pos + 20);
+        let nlen = read_u16_le(zip_bytes, pos + 28) as usize;
+        let elen = read_u16_le(zip_bytes, pos + 30) as usize;
+        let clen = read_u16_le(zip_bytes, pos + 32) as usize;
+        let off32 = read_u32_le(zip_bytes, pos + 42);
+        if off32 != 0xFFFF_FFFF {
+            let new_off = (off32 as u64).checked_add(shift).ok_or_else(|| anyhow!("SFX offset overflow"))?;
+            if new_off < 0xFFFF_FFFF {
+                zip_bytes[pos + 42..pos + 46].copy_from_slice(&(new_off as u32).to_le_bytes());
+            } else {
+                return Err(anyhow!("SFX ZIP exceeds 4 GB 32-bit offset limit"));
+            }
+        } else {
+            let ex_s = pos + 46 + nlen;
+            let ex_e = (ex_s + elen).min(zip_bytes.len());
+            let mut ex = ex_s;
+            while ex + 4 <= ex_e {
+                let tag = read_u16_le(zip_bytes, ex);
+                let sz = read_u16_le(zip_bytes, ex + 2) as usize;
+                if tag == 0x0001 {
+                    let mut fp = ex + 4;
+                    if uncomp32 == 0xFFFF_FFFF { fp += 8; }
+                    if comp32 == 0xFFFF_FFFF { fp += 8; }
+                    if fp + 8 <= ex_e {
+                        let o64 = read_u64_le(zip_bytes, fp) + shift;
+                        zip_bytes[fp..fp + 8].copy_from_slice(&o64.to_le_bytes());
+                    }
+                    break;
+                }
+                ex += 4 + sz;
+            }
+        }
+        pos = pos + 46 + nlen + elen + clen;
+    }
+
+    if cd_offset != 0xFFFF_FFFF && cd_offset + shift < 0xFFFF_FFFF {
+        let new_cd = (cd_offset + shift) as u32;
+        zip_bytes[eocd + 16..eocd + 20].copy_from_slice(&new_cd.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Split an archive file into `.001`, `.002`, ... volumes.
 pub fn split_file_into_volumes(path: &Path, volume_bytes: u64) -> Result<usize> {
-    let mut src = File::open(path)?;
+    let mut src = open_seq_read(path)?;
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut part = 1usize;
     let base = path.to_string_lossy().to_string();
     loop {
         let out_name = format!("{base}.{part:03}");
-        let mut out = BufWriter::with_capacity(2 * 1024 * 1024, File::create(&out_name)?);
+        let mut out = BufWriter::with_capacity(4 * 1024 * 1024, File::create(&out_name)?);
         let mut written = 0u64;
         while written < volume_bytes {
             let need = (volume_bytes - written).min(buf.len() as u64) as usize;
             let n = src.read(&mut buf[..need])?;
-            if n == 0 {
-                break;
-            }
+            if n == 0 { break; }
             out.write_all(&buf[..n])?;
             written += n as u64;
         }
@@ -1790,15 +2274,13 @@ pub fn split_file_into_volumes(path: &Path, volume_bytes: u64) -> Result<usize> 
 pub fn join_split_volumes(first_part: &Path, output_path: &Path) -> Result<u64> {
     let name = first_part.to_string_lossy().to_string();
     let base = name.strip_suffix(".001").unwrap_or(&name);
-    let mut out = BufWriter::with_capacity(4 * 1024 * 1024, File::create(output_path)?);
+    let mut out = BufWriter::with_capacity(8 * 1024 * 1024, File::create(output_path)?);
     let mut total = 0u64;
     let mut part = 1usize;
     loop {
         let p = PathBuf::from(format!("{base}.{part:03}"));
-        if !p.exists() {
-            break;
-        }
-        let mut src = File::open(&p)?;
+        if !p.exists() { break; }
+        let mut src = open_seq_read(&p)?;
         total += std::io::copy(&mut src, &mut out)?;
         part += 1;
     }
@@ -1806,5 +2288,4 @@ pub fn join_split_volumes(first_part: &Path, output_path: &Path) -> Result<u64> 
     Ok(total)
 }
 
-// Re-export ResourceProfile for callers
 pub use crate::engine::scheduler::ResourceProfile;
