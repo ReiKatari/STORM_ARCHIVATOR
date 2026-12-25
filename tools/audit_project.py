@@ -135,6 +135,47 @@ def check_version_parity() -> list[str]:
 
 
 
+def check_all_i18n_literals_and_law61_62() -> list[str]:
+    issues = []
+    import json, subprocess
+    res = subprocess.run(
+        ["node", "-e",
+         "const fs=require('fs'),vm=require('vm');const code=fs.readFileSync(process.argv[1],'utf8');"
+         "const ctx={window:{},document:{documentElement:{},querySelectorAll:()=>[]}};"
+         "vm.runInNewContext(code.replace('const PACKS = {', 'const PACKS = window.__PACKS = {'),ctx);"
+         "console.log(JSON.stringify(Object.keys(ctx.window.__PACKS.en||{})));",
+         str(ROOT / "ui" / "i18n.js")],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        en_keys = set(json.loads(res.stdout))
+        prefixes = (
+            "nav_", "sec_", "sys_", "exp_", "btn_", "empty_", "col_", "stat_", "ph_", "preview_",
+            "pack_", "opt_", "preset_", "meth_", "prof_", "tasks_", "pq_", "conv_", "tools_",
+            "hash_", "repair_", "split_", "diff_", "bench_", "bcol_", "guide_", "tip_", "foot_",
+            "mode_", "set_", "tab_", "ctx_", "assoc_", "vault_", "about_", "ack_", "upd_",
+            "formats_", "fmt_", "analyze_", "an_", "comment_", "rename_", "drop_", "search_",
+            "srch_", "export_", "batch_", "msg_", "err_", "ok_", "unit_", "crumb_", "tag_",
+            "job_", "status_", "state_", "kind_", "lbl_", "theme_", "enc_", "chart_",
+        )
+        for rel in ("ui/app.js", "ui/charts.js", "ui/guide.js", "ui/index.html"):
+            txt = (ROOT / rel).read_text(encoding="utf-8")
+            for m in re.finditer(r'["\']([a-z][a-z0-9_]{2,})["\']', txt):
+                s = m.group(1)
+                if any(s.startswith(p) for p in prefixes) and s not in en_keys:
+                    issues.append(f"Unmapped i18n literal '{s}' in {rel}")
+    app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+    if "function fmtDateTime(" not in app_js:
+        issues.append("ui/app.js missing fmtDateTime() regional formatter (Law 61)")
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
+    if "chart-canvas-wrap" not in html or ".chart-canvas-wrap" not in css:
+        issues.append("Missing responsive .chart-canvas-wrap container (Law 62)")
+    if "ResizeObserver" not in (ROOT / "ui" / "charts.js").read_text(encoding="utf-8"):
+        issues.append("ui/charts.js missing ResizeObserver support (Law 62)")
+    return issues
+
+
 def check_canonical_ui_rules() -> list[str]:
     issues = []
     app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
@@ -175,6 +216,7 @@ def main() -> None:
     issues.extend(check_i18n())
     issues.extend(check_version_parity())
     issues.extend(check_canonical_ui_rules())
+    issues.extend(check_all_i18n_literals_and_law61_62())
     if issues:
         for i in issues:
             print("[FAIL]", i)

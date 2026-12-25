@@ -16,7 +16,7 @@ use crate::engine::security::{
     normalize_archive_name, safe_join_extract, smart_extract_target, strip_archive_extensions,
 };
 use crate::engine::zip_fast::{
-    collect_sources, extract_zip, extract_zip_entry_bytes, list_zip, open_seq_read, pack_zip,
+    collect_sources, dos_to_iso, extract_zip, extract_zip_entry_bytes, list_zip, open_seq_read, pack_zip,
     test_zip, NoopProgress, ProgressSink,
 };
 use crate::formats::{arch, arj, containers, cpio, iso9660, rpm, split, text_enc, xar};
@@ -833,7 +833,7 @@ fn list_rar(path: &Path, password: &str) -> Result<ArchiveInfo> {
             packed_size: 0,
             ratio,
             method: format!("RAR ({})", hdr.method),
-            modified: format!("{}", hdr.file_time),
+            modified: if hdr.file_time > 0 { dos_to_iso((hdr.file_time & 0xFFFF) as u16, (hdr.file_time >> 16) as u16) } else { String::new() },
             crc32: hdr.file_crc,
             encrypted: hdr.is_encrypted(),
             comment: String::new(),
@@ -1009,7 +1009,12 @@ fn list_tar_stream<R: Read>(path: &Path, reader: R, fmt: &str, disp: &str) -> Re
             packed_size: 0,
             ratio: 0.0,
             method: disp.to_string(),
-            modified: String::new(),
+            modified: entry.header().mtime().ok().and_then(|ts| {
+                if ts > 0 {
+                    chrono::DateTime::from_timestamp(ts as i64, 0)
+                        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+                } else { None }
+            }).unwrap_or_default(),
             crc32: 0,
             encrypted: false,
             comment: String::new(),

@@ -210,7 +210,7 @@
           <div class="view-header">
             <div>
               <div class="view-title" data-i18n="pack_title">Quick Pack and File Browser</div>
-              <div class="view-sub" data-i18n="pack_sub">HyperZIP v2 overlapped 3-stage pipeline with adaptive stored stripes and multi-point entropy probe</div>
+              <div class="view-sub" data-i18n="pack_sub">Overlapped 3-stage HyperZIP pipeline with adaptive stored stripes and multi-point entropy probe</div>
             </div>
             <div class="toolbar">
               <button class="btn-3d sm" id="btnPackAddFiles" type="button" data-i18n="btn_add_files">Add Files</button>
@@ -242,65 +242,76 @@
               </div>
             </div>
 
-            <div class="card" style="overflow-y:auto;padding-right:16px;">
-              <div class="form-row">
-                <label data-i18n="lbl_out_path">Output Archive Path</label>
-                <div style="display:flex;gap:6px;">
-                  <input class="storm-input mono" id="packOutPath" style="flex:1;" placeholder="C:\path\archive.zip" />
-                  <button class="btn-3d sm" id="btnPickOut" type="button">...</button>
-                </div>
-              </div>
-              <div class="form-2col">
+            <div class="card pack-form-card" style="overflow-y:auto;padding-right:16px;">
+              <div class="pack-section first">
+                <div class="pack-section-title" data-i18n="pack_sec_main">General Settings</div>
                 <div class="form-row">
-                  <label data-i18n="lbl_format">Format</label>
-                  <div class="storm-dd" id="ddPackFormat" style="width:100%;"></div>
+                  <label data-i18n="lbl_out_path">Output Archive Path</label>
+                  <div style="display:flex;gap:6px;min-width:0;">
+                    <input class="storm-input mono" id="packOutPath" style="flex:1;min-width:0;" placeholder="C:\path\archive.zip" />
+                    <button class="btn-3d sm" id="btnPickOut" type="button">...</button>
+                  </div>
                 </div>
-                <div class="form-row">
-                  <label data-i18n="lbl_profile">Resource Profile</label>
-                  <div class="storm-dd" id="ddPackProfile" style="width:100%;"></div>
-                </div>
-              </div>
-              <div class="form-row">
-                <label><span data-i18n="lbl_level">Compression Level</span>: <strong class="mono" id="packLevelLbl">3</strong></label>
-                <div class="preset-pills" id="levelPresets"></div>
-                <input type="range" class="storm-range" id="packLevel" min="0" max="6" value="3" />
-              </div>
-              <div class="form-2col">
-                <div class="form-row">
-                  <label data-i18n="lbl_method">Algorithm</label>
-                  <div class="storm-dd" id="ddPackMethod" style="width:100%;"></div>
+                <div class="form-2col">
+                  <div class="form-row">
+                    <label data-i18n="lbl_format">Format</label>
+                    <div class="storm-dd" id="ddPackFormat" style="width:100%;"></div>
+                  </div>
+                  <div class="form-row">
+                    <label data-i18n="lbl_profile">Resource Profile</label>
+                    <div class="storm-dd" id="ddPackProfile" style="width:100%;"></div>
+                  </div>
                 </div>
                 <div class="form-row">
-                  <label data-i18n="lbl_split">Split Volume (MB, 0 = off)</label>
-                  <input class="storm-input mono" id="packSplitMb" type="number" min="0" value="0" />
+                  <label><span data-i18n="lbl_level">Compression Level</span>: <strong class="mono" id="packLevelLbl">3</strong></label>
+                  <div class="preset-pills" id="levelPresets"></div>
+                  <input type="range" class="storm-range" id="packLevel" min="0" max="6" value="3" />
+                </div>
+                <div class="form-2col">
+                  <div class="form-row">
+                    <label data-i18n="lbl_method">Algorithm</label>
+                    <div class="storm-dd" id="ddPackMethod" style="width:100%;"></div>
+                  </div>
+                  <div class="form-row">
+                    <label data-i18n="lbl_split">Split Volume (MB, 0 = off)</label>
+                    <input class="storm-input mono" id="packSplitMb" type="number" min="0" value="0" />
+                  </div>
                 </div>
               </div>
-              <div class="form-row">
-                <label data-i18n="lbl_password">Encryption Password</label>
-                <div style="display:flex;gap:6px;">
-                  <input class="storm-input" id="packPassword" type="password" style="flex:1;" data-i18n-ph="ph_opt_pass" />
-                  <button class="btn-3d sm" id="btnGenPass" type="button" data-i18n="btn_gen_pass">Gen</button>
+
+              <div class="pack-section">
+                <div class="pack-section-title" data-i18n="pack_sec_security">Security and Filters</div>
+                <div class="form-row">
+                  <label data-i18n="lbl_password">Encryption Password</label>
+                  <div style="display:flex;gap:6px;min-width:0;">
+                    <input class="storm-input" id="packPassword" type="password" style="flex:1;min-width:0;" data-i18n-ph="ph_opt_pass" />
+                    <button class="btn-3d sm" id="btnGenPass" type="button" data-i18n="btn_gen_pass">Gen</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label data-i18n="lbl_excludes">Exclude Patterns</label>
+                  <input class="storm-input mono" id="packExcludes" placeholder="*.tmp, node_modules/, .git/" />
+                </div>
+                <div class="form-row">
+                  <label data-i18n="lbl_comment">Archive Comment</label>
+                  <input class="storm-input" id="packComment" />
                 </div>
               </div>
-              <div class="form-row">
-                <label data-i18n="lbl_excludes">Exclude Patterns</label>
-                <input class="storm-input mono" id="packExcludes" placeholder="*.tmp, node_modules/, .git/" />
+
+              <div class="pack-section">
+                <div class="pack-section-title" data-i18n="pack_sec_options">Packing Options</div>
+                <div class="pack-opts-grid">
+                  <label class="storm-check"><input type="checkbox" id="chkAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store_short">Smart Auto-Store</span></label>
+                  <label class="storm-check"><input type="checkbox" id="chkAes256" checked /><span class="box"></span><span data-i18n="opt_aes256">AES-256</span></label>
+                  <label class="storm-check"><input type="checkbox" id="chkSolid" /><span class="box"></span><span data-i18n="opt_solid">Solid (7z)</span></label>
+                  <label class="storm-check"><input type="checkbox" id="chkEncHdr" /><span class="box"></span><span data-i18n="opt_enc_hdr">Encrypt filenames</span></label>
+                  <label class="storm-check"><input type="checkbox" id="chkVerifyAfter" /><span class="box"></span><span data-i18n="opt_verify_pack">Verify after pack</span></label>
+                  <label class="storm-check"><input type="checkbox" id="chkSeparate" /><span class="box"></span><span data-i18n="opt_separate">Separate archives</span></label>
+                  <label class="storm-check"><input type="checkbox" id="chkSfx" /><span class="box"></span><span data-i18n="opt_sfx">Create SFX (.exe)</span></label>
+                  <label class="storm-check"><input type="checkbox" id="chkDelSrc" /><span class="box"></span><span data-i18n="opt_del_src">Delete sources</span></label>
+                </div>
+                <button class="btn-3d primary full-width" id="btnStartPack" type="button" style="height:40px;font-size:13.5px;margin-top:8px;" data-i18n="btn_start_pack">Pack Archive Now</button>
               </div>
-              <div class="form-row">
-                <label data-i18n="lbl_comment">Archive Comment</label>
-                <input class="storm-input" id="packComment" />
-              </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px 10px;margin:8px 0 13px;">
-                <label class="storm-check"><input type="checkbox" id="chkAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store_short">Smart Auto-Store</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkAes256" checked /><span class="box"></span><span data-i18n="opt_aes256">AES-256</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkSolid" /><span class="box"></span><span data-i18n="opt_solid">Solid (7z)</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkEncHdr" /><span class="box"></span><span data-i18n="opt_enc_hdr">Encrypt filenames</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkVerifyAfter" /><span class="box"></span><span data-i18n="opt_verify_pack">Verify after pack</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkSeparate" /><span class="box"></span><span data-i18n="opt_separate">Separate archives</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkSfx" /><span class="box"></span><span data-i18n="opt_sfx">Create SFX (.exe)</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkDelSrc" /><span class="box"></span><span data-i18n="opt_del_src">Delete sources</span></label>
-              </div>
-              <button class="btn-3d primary full-width" id="btnStartPack" type="button" style="height:40px;font-size:13.5px;" data-i18n="btn_start_pack">Pack Archive Now</button>
             </div>
           </div>
         </section>
@@ -324,7 +335,7 @@
               <strong data-i18n="chart_speed">Live Throughput</strong>
               <span class="pill-tag mono" id="chartPeakLbl">0</span>
             </div>
-            <canvas id="speedChart"></canvas>
+            <div class="chart-canvas-wrap"><canvas id="speedChart"></canvas></div>
           </div>
           <div class="jobs-list" id="jobsList"></div>
         </section>
@@ -468,7 +479,7 @@
               <strong style="color:var(--text);" data-i18n="bench_chart_lbl">Throughput Comparison</strong>
               <span data-i18n="bench_legend">Top bar: Pack | Bottom bar: Unpack</span>
             </div>
-            <canvas id="benchChart" style="width:100%;height:260px;display:block;"></canvas>
+            <div class="chart-canvas-wrap"><canvas id="benchChart"></canvas></div>
           </div>
           <div class="table-wrap">
             <table class="storm-table">
@@ -634,7 +645,7 @@
             <img src="/icon.png" style="width:64px;height:64px;border-radius:14px;flex-shrink:0;" alt="STORM ARCHIVATOR" />
             <div style="flex:1;min-width:0;">
               <div style="font-size:20px;font-weight:900;"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
-              <div class="tabular" style="font-size:12px;color:var(--muted);margin-top:2px;" id="aboutVersion">1.2.0</div>
+              <div class="tabular" style="font-size:12px;color:var(--muted);margin-top:2px;" id="aboutVersion">1.2.1</div>
               <p style="font-size:12.5px;color:var(--muted);margin-top:4px;" data-i18n="about_desc"></p>
             </div>
             <button class="btn-3d primary" id="btnCheckUpdates" type="button" data-i18n="btn_check_upd">Check Updates</button>
@@ -677,7 +688,7 @@
         <div class="storm-upd-ver-card">
           <div class="storm-upd-ver-col">
             <span class="storm-upd-kicker" data-i18n="upd_current">CURRENT</span>
-            <strong class="storm-upd-ver tabular" id="updCurVer">1.2.0</strong>
+            <strong class="storm-upd-ver tabular" id="updCurVer">1.2.1</strong>
           </div>
           <div class="storm-upd-arrow">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>

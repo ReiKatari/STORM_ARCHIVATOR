@@ -173,7 +173,7 @@ fn dos_to_system_time(dos_time: u16, dos_date: u16) -> Option<SystemTime> {
     Some(SystemTime::from(dt))
 }
 
-fn dos_to_iso(dos_time: u16, dos_date: u16) -> String {
+pub fn dos_to_iso(dos_time: u16, dos_date: u16) -> String {
     let year = ((dos_date >> 9) & 0x7F) as i32 + 1980;
     let month = ((dos_date >> 5) & 0x0F).clamp(1, 12);
     let day = (dos_date & 0x1F).clamp(1, 31);

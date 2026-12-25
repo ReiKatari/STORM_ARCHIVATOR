@@ -193,7 +193,7 @@ namespace StormArchivator.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM ARCHIVATOR";
-        private const string AppVersion = "1.2.0";
+        private const string AppVersion = "1.2.1";
         private const string AppFolderName = "STORM ARCHIVATOR";
         private const string ExeName = "STORM ARCHIVATOR.exe";
         private const string UninstallExeName = "Uninstall.exe";

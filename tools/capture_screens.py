@@ -1,8 +1,9 @@
-"""Capture real headless 1400x860 screenshots of STORM ARCHIVATOR for README & Guide."""
+"""Capture real headless screenshots + full Playwright DOM, i18n, date-format & overflow audit."""
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -15,8 +16,13 @@ ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "target" / "release" / "storm_archivator.exe"
 SHOTS = ROOT / "assets" / "screenshots"
 GUIDE = ROOT / "assets" / "guide"
-BENCH_JSON = ROOT / "WORK" / "benchmark_results.json"
+WORK = ROOT / "WORK"
+BENCH_JSON = WORK / "benchmark_results.json"
 CREATE_NO_WINDOW = 0x08000000
+
+RAW_KEY_RE = re.compile(
+    r"\b(?:preset|opt|btn|pack|guide|chart|bench|conv|hash|repair|split|diff|ctx|assoc|vault|upd|fmt|srch|batch|crumb|status|mode|lbl|col|bcol|stat|nav|sec|sys|tip|foot|enc|meth|prof|pq)_[a-z0-9_]+\b"
+)
 
 
 def make_demo_zip(path: Path) -> None:
@@ -27,14 +33,14 @@ def make_demo_zip(path: Path) -> None:
         (d / "assets").mkdir()
         (d / "README.md").write_text(
             "# STORM ARCHIVATOR Demo Archive\n\nUltra-fast parallel ZIP archive powered by HyperZIP.\n"
-            "- SIMD AVX2 libdeflater\n- Parallel striped RFC-1951 deflate\n- Zero-copy mmap extraction\n- 160+ archive formats\n",
+            "- SIMD AVX2 libdeflater\n- Parallel striped RFC-1951 deflate\n- Parallel RFC-1952 GZIP\n- 160+ archive formats\n",
             encoding="utf-8",
         )
         (d / "src" / "engine.rs").write_text(
             "pub fn compress_hyper(data: &[u8]) -> Vec<u8> {\n    // AVX2 / PCLMULQDQ accelerated pipeline\n    data.to_vec()\n}\n" * 6,
             encoding="utf-8",
         )
-        (d / "docs" / "architecture.txt").write_text("STORM AURORA FLUID 60 UI Laws + HyperZIP v2 engine.\n" * 12, encoding="utf-8")
+        (d / "docs" / "architecture.txt").write_text("STORM AURORA FLUID 62 UI Laws + HyperZIP engine.\n" * 12, encoding="utf-8")
         (d / "assets" / "icon.png").write_bytes((ROOT / "assets" / "icon_128.png").read_bytes())
         subprocess.run(
             [str(EXE), "--cli-pack", "zip", "turbo", "3", str(path), str(d)],
@@ -45,12 +51,67 @@ def make_demo_zip(path: Path) -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def run_dom_audit(page, label: str, check_ru_dates: bool = False) -> list[str]:
+    issues: list[str] = []
+    # Check ALL 7 views
+    for view in ("explorer", "pack", "tasks", "convert", "tools", "benchmark", "guide"):
+        page.evaluate(f"window.__stormSwitchView('{view}')")
+        page.wait_for_timeout(160)
+        res = page.evaluate("""(view) => {
+            const content = document.querySelector('.content');
+            const pane = document.getElementById('view-' + view);
+            const text = pane ? pane.innerText : '';
+            const cOver = content ? content.scrollWidth - content.clientWidth : 0;
+            const pOver = pane ? pane.scrollWidth - pane.clientWidth : 0;
+            // Check header toolbar right edge inside pane
+            let clipBtns = [];
+            if (pane) {
+                const pr = pane.getBoundingClientRect();
+                pane.querySelectorAll('button').forEach(b => {
+                    const br = b.getBoundingClientRect();
+                    if (br.width > 0 && br.height > 0 && br.right > pr.right + 3) {
+                        clipBtns.push(b.innerText.trim() || b.id);
+                    }
+                });
+            }
+            return { cOver, pOver, clipBtns, text };
+        }""", view)
+        if res["cOver"] > 2 or res["pOver"] > 2:
+            issues.append(f"[{label}] view={view} horizontal overflow: content=+{res['cOver']}px pane=+{res['pOver']}px")
+        if res["clipBtns"]:
+            issues.append(f"[{label}] view={view} clipped buttons: {res['clipBtns']}")
+        raw_hits = sorted(set(RAW_KEY_RE.findall(res["text"])))
+        if raw_hits:
+            issues.append(f"[{label}] view={view} raw i18n keys visible: {raw_hits}")
+        if check_ru_dates and view == "explorer":
+            if re.search(r"\b20\d{2}-\d{2}-\d{2}\b", res["text"]):
+                issues.append(f"[{label}] view=explorer still shows raw ISO YYYY-MM-DD date!")
+            if not re.search(r"\b\d{2}\.\d{2}\.20\d{2} \d{2}:\d{2}\b", res["text"]):
+                issues.append(f"[{label}] view=explorer missing dd.MM.yyyy HH:mm Russian date format!")
+    # Check Settings modal (all 5 tabs)
+    page.evaluate("document.getElementById('btnTopSettings').click()")
+    page.wait_for_timeout(200)
+    for tab in ("appearance", "engine", "shell", "security", "about"):
+        page.evaluate(f"""() => {{
+            const b = document.querySelector('#settingsTabs .modal-tab[data-tab="{tab}"]');
+            if (b) b.click();
+        }}""")
+        page.wait_for_timeout(120)
+        txt = page.evaluate("document.querySelector('#settingsBackdrop .modal-body')?.innerText || ''")
+        raw_hits = sorted(set(RAW_KEY_RE.findall(txt)))
+        if raw_hits:
+            issues.append(f"[{label}] settings/{tab} raw i18n keys visible: {raw_hits}")
+    page.evaluate("document.getElementById('btnSettingsClose').click()")
+    page.wait_for_timeout(120)
+    return issues
+
+
 def main() -> None:
     SHOTS.mkdir(parents=True, exist_ok=True)
     GUIDE.mkdir(parents=True, exist_ok=True)
+    WORK.mkdir(parents=True, exist_ok=True)
 
-    demo_zip = ROOT / "WORK" / "demo_project.zip"
-    demo_zip.parent.mkdir(parents=True, exist_ok=True)
+    demo_zip = WORK / "demo_project.zip"
     make_demo_zip(demo_zip)
 
     bench_rows = []
@@ -70,20 +131,20 @@ def main() -> None:
         creationflags=CREATE_NO_WINDOW,
     )
     time.sleep(1.0)
+    audit_issues: list[str] = []
     try:
         with sync_playwright() as p:
             try:
                 browser = p.chromium.launch(channel="msedge", headless=True)
             except Exception:
                 browser = p.chromium.launch(headless=True)
+
+            # Pass 1: Standard 1400x860 @ 1x (README & Guide screenshots + DOM/date audit)
             page = browser.new_page(viewport={"width": 1400, "height": 860}, device_scale_factor=1)
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             page.wait_for_timeout(500)
-
-            # Switch cleanly to Russian UI via app hook (re-renders dropdowns, charts, footer, theme/font chips!)
             page.evaluate("window.__stormSeedDemo({ language: 'ru' })")
             page.wait_for_timeout(300)
-            # Open demo archive and select README.md for preview
             page.evaluate(f"window.__stormOpenArchive({json.dumps(str(demo_zip))})")
             page.wait_for_timeout(600)
             page.evaluate("""() => {
@@ -91,9 +152,15 @@ def main() -> None:
                 const rm = rows.find(r => r.textContent.includes('README.md'));
                 if (rm) rm.click();
             }""")
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(450)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "main_explorer.png"))
+
+            # QA screenshot of Quick Pack view (shows presets, HyperZIP, localized checkboxes, 3 sections, dates!)
+            page.evaluate("window.__stormSwitchView('pack')")
+            page.wait_for_timeout(450)
+            page.evaluate("document.getElementById('toast-box').innerHTML = '';")
+            page.screenshot(path=str(WORK / "qa_pack.png"))
 
             # Seed live multitasking queue & throughput chart
             demo_jobs = [
@@ -114,43 +181,61 @@ def main() -> None:
             ]
             page.evaluate(f"window.__stormSeedDemo({json.dumps({'benchRows': bench_rows, 'jobs': demo_jobs, 'sources': ['C:\\\\Projects\\\\STORM_APP', 'D:\\\\Assets\\\\Textures']})})")
             page.evaluate("window.__stormSwitchView('tasks')")
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(450)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "pack_tasks.png"))
 
             # Benchmark view
             page.evaluate("window.__stormSwitchView('benchmark')")
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(450)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "benchmark.png"))
 
-            # Settings modal
+            # Settings modal (Appearance tab - canonical English ALL CAPS themes!)
             page.evaluate("document.getElementById('btnTopSettings').click()")
-            page.wait_for_timeout(450)
+            page.wait_for_timeout(400)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "settings.png"))
+            page.evaluate("document.getElementById('btnSettingsClose').click()")
+            page.wait_for_timeout(200)
 
-            # Sync fresh base screenshots into assets/guide/ BEFORE capturing guide.png!
+            # Sync fresh base images BEFORE capturing guide.png
             shutil.copy2(SHOTS / "main_explorer.png", GUIDE / "explorer.png")
             shutil.copy2(SHOTS / "pack_tasks.png", GUIDE / "pack.png")
             shutil.copy2(SHOTS / "benchmark.png", GUIDE / "tools.png")
             shutil.copy2(SHOTS / "settings.png", GUIDE / "settings.png")
 
-            # Close Settings and capture canonical interactive Instructions view (guide.png)
-            page.evaluate("document.getElementById('btnSettingsClose').click()")
-            page.wait_for_timeout(250)
             page.evaluate("window.__stormSwitchView('guide')")
             page.wait_for_timeout(500)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "guide.png"))
 
+            # Full DOM/i18n/date/overflow audit at 1400x860@1x
+            audit_issues.extend(run_dom_audit(page, "1400x860@1x", check_ru_dates=True))
+            page.close()
+
+            # Pass 2: Narrow High-DPI scenario (1150x760 @ 1.5x) reproducing user screenshot #2!
+            page2 = browser.new_page(viewport={"width": 1150, "height": 760}, device_scale_factor=1.5)
+            page2.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            page2.wait_for_timeout(450)
+            page2.evaluate("window.__stormSeedDemo({ language: 'ru' })")
+            page2.wait_for_timeout(250)
+            page2.evaluate("window.__stormSwitchView('tasks')")
+            page2.wait_for_timeout(450)
+            page2.evaluate("document.getElementById('toast-box').innerHTML = '';")
+            page2.screenshot(path=str(WORK / "qa_tasks_empty.png"))
+            audit_issues.extend(run_dom_audit(page2, "1150x760@1.5x", check_ru_dates=False))
+            page2.close()
+
             browser.close()
 
-        shutil.copy2(SHOTS / "main_explorer.png", GUIDE / "explorer.png")
-        shutil.copy2(SHOTS / "pack_tasks.png", GUIDE / "pack.png")
-        shutil.copy2(SHOTS / "benchmark.png", GUIDE / "tools.png")
-        shutil.copy2(SHOTS / "settings.png", GUIDE / "settings.png")
         print("Captured screenshots:", sorted(p.name for p in SHOTS.iterdir() if p.is_file()))
+        if audit_issues:
+            print("[FAIL] Playwright DOM/Overflow/i18n audit issues:")
+            for iss in audit_issues:
+                print(" ", iss)
+            raise SystemExit(1)
+        print("[PASS] Playwright DOM/i18n/date/overflow audit PASSED at 1400x860@1x and 1150x760@1.5x!")
     finally:
         proc.terminate()
         try:

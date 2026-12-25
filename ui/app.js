@@ -69,6 +69,47 @@
 
   function $(id) { return document.getElementById(id); }
   function t(k) { return (window.STORM_I18N && window.STORM_I18N.t(k)) || k; }
+
+  const LOCALE_MAP = {
+    de: "de-DE", en: "en-US", es: "es-ES", fr: "fr-FR", it: "it-IT", "pt-BR": "pt-BR",
+    vi: "vi-VN", be: "be-BY", ru: "ru-RU", uk: "uk-UA", ur: "ur-PK", ar: "ar-SA",
+    hi: "hi-IN", bn: "bn-BD", ja: "ja-JP", zh: "zh-CN",
+  };
+  const DOT_DMY_LANGS = new Set(["ru", "be", "uk", "de"]);
+
+  function getActiveLang() {
+    const s = state.settings || {};
+    if (s.language && s.language !== "auto") return s.language;
+    const os = (state.system && state.system.os_language) || (navigator.language || "en").slice(0, 2);
+    return LOCALE_MAP[os] ? os : "en";
+  }
+
+  function fmtDateTime(raw) {
+    if (!raw || raw === "-") return "-";
+    const str = String(raw).trim();
+    if (!str) return "-";
+    let dt = null;
+    let m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+    if (m && !str.includes("Z") && !str.includes("+")) {
+      dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0));
+    } else {
+      const parsed = new Date(str);
+      if (!isNaN(parsed.getTime())) dt = parsed;
+    }
+    if (!dt || isNaN(dt.getTime())) return str;
+
+    const lang = getActiveLang();
+    const pad2 = (n) => String(n).padStart(2, "0");
+    if (DOT_DMY_LANGS.has(lang)) {
+      return `${pad2(dt.getDate())}.${pad2(dt.getMonth() + 1)}.${dt.getFullYear()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    }
+    try {
+      const loc = LOCALE_MAP[lang] || navigator.language || "en-US";
+      return new Intl.DateTimeFormat(loc, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(dt);
+    } catch {
+      return `${pad2(dt.getDate())}.${pad2(dt.getMonth() + 1)}.${dt.getFullYear()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    }
+  }
   function escapeHtml(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
@@ -291,7 +332,7 @@
     const stText = busy ? t("status_busy") : t("status_ready");
     $("liveStatusText").textContent = stText;
     $("footState").textContent = stText;
-    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.1.0"}`;
+    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.2.1"}`;
 
     let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
     if (active.length > 0) {
@@ -327,8 +368,8 @@
     const lang = !s.language || s.language === "auto" ? (state.system.os_language || "en") : s.language;
     window.STORM_I18N.setLang(lang);
 
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.1.0"}`;
-    $("aboutVersion").textContent = state.system.version || "1.1.0";
+    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.2.1"}`;
+    $("aboutVersion").textContent = state.system.version || "1.2.1";
     $("aboutSys").textContent = `${state.system.cpu_brand || ""} | ${state.system.logical_cores || 0} ${t("unit_threads")} | ${Math.round((state.system.total_ram_mb || 0) / 1024)} ${t("unit_ram_gb")}`;
     $("statCores").textContent = String(state.system.logical_cores || "-");
     $("statFormats").textContent = `${state.allExts.length}+`;
@@ -342,6 +383,7 @@
     renderGuide();
     renderArchiveHeaderStats();
     renderArchiveEntries();
+    renderFsTable();
     renderPackSources();
     renderJobs();
     renderBenchTable();
@@ -359,6 +401,10 @@
     saveSettingsPatch({ sidebar_collapsed: next });
     document.body.classList.toggle("sidebar-collapsed", next);
     $("btnToggleSidebar")?.classList.toggle("active", next);
+    setTimeout(() => {
+      if (state.curView === "tasks") renderJobs();
+      else if (state.curView === "benchmark") window.StormCharts.drawBenchmarkBars($("benchChart"), state.benchRows);
+    }, 240);
   }
 
   function switchView(name) {
@@ -546,7 +592,7 @@
         <td class="mono">${e.is_dir ? "-" : fmtBytes(e.packed_size)}</td>
         <td class="mono">${e.is_dir || !e.size ? "-" : e.ratio.toFixed(1) + "%"}</td>
         <td><span class="pill-tag">${escapeHtml(e.method)}</span></td>
-        <td class="mono">${escapeHtml(e.modified || "-")}</td>
+        <td class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>
         <td class="mono">${e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : "-"}</td>
       `;
       tr.addEventListener("click", (ev) => {
@@ -682,6 +728,34 @@
     }
   };
 
+  function renderFsTable() {
+    const body = $("fsTableBody");
+    if (!body) return;
+    body.innerHTML = "";
+    (state.fsEntries || []).slice(0, 500).forEach((e) => {
+      const tr = document.createElement("tr");
+      const prefix = e.is_dir ? `[${t("dir_tag")}] ` : "";
+      tr.innerHTML = `<td>${escapeHtml(prefix + e.name)}</td><td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td><td class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>`;
+      tr.addEventListener("click", (ev) => {
+        if (ev.ctrlKey) {
+          if (state.fsSelected.has(e.path)) { state.fsSelected.delete(e.path); tr.classList.remove("selected"); }
+          else { state.fsSelected.add(e.path); tr.classList.add("selected"); }
+        } else {
+          body.querySelectorAll("tr").forEach((r) => r.classList.remove("selected"));
+          state.fsSelected.clear();
+          state.fsSelected.add(e.path);
+          tr.classList.add("selected");
+        }
+      });
+      tr.addEventListener("dblclick", () => {
+        if (e.is_dir) loadFs(e.path);
+        else if (e.is_archive) openArchive(e.path);
+        else window.__stormAddPackSources([e.path]);
+      });
+      body.appendChild(tr);
+    });
+  }
+
   async function loadFs(path) {
     try {
       const data = await api(`/api/fs/list?path=${encodeURIComponent(path || "")}`);
@@ -689,30 +763,7 @@
       state.fsEntries = data.entries || [];
       state.fsSelected.clear();
       $("fsPathInput").value = data.path;
-      const body = $("fsTableBody");
-      body.innerHTML = "";
-      state.fsEntries.slice(0, 500).forEach((e) => {
-        const tr = document.createElement("tr");
-        const prefix = e.is_dir ? `[${t("dir_tag")}] ` : "";
-        tr.innerHTML = `<td>${escapeHtml(prefix + e.name)}</td><td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td><td class="mono">${escapeHtml(e.modified)}</td>`;
-        tr.addEventListener("click", (ev) => {
-          if (ev.ctrlKey) {
-            if (state.fsSelected.has(e.path)) { state.fsSelected.delete(e.path); tr.classList.remove("selected"); }
-            else { state.fsSelected.add(e.path); tr.classList.add("selected"); }
-          } else {
-            body.querySelectorAll("tr").forEach((r) => r.classList.remove("selected"));
-            state.fsSelected.clear();
-            state.fsSelected.add(e.path);
-            tr.classList.add("selected");
-          }
-        });
-        tr.addEventListener("dblclick", () => {
-          if (e.is_dir) loadFs(e.path);
-          else if (e.is_archive) openArchive(e.path);
-          else window.__stormAddPackSources([e.path]);
-        });
-        body.appendChild(tr);
-      });
+      renderFsTable();
     } catch (e) { toast(e.message, "err"); }
   }
 
@@ -962,8 +1013,8 @@
     const chips = [`<span class="storm-upd-chip active">${escapeHtml(mirrorLbl)}</span>`];
     if (sz > 0) chips.push(`<span class="storm-upd-chip tabular">${escapeHtml(fmtBytes(sz))}</span>`);
     if (info.published_at) {
-      const d = new Date(info.published_at);
-      if (!isNaN(d.getTime())) chips.push(`<span class="storm-upd-chip">${escapeHtml(d.toLocaleDateString())}</span>`);
+      const fdt = fmtDateTime(info.published_at);
+      if (fdt && fdt !== "-") chips.push(`<span class="storm-upd-chip">${escapeHtml(fdt)}</span>`);
     }
     $("updMetaChips").innerHTML = chips.join("");
     $("updNotes").innerHTML = renderUpdateNotesHtml(info.notes || info.title || "");
@@ -1118,6 +1169,10 @@
     $("btnWinMax").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "maximize" }) });
     $("btnWinClose").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "close" }) });
     $("btnToggleSidebar").onclick = toggleSidebar;
+    if (window.StormCharts && window.StormCharts.observeResize) {
+      window.StormCharts.observeResize($("speedChart"), () => { if (state.curView === "tasks") renderJobs(); });
+      window.StormCharts.observeResize($("benchChart"), () => { if (state.curView === "benchmark") window.StormCharts.drawBenchmarkBars($("benchChart"), state.benchRows); });
+    }
     $("titlebarDrag").addEventListener("mousedown", (e) => {
       if (e.button === 0) api("/api/window", { method: "POST", body: JSON.stringify({ action: "drag" }) });
     });
@@ -1210,7 +1265,7 @@
       if (!state.archive) return;
       const escCsv = (s) => '"' + String(s ?? "").replace(/"/g, '""') + '"';
       const lines = ["path,size,packed_size,ratio,method,modified,crc32"];
-      state.archive.entries.forEach((e) => lines.push([escCsv(e.path), e.size, e.packed_size, e.ratio.toFixed(2), escCsv(e.method), escCsv(e.modified), e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : ""].join(",")));
+      state.archive.entries.forEach((e) => lines.push([escCsv(e.path), e.size, e.packed_size, e.ratio.toFixed(2), escCsv(e.method), escCsv(fmtDateTime(e.modified)), e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : ""].join(",")));
       downloadBlob(`${state.archive.file_name}.csv`, "text/csv;charset=utf-8", lines.join("\n"));
       $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
     };

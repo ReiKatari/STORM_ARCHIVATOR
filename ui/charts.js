@@ -1,4 +1,4 @@
-/* STORM ARCHIVATOR - Real-Time Dynamic Charts & Live Storm Plasma Canvas */
+/* STORM ARCHIVATOR - Real-Time Dynamic Charts & Live Storm Plasma Canvas (Law 62) */
 (function () {
   "use strict";
 
@@ -7,17 +7,48 @@
     return v || fallback;
   }
 
-  function unitMbs() {
-    return (window.STORM_I18N && window.STORM_I18N.t("unit_mbs")) || "MB/s";
+  function tr(key, fallback) {
+    const v = window.STORM_I18N && window.STORM_I18N.t(key);
+    return (v && v !== key) ? v : (fallback || key);
   }
 
+  function unitMbs() {
+    return tr("unit_mbs", "MB/s");
+  }
+
+  function measureBox(canvas, minW, minH) {
+    const host = canvas.parentElement || canvas;
+    const rect = host.getBoundingClientRect();
+    return {
+      w: Math.max(minW, Math.floor(rect.width)),
+      h: Math.max(minH, Math.floor(rect.height)),
+    };
+  }
+
+  const observers = new WeakMap();
+
   window.StormCharts = {
+    observeResize(canvas, redraw) {
+      if (!canvas || typeof ResizeObserver === "undefined") return;
+      const host = canvas.parentElement || canvas;
+      const prev = observers.get(host);
+      if (prev) prev.disconnect();
+      let raf = 0;
+      const ro = new ResizeObserver(() => {
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          redraw();
+        });
+      });
+      ro.observe(host);
+      observers.set(host, ro);
+    },
+
     drawThroughputChart(canvas, samples) {
       if (!canvas) return;
       const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      const w = Math.max(200, Math.floor(rect.width));
-      const h = Math.max(120, Math.floor(rect.height));
+      const { w, h } = measureBox(canvas, 200, 120);
       if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
         canvas.width = w * dpr;
         canvas.height = h * dpr;
@@ -31,34 +62,40 @@
       const accentRgb = cssVar("--accent-rgb", "139, 92, 246");
       const muted = cssVar("--muted", "#94a3b8");
       const unit = unitMbs();
-      const padL = 54, padR = 16, padT = 14, padB = 24;
-      const pw = w - padL - padR;
-      const ph = h - padT - padB;
+      const padL = 52, padR = 16, padT = 12, padB = 22;
+      const pw = Math.max(40, w - padL - padR);
+      const ph = Math.max(40, h - padT - padB);
 
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
-      ctx.lineWidth = 1;
-      ctx.font = "11px JetBrains Mono, Consolas, monospace";
-      ctx.fillStyle = muted;
-      const vals = (samples && samples.length ? samples : [{ mb_s: 0 }]).map((s) => Number(s.mb_s || 0));
+      const vals = (samples && samples.length ? samples : []).map((s) => Number(s.mb_s || 0));
       const maxV = Math.max(100, Math.ceil((Math.max(...vals, 50) * 1.2) / 50) * 50);
 
+      // Horizontal gridlines & right-aligned Y-axis ticks (zero duplicate unit labels!)
+      ctx.font = "600 10.5px JetBrains Mono, Consolas, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
       for (let i = 0; i <= 4; i++) {
-        const y = padT + (ph * i) / 4;
+        const y = Math.round(padT + (ph * i) / 4) + 0.5;
+        ctx.save();
+        ctx.strokeStyle = i === 4 ? "rgba(148, 163, 184, 0.28)" : "rgba(148, 163, 184, 0.14)";
+        ctx.lineWidth = 1;
+        if (i < 4) ctx.setLineDash([3, 4]);
         ctx.beginPath();
         ctx.moveTo(padL, y);
         ctx.lineTo(padL + pw, y);
         ctx.stroke();
-        ctx.fillText(`${Math.round(maxV * (1 - i / 4))}`, 8, y + 4);
+        ctx.restore();
+        ctx.fillStyle = muted;
+        ctx.fillText(`${Math.round(maxV * (1 - i / 4))}`, padL - 9, y);
       }
 
       if (vals.length >= 2) {
         const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
-        grad.addColorStop(0, `rgba(${accentRgb}, 0.45)`);
+        grad.addColorStop(0, `rgba(${accentRgb}, 0.44)`);
         grad.addColorStop(1, `rgba(${accentRgb}, 0.02)`);
 
         const pts = vals.map((v, i) => ({
           x: padL + (pw * i) / (vals.length - 1),
-          y: padT + ph - (Math.min(v, maxV) / maxV) * ph,
+          y: padT + ph - (Math.min(Math.max(v, 0), maxV) / maxV) * ph,
         }));
 
         ctx.beginPath();
@@ -80,7 +117,7 @@
           ctx.bezierCurveTo(cx, pts[i - 1].y, cx, pts[i].y, pts[i].x, pts[i].y);
         }
         ctx.strokeStyle = accent;
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2.4;
         ctx.stroke();
 
         const last = pts[pts.length - 1];
@@ -93,20 +130,25 @@
         ctx.stroke();
       } else {
         ctx.fillStyle = muted;
-        ctx.fillText(unit, padL + 8, padT + ph / 2);
+        ctx.font = "600 12px Inter, Segoe UI, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tr("chart_idle", "Waiting for active tasks..."), padL + pw / 2, padT + ph / 2);
       }
 
+      // Single crisp unit label bottom-left under axis
       ctx.fillStyle = muted;
-      ctx.fillText(unit, padL, h - 6);
+      ctx.font = "600 10px JetBrains Mono, Consolas, monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(unit, padL, h - 3);
       ctx.restore();
     },
 
     drawBenchmarkBars(canvas, rows) {
       if (!canvas) return;
       const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      const w = Math.max(300, Math.floor(rect.width));
-      const h = Math.max(200, Math.floor(rect.height));
+      const { w, h } = measureBox(canvas, 280, 180);
       if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
         canvas.width = w * dpr;
         canvas.height = h * dpr;
@@ -116,35 +158,46 @@
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
 
-      if (!rows || !rows.length) {
-        ctx.restore();
-        return;
-      }
       const text = cssVar("--text", "#f8fafc");
       const muted = cssVar("--muted", "#94a3b8");
       const accent = cssVar("--accent", "#8b5cf6");
+
+      if (!rows || !rows.length) {
+        ctx.fillStyle = muted;
+        ctx.font = "600 12.5px Inter, Segoe UI, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tr("bench_empty_hint", "Click Run Benchmark to compare speeds"), w / 2, h / 2);
+        ctx.restore();
+        return;
+      }
+
       const unit = unitMbs();
-      const padL = 205, padR = 82, padT = 6, padB = 6;
-      const pw = Math.max(80, w - padL - padR);
+      const padL = Math.min(205, Math.max(125, Math.floor(w * 0.27)));
+      const padR = 78, padT = 4, padB = 4;
+      const pw = Math.max(60, w - padL - padR);
       const availH = Math.max(80, h - padT - padB);
-      const rowH = Math.max(24, Math.floor(availH / rows.length));
-      const barH = Math.max(7, Math.floor((rowH - 8) / 2));
+      const rowH = Math.max(22, Math.floor(availH / rows.length));
+      const barH = Math.max(6, Math.floor((rowH - 8) / 2));
       const maxSpeed = Math.max(100, ...rows.map((r) => Math.max(r.pack_mb_s || 0, r.unpack_mb_s || 0))) * 1.12;
+      const maxChars = Math.max(14, Math.floor((padL - 16) / 6.2));
 
       rows.forEach((r, i) => {
         const y = padT + i * rowH;
         const label = `${r.tool} ${r.format}`;
         ctx.fillStyle = text;
         ctx.font = "600 11px Inter, Segoe UI, sans-serif";
+        ctx.textAlign = "left";
         ctx.textBaseline = "top";
-        ctx.fillText(label.slice(0, 26), 10, y + 2);
+        ctx.fillText(label.length > maxChars ? label.slice(0, maxChars - 1) + "." : label, 8, y + 1);
         ctx.fillStyle = muted;
         ctx.font = "10px Inter, Segoe UI, sans-serif";
-        ctx.fillText(String(r.profile || "").slice(0, 28), 10, y + 14);
+        const prof = String(r.profile || "");
+        ctx.fillText(prof.length > maxChars + 2 ? prof.slice(0, maxChars + 1) + "." : prof, 8, y + 13);
 
         const isStorm = String(r.tool).toUpperCase().includes("STORM");
-        const pW = Math.max(4, (pw * (r.pack_mb_s || 0)) / maxSpeed);
-        const uW = Math.max(4, (pw * (r.unpack_mb_s || 0)) / maxSpeed);
+        const pW = Math.max(3, (pw * (r.pack_mb_s || 0)) / maxSpeed);
+        const uW = Math.max(3, (pw * (r.unpack_mb_s || 0)) / maxSpeed);
 
         const by1 = y + 3;
         const by2 = by1 + barH + 2;
