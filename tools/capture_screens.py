@@ -21,7 +21,7 @@ BENCH_JSON = WORK / "benchmark_results.json"
 CREATE_NO_WINDOW = 0x08000000
 
 RAW_KEY_RE = re.compile(
-    r"\b(?:preset|opt|btn|pack|guide|chart|bench|conv|hash|repair|split|diff|ctx|assoc|vault|upd|fmt|srch|batch|crumb|status|mode|lbl|col|bcol|stat|nav|sec|sys|tip|foot|enc|meth|prof|pq)_[a-z0-9_]+\b"
+    r"\b(?:preset|opt|btn|pack|guide|chart|bench|conv|hash|repair|split|diff|ctx|assoc|vault|upd|fmt|srch|batch|crumb|status|mode|lbl|col|bcol|stat|nav|sec|sys|tip|foot|enc|meth|prof|pq|tab|scale|preview|backup|exit|about|shell|lang)_[a-z0-9_]+\b"
 )
 
 
@@ -88,21 +88,121 @@ def run_dom_audit(page, label: str, check_ru_dates: bool = False) -> list[str]:
                 issues.append(f"[{label}] view=explorer still shows raw ISO YYYY-MM-DD date!")
             if not re.search(r"\b\d{2}\.\d{2}\.20\d{2} \d{2}:\d{2}\b", res["text"]):
                 issues.append(f"[{label}] view=explorer missing dd.MM.yyyy HH:mm Russian date format!")
-    # Check Settings modal (all 5 tabs)
+    # Check Settings modal (all 6 tabs) + overflow + hover preview + .ss-portal + exit modal
     page.evaluate("document.getElementById('btnTopSettings').click()")
     page.wait_for_timeout(200)
-    for tab in ("appearance", "engine", "shell", "security", "about"):
+    tabs_over = page.evaluate("""() => {
+        const t = document.getElementById('settingsTabs');
+        return t ? t.scrollWidth - t.clientWidth : 0;
+    }""")
+    if tabs_over > 2:
+        issues.append(f"[{label}] settings tabs horizontal overflow: +{tabs_over}px")
+    for tab in ("appearance", "system", "shell", "security", "backup", "about"):
         page.evaluate(f"""() => {{
             const b = document.querySelector('#settingsTabs .modal-tab[data-tab="{tab}"]');
             if (b) b.click();
         }}""")
         page.wait_for_timeout(120)
-        txt = page.evaluate("document.querySelector('#settingsBackdrop .modal-body')?.innerText || ''")
-        raw_hits = sorted(set(RAW_KEY_RE.findall(txt)))
+        res_s = page.evaluate("""() => {
+            const body = document.querySelector('#settingsBackdrop .modal-body');
+            return {
+                text: body ? body.innerText : '',
+                over: body ? body.scrollWidth - body.clientWidth : 0,
+            };
+        }""")
+        if res_s["over"] > 3:
+            issues.append(f"[{label}] settings/{tab} horizontal overflow: +{res_s['over']}px")
+        raw_hits = sorted(set(RAW_KEY_RE.findall(res_s["text"])))
         if raw_hits:
             issues.append(f"[{label}] settings/{tab} raw i18n keys visible: {raw_hits}")
-    page.evaluate("document.getElementById('btnSettingsClose').click()")
+        if tab == "security":
+            v_ok = page.evaluate("""() => Boolean(
+                document.getElementById('vaultSites') &&
+                document.getElementById('chkVaultAutoApply') &&
+                document.getElementById('btnVaultAdd')
+            )""")
+            if not v_ok:
+                issues.append(f"[{label}] settings/security missing site-bound Key Vault controls")
+
+    # Verify Explorer & Pack vault controls exist
+    ev_ok = page.evaluate("""() => Boolean(
+        document.getElementById('btnVaultPick') &&
+        document.getElementById('btnSaveKeyQuick') &&
+        document.getElementById('btnPackVaultPick') &&
+        document.getElementById('saveKeyModal')
+    )""")
+    if not ev_ok:
+        issues.append(f"[{label}] missing Explorer/Pack Key Vault controls")
+
+    # Test hover preview on appearance tab
+    page.evaluate("""() => {
+        const b = document.querySelector('#settingsTabs .modal-tab[data-tab="appearance"]');
+        if (b) b.click();
+    }""")
     page.wait_for_timeout(120)
+    before_prev = page.evaluate("document.getElementById('appearancePreview')?.getAttribute('data-preview-theme')")
+    chip = page.locator('#themeChips .theme-chip[data-theme="cyberpunk"]')
+    chip.hover()
+    page.wait_for_timeout(100)
+    hover_prev = page.evaluate("document.getElementById('appearancePreview')?.getAttribute('data-preview-theme')")
+    if hover_prev != "cyberpunk":
+        issues.append(f"[{label}] hover preview did not switch to cyberpunk (got {hover_prev!r})")
+    page.mouse.move(5, 5)
+    page.wait_for_timeout(100)
+    after_prev = page.evaluate("document.getElementById('appearancePreview')?.getAttribute('data-preview-theme')")
+    if after_prev != before_prev:
+        issues.append(f"[{label}] hover preview did not revert to {before_prev!r} (got {after_prev!r})")
+
+    # Test centered .ss-portal dropdown + Escape closing only portal
+    lang_trig = page.locator('#setLang + .storm-select-trigger')
+    lang_trig.click()
+    page.wait_for_timeout(120)
+    portal_ok = page.evaluate("""() => {
+        const p = document.getElementById('stormSelectPortal');
+        const m = p ? p.querySelector('.ss-menu') : null;
+        if (!p || !m) return { ok: false, reason: 'missing portal' };
+        const mr = m.getBoundingClientRect();
+        const cx = window.innerWidth / 2;
+        const cy = window.innerHeight / 2;
+        return {
+            ok: Math.abs((mr.left + mr.width / 2) - cx) < 60 && Math.abs((mr.top + mr.height / 2) - cy) < 60,
+            reason: 'not centered',
+        };
+    }""")
+    if not portal_ok["ok"]:
+        issues.append(f"[{label}] .ss-portal check failed: {portal_ok['reason']}")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(120)
+    portal_closed = page.evaluate("!document.getElementById('stormSelectPortal')")
+    settings_still_open = page.evaluate("!document.getElementById('settingsBackdrop').classList.contains('hidden')")
+    if not portal_closed or not settings_still_open:
+        issues.append(f"[{label}] Escape on .ss-portal failed (portal_closed={portal_closed}, settings_still_open={settings_still_open})")
+
+    page.evaluate("document.getElementById('btnSettingsClose').click()")
+    page.wait_for_timeout(260)
+
+    # Test exit confirmation modal
+    page.evaluate("window.__stormRequestExit && window.__stormRequestExit()")
+    page.wait_for_timeout(180)
+    exit_check = page.evaluate("""() => {
+        const el = document.getElementById('exitConfirmModal');
+        if (!el || el.classList.contains('hidden')) return { open: false, over: 0, text: '' };
+        const card = el.querySelector('.modal-card');
+        return {
+            open: true,
+            over: card ? card.scrollWidth - card.clientWidth : 0,
+            text: el.innerText,
+        };
+    }""")
+    if not exit_check["open"]:
+        issues.append(f"[{label}] __stormRequestExit did not open exitConfirmModal")
+    elif exit_check["over"] > 2:
+        issues.append(f"[{label}] exitConfirmModal horizontal overflow: +{exit_check['over']}px")
+    raw_exit = sorted(set(RAW_KEY_RE.findall(exit_check["text"])))
+    if raw_exit:
+        issues.append(f"[{label}] exitConfirmModal raw i18n keys: {raw_exit}")
+    page.evaluate("document.getElementById('btnCancelExit').click()")
+    page.wait_for_timeout(260)
     return issues
 
 
@@ -196,6 +296,10 @@ def main() -> None:
             page.wait_for_timeout(400)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "settings.png"))
+            # Capture Security & Vault tab QA screenshot
+            page.evaluate("document.querySelector('#settingsTabs .modal-tab[data-tab=\"security\"]')?.click()")
+            page.wait_for_timeout(250)
+            page.screenshot(path=str(WORK / "qa_vault.png"))
             page.evaluate("document.getElementById('btnSettingsClose').click()")
             page.wait_for_timeout(200)
 
@@ -206,6 +310,8 @@ def main() -> None:
             shutil.copy2(SHOTS / "settings.png", GUIDE / "settings.png")
 
             page.evaluate("window.__stormSwitchView('guide')")
+            page.wait_for_timeout(200)
+            page.evaluate("document.querySelectorAll('#guideViewRoot img').forEach(img => { const u = img.src.split('?')[0]; img.src = u + '?t=' + Date.now(); })")
             page.wait_for_timeout(500)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "guide.png"))

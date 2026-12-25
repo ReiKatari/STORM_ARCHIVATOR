@@ -75,92 +75,173 @@ pub fn notify_shell_changed() {
 #[cfg(not(target_os = "windows"))]
 pub fn notify_shell_changed() {}
 
-fn ctx_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+fn ctx_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
     match lang {
         "ru" => (
             "Открыть в STORM ARCHIVATOR", "Распаковать здесь", "Умная распаковка",
             "Распаковать в папку...", "Упаковать в .zip (Turbo)", "Упаковать в .7z",
-            "Упаковать в .tar.zst", "Проверить целостность",
+            "Упаковать в .tar.zst", "Проверить целостность", "Распаковать в подпапку",
+            "Добавить в архив...",
         ),
         "uk" => (
             "Відкрити в STORM ARCHIVATOR", "Розпакувати тут", "Розумне розпакування",
             "Розпакувати в папку...", "Упакувати в .zip (Turbo)", "Упакувати в .7z",
-            "Упакувати в .tar.zst", "Перевірити цілісність",
+            "Упакувати в .tar.zst", "Перевірити цілісність", "Розпакувати в підпапку",
+            "Додати в архів...",
         ),
         "be" => (
             "Адкрыць у STORM ARCHIVATOR", "Распакаваць тут", "Разумная распакоўка",
             "Распакаваць у папку...", "Упакаваць у .zip (Turbo)", "Упакаваць у .7z",
-            "Упакаваць у .tar.zst", "Праверыць цэласнасць",
+            "Упакаваць у .tar.zst", "Праверыць цэласнасць", "Распакаваць у падпапку",
+            "Дадаць у архіў...",
         ),
         "de" => (
             "In STORM ARCHIVATOR öffnen", "Hier entpacken", "Smart entpacken",
             "Entpacken nach...", "In .zip packen (Turbo)", "In .7z packen",
-            "In .tar.zst packen", "Integrität testen",
+            "In .tar.zst packen", "Integrität testen", "In Ordner entpacken",
+            "Zu Archiv hinzufuegen...",
         ),
         "fr" => (
             "Ouvrir dans STORM ARCHIVATOR", "Extraire ici", "Extraction intelligente",
             "Extraire vers...", "Compresser en .zip (Turbo)", "Compresser en .7z",
-            "Compresser en .tar.zst", "Tester l'intégrité",
+            "Compresser en .tar.zst", "Tester l'intégrité", "Extraire dans un dossier",
+            "Ajouter à l'archive...",
         ),
         "es" => (
             "Abrir en STORM ARCHIVATOR", "Extraer aquí", "Extracción inteligente",
             "Extraer en...", "Comprimir en .zip (Turbo)", "Comprimir en .7z",
-            "Comprimir en .tar.zst", "Probar integridad",
+            "Comprimir en .tar.zst", "Probar integridad", "Extraer en carpeta",
+            "Añadir al archivo...",
         ),
         "it" => (
             "Apri in STORM ARCHIVATOR", "Estrai qui", "Estrazione intelligente",
             "Estrai in...", "Comprimi in .zip (Turbo)", "Comprimi in .7z",
-            "Comprimi in .tar.zst", "Verifica integrità",
+            "Comprimi in .tar.zst", "Verifica integrità", "Estrai in cartella",
+            "Aggiungi all'archivio...",
         ),
         "pt-BR" => (
             "Abrir no STORM ARCHIVATOR", "Extrair aqui", "Extração inteligente",
             "Extrair para...", "Compactar em .zip (Turbo)", "Compactar em .7z",
-            "Compactar em .tar.zst", "Testar integridade",
+            "Compactar em .tar.zst", "Testar integridade", "Extrair para pasta",
+            "Adicionar ao arquivo...",
         ),
         "vi" => (
             "Mở bằng STORM ARCHIVATOR", "Giải nén tại đây", "Giải nén thông minh",
             "Giải nén tới...", "Nén thành .zip (Turbo)", "Nén thành .7z",
-            "Nén thành .tar.zst", "Kiểm tra toàn vẹn",
+            "Nén thành .tar.zst", "Kiểm tra toàn vẹn", "Giải nén vào thư mục",
+            "Thêm vào tệp nén...",
         ),
         "ar" => (
             "فتح في STORM ARCHIVATOR", "استخراج هنا", "استخراج ذكي",
             "استخراج إلى...", "ضغط إلى .zip (Turbo)", "ضغط إلى .7z",
-            "ضغط إلى .tar.zst", "فحص السلامة",
+            "ضغط إلى .tar.zst", "فحص السلامة", "استخراج إلى مجلد",
+            "إضافة إلى أرشيف...",
         ),
         "ur" => (
             "STORM ARCHIVATOR میں کھولیں", "یہاں نکالیں", "اسمارٹ ایکسٹریکٹ",
             "یہاں منتقل کریں...", ".zip میں پیک کریں (Turbo)", ".7z میں پیک کریں",
-            ".tar.zst میں پیک کریں", "سالمیت کی جانچ",
+            ".tar.zst میں پیک کریں", "سالمیت کی جانچ", "فولڈر میں نکالیں",
+            "آرکائیو میں شامل کریں...",
         ),
         "hi" => (
             "STORM ARCHIVATOR में खोलें", "यहाँ निकालें", "स्मार्ट एक्सट्रैक्ट",
             "फ़ोल्डर में निकालें...", ".zip में पैक करें (Turbo)", ".7z में पैक करें",
-            ".tar.zst में पैक करें", "अखंडता जांचें",
+            ".tar.zst में पैक करें", "अखंडता जांचें", "फ़ोल्डर में निकालें",
+            "आर्काइव में जोड़ें...",
         ),
         "bn" => (
             "STORM ARCHIVATOR-এ খুলুন", "এখানে আনজিপ করুন", "স্মার্ট এক্সট্রাক্ট",
             "ফোল্ডারে আনজিপ...", ".zip-এ প্যাক করুন (Turbo)", ".7z-এ প্যাক করুন",
-            ".tar.zst-এ প্যাক করুন", "অখণ্ডতা পরীক্ষা",
+            ".tar.zst-এ প্যাক করুন", "অখণ্ডতা পরীক্ষা", "ফোল্ডারে আনজিপ করুন",
+            "আর্কাইভে যোগ করুন...",
         ),
         "ja" => (
             "STORM ARCHIVATOR で開く", "ここに展開", "スマート展開",
             "フォルダを指定して展開...", ".zip に圧縮 (Turbo)", ".7z に圧縮",
-            ".tar.zst に圧縮", "整合性をテスト",
+            ".tar.zst に圧縮", "整合性をテスト", "フォルダへ展開",
+            "アーカイブに追加...",
         ),
         "zh" => (
             "用 STORM ARCHIVATOR 打开", "解压到当前文件夹", "智能解压",
             "解压到指定文件夹...", "压缩为 .zip (Turbo)", "压缩为 .7z",
-            "压缩为 .tar.zst", "测试完整性",
+            "压缩为 .tar.zst", "测试完整性", "解压到文件夹",
+            "添加到压缩包...",
         ),
         _ => (
             "Open in STORM ARCHIVATOR", "Extract here", "Smart Extract",
             "Extract to...", "Compress to .zip (Turbo)", "Compress to .7z",
-            "Compress to .tar.zst", "Test archive integrity",
+            "Compress to .tar.zst", "Test archive integrity", "Extract to folder",
+            "Add to archive...",
         ),
     }
 }
 
-/// Register cascading Windows Explorer context menu under HKCU (no admin required!).
+#[cfg(target_os = "windows")]
+fn run_hidden_powershell(script: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+        .creation_flags(0x0800_0000)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn register_win11_sparse_package() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let Some(dir) = exe.parent() else {
+        return Ok(());
+    };
+    let msix = dir.join("storm_shell_ext.msix");
+    if !msix.exists() {
+        return Ok(());
+    }
+    let msix_esc = msix.to_string_lossy().replace('\'', "''");
+    let dir_esc = dir.to_string_lossy().trim_end_matches('\\').replace('\'', "''");
+    let script = format!(
+        "Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction Stop"
+    );
+    let _ = run_hidden_powershell(&script);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn unregister_win11_sparse_package() {
+    let _ = run_hidden_powershell(
+        "Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue",
+    );
+}
+
+/// Idempotently ensure the Windows 11 top-level modern context menu Sparse Package is registered.
+pub fn ensure_win11_sparse_package(_lang: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe()?;
+        let Some(dir) = exe.parent() else {
+            return Ok(());
+        };
+        let msix = dir.join("storm_shell_ext.msix");
+        if !msix.exists() {
+            return Ok(());
+        }
+        let dir_esc = dir.to_string_lossy().trim_end_matches('\\').replace('\'', "''");
+        let msix_esc = msix.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$p = Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue; \
+             if (-not $p -or ($p.Version -ne '1.3.0.0')) {{ \
+               Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction SilentlyContinue \
+             }}"
+        );
+        let _ = run_hidden_powershell(&script);
+    }
+    Ok(())
+}
+
+/// Register cascading Windows Explorer context menu under HKCU + Windows 11 top-level Sparse MSIX.
 pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
@@ -174,12 +255,13 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
             for r in roots {
                 reg_delete_tree(r);
             }
+            unregister_win11_sparse_package();
             notify_shell_changed();
             return Ok(());
         }
 
         let exe = std::env::current_exe()?.to_string_lossy().to_string();
-        let (lbl_open, lbl_here, lbl_smart, lbl_to, lbl_zip, lbl_7z, lbl_zst, lbl_test) = ctx_labels(lang);
+        let (lbl_open, lbl_here, lbl_smart, lbl_to, lbl_zip, lbl_7z, lbl_zst, lbl_test, lbl_folder, lbl_pack_dlg) = ctx_labels(lang);
 
         let install_menu = |base: &str, arg_token: &str, include_archive_ops: bool| -> Result<()> {
             reg_delete_tree(base);
@@ -201,9 +283,11 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
                 add(lbl_open, format!("\"{arg_token}\""))?;
                 add(lbl_smart, format!("--extract-smart \"{arg_token}\""))?;
                 add(lbl_here, format!("--extract-here \"{arg_token}\""))?;
+                add(lbl_folder, format!("--extract-to-folder \"{arg_token}\""))?;
                 add(lbl_to, format!("--extract-prompt \"{arg_token}\""))?;
                 add(lbl_test, format!("--test \"{arg_token}\""))?;
             }
+            add(lbl_pack_dlg, format!("--pack-dialog \"{arg_token}\""))?;
             add(lbl_zip, format!("--pack-zip \"{arg_token}\""))?;
             add(lbl_7z, format!("--pack-7z \"{arg_token}\""))?;
             add(lbl_zst, format!("--pack-zst \"{arg_token}\""))?;
@@ -220,6 +304,7 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
         reg_set_sz(roots[2], Some("Icon"), &format!("{exe},0"))?;
         reg_set_sz(&format!(r"{}\command", roots[2]), None, &format!("\"{exe}\""))?;
 
+        let _ = register_win11_sparse_package();
         notify_shell_changed();
     }
     Ok(())
@@ -273,19 +358,50 @@ pub fn clear_file_associations(extensions: &[String]) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::System::Registry::{
-            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+            KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
         };
+        let prog_id = "STORM.ARCHIVATOR.Archive";
         for raw in extensions {
             let ext = raw.trim().trim_start_matches('.').to_ascii_lowercase();
             if ext.is_empty() { continue; }
             let k = to_wide(&format!(r"Software\Classes\.{ext}\OpenWithProgids"));
-            let vn = to_wide("STORM.ARCHIVATOR.Archive");
+            let vn = to_wide(prog_id);
             let mut hk: HKEY = ptr::null_mut();
             if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, k.as_ptr(), 0, KEY_SET_VALUE, &mut hk) } == 0 {
                 unsafe {
                     let _ = RegDeleteValueW(hk, vn.as_ptr());
                     RegCloseKey(hk);
                 }
+            }
+            let dk = to_wide(&format!(r"Software\Classes\.{ext}"));
+            let mut dhk: HKEY = ptr::null_mut();
+            if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, dk.as_ptr(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut dhk) } == 0 {
+                let mut val_type: u32 = 0;
+                let mut buf = vec![0u16; 128];
+                let mut buf_bytes = (buf.len() * 2) as u32;
+                let q = unsafe {
+                    RegQueryValueExW(dhk, ptr::null(), ptr::null_mut(), &mut val_type, buf.as_mut_ptr() as *mut u8, &mut buf_bytes)
+                };
+                if q == 0 && val_type == REG_SZ {
+                    let len = (buf_bytes as usize / 2).saturating_sub(1);
+                    let cur = String::from_utf16_lossy(&buf[..len]);
+                    if cur.trim_end_matches('\0') == prog_id {
+                        unsafe { let _ = RegDeleteValueW(dhk, ptr::null()); }
+                    }
+                }
+                unsafe { RegCloseKey(dhk); }
+            }
+        }
+        reg_delete_tree(r"Software\Classes\STORM.ARCHIVATOR.Archive");
+        reg_delete_tree(r"Software\STORM ARCHIVATOR\Capabilities");
+        let reg_apps = to_wide(r"Software\RegisteredApplications");
+        let app_vn = to_wide("STORM ARCHIVATOR");
+        let mut rahk: HKEY = ptr::null_mut();
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, reg_apps.as_ptr(), 0, KEY_SET_VALUE, &mut rahk) } == 0 {
+            unsafe {
+                let _ = RegDeleteValueW(rahk, app_vn.as_ptr());
+                RegCloseKey(rahk);
             }
         }
         notify_shell_changed();

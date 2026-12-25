@@ -1,0 +1,966 @@
+#![allow(non_snake_case)]
+
+use core::ffi::c_void;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+
+use windows::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER,
+    HMODULE, S_FALSE, S_OK,
+};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::System::Com::{
+    CoTaskMemAlloc, CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl,
+};
+use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
+use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows::Win32::System::Threading::{
+    CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+};
+use windows::Win32::UI::Shell::{
+    IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand, IExplorerCommand_Impl,
+    IShellItemArray, ECF_DEFAULT, ECF_HASSUBCOMMANDS, ECF_ISSEPARATOR, ECS_ENABLED, ECS_HIDDEN,
+    SIGDN_FILESYSPATH,
+};
+use windows_core::{implement, BOOL, GUID, HRESULT, Interface, PWSTR, Ref, Result};
+
+// CLSID: {574f524d-4152-4348-8130-53544f524d31}
+const CLSID_STORM_ROOT: GUID = GUID::from_u128(0x574f524d_4152_4348_8130_53544f524d31);
+
+static DLL_HMODULE: AtomicIsize = AtomicIsize::new(0);
+static LIVE_OBJECTS: AtomicIsize = AtomicIsize::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CmdKind {
+    Open,
+    ExtractSmart,
+    ExtractHere,
+    ExtractToFolder,
+    ExtractPrompt,
+    Test,
+    Separator,
+    PackDialog,
+    PackZip,
+    Pack7z,
+    PackZst,
+}
+
+impl CmdKind {
+    fn canonical_guid(self) -> GUID {
+        let low: u128 = match self {
+            CmdKind::Open => 0x01,
+            CmdKind::ExtractSmart => 0x02,
+            CmdKind::ExtractHere => 0x03,
+            CmdKind::ExtractToFolder => 0x04,
+            CmdKind::ExtractPrompt => 0x05,
+            CmdKind::Test => 0x06,
+            CmdKind::Separator => 0x07,
+            CmdKind::PackDialog => 0x08,
+            CmdKind::PackZip => 0x09,
+            CmdKind::Pack7z => 0x0A,
+            CmdKind::PackZst => 0x0B,
+        };
+        GUID::from_u128(0x574f524d_4152_4348_8130_53544f524e00 | low)
+    }
+
+    fn archive_only(self) -> bool {
+        matches!(
+            self,
+            CmdKind::Open
+                | CmdKind::ExtractSmart
+                | CmdKind::ExtractHere
+                | CmdKind::ExtractToFolder
+                | CmdKind::ExtractPrompt
+                | CmdKind::Test
+                | CmdKind::Separator
+        )
+    }
+}
+
+struct Labels {
+    open: &'static str,
+    extract_smart: &'static str,
+    extract_here: &'static str,
+    extract_to_folder: &'static str,
+    extract_prompt: &'static str,
+    test: &'static str,
+    pack_dialog: &'static str,
+    pack_zip: &'static str,
+    pack_7z: &'static str,
+    pack_zst: &'static str,
+    pack_to_prefix: &'static str,
+    extract_to_prefix: &'static str,
+}
+
+fn labels_for_lang(lang: &str) -> Labels {
+    match lang {
+        "ru" => Labels {
+            open: "Открыть в STORM ARCHIVATOR",
+            extract_smart: "Умная распаковка",
+            extract_here: "Распаковать здесь",
+            extract_to_folder: "Распаковать в папку",
+            extract_prompt: "Распаковать файлы...",
+            test: "Проверить архив",
+            pack_dialog: "Добавить в архив...",
+            pack_zip: "Упаковать в .zip (Turbo)",
+            pack_7z: "Упаковать в .7z",
+            pack_zst: "Упаковать в .tar.zst",
+            pack_to_prefix: "Упаковать в",
+            extract_to_prefix: "Распаковать в",
+        },
+        "uk" => Labels {
+            open: "Відкрити в STORM ARCHIVATOR",
+            extract_smart: "Розумне розпакування",
+            extract_here: "Розпакувати тут",
+            extract_to_folder: "Розпакувати в папку",
+            extract_prompt: "Розпакувати файли...",
+            test: "Перевірити архів",
+            pack_dialog: "Додати в архів...",
+            pack_zip: "Упакувати в .zip (Turbo)",
+            pack_7z: "Упакувати в .7z",
+            pack_zst: "Упакувати в .tar.zst",
+            pack_to_prefix: "Упакувати в",
+            extract_to_prefix: "Розпакувати в",
+        },
+        "be" => Labels {
+            open: "Адкрыць у STORM ARCHIVATOR",
+            extract_smart: "Разумная распакоўка",
+            extract_here: "Распакаваць тут",
+            extract_to_folder: "Распакаваць у папку",
+            extract_prompt: "Распакаваць файлы...",
+            test: "Праверыць архіў",
+            pack_dialog: "Дадаць у архіў...",
+            pack_zip: "Упакаваць у .zip (Turbo)",
+            pack_7z: "Упакаваць у .7z",
+            pack_zst: "Упакаваць у .tar.zst",
+            pack_to_prefix: "Упакаваць у",
+            extract_to_prefix: "Распакаваць у",
+        },
+        "de" => Labels {
+            open: "In STORM ARCHIVATOR oeffnen",
+            extract_smart: "Smart entpacken",
+            extract_here: "Hier entpacken",
+            extract_to_folder: "In Ordner entpacken",
+            extract_prompt: "Entpacken nach...",
+            test: "Archiv testen",
+            pack_dialog: "Zu Archiv hinzufuegen...",
+            pack_zip: "In .zip packen (Turbo)",
+            pack_7z: "In .7z packen",
+            pack_zst: "In .tar.zst packen",
+            pack_to_prefix: "Packen in",
+            extract_to_prefix: "Entpacken nach",
+        },
+        "fr" => Labels {
+            open: "Ouvrir dans STORM ARCHIVATOR",
+            extract_smart: "Extraction intelligente",
+            extract_here: "Extraire ici",
+            extract_to_folder: "Extraire dans un dossier",
+            extract_prompt: "Extraire vers...",
+            test: "Tester l'archive",
+            pack_dialog: "Ajouter a l'archive...",
+            pack_zip: "Compresser en .zip (Turbo)",
+            pack_7z: "Compresser en .7z",
+            pack_zst: "Compresser en .tar.zst",
+            pack_to_prefix: "Compresser en",
+            extract_to_prefix: "Extraire vers",
+        },
+        "es" => Labels {
+            open: "Abrir en STORM ARCHIVATOR",
+            extract_smart: "Extraccion inteligente",
+            extract_here: "Extraer aqui",
+            extract_to_folder: "Extraer en carpeta",
+            extract_prompt: "Extraer ficheros...",
+            test: "Comprobar archivo",
+            pack_dialog: "Anadir al archivo...",
+            pack_zip: "Comprimir en .zip (Turbo)",
+            pack_7z: "Comprimir en .7z",
+            pack_zst: "Comprimir en .tar.zst",
+            pack_to_prefix: "Comprimir en",
+            extract_to_prefix: "Extraer en",
+        },
+        "it" => Labels {
+            open: "Apri in STORM ARCHIVATOR",
+            extract_smart: "Estrazione intelligente",
+            extract_here: "Estrai qui",
+            extract_to_folder: "Estrai in cartella",
+            extract_prompt: "Estrai in...",
+            test: "Verifica archivio",
+            pack_dialog: "Aggiungi all'archivio...",
+            pack_zip: "Comprimi in .zip (Turbo)",
+            pack_7z: "Comprimi in .7z",
+            pack_zst: "Comprimi in .tar.zst",
+            pack_to_prefix: "Comprimi in",
+            extract_to_prefix: "Estrai in",
+        },
+        "pt-BR" => Labels {
+            open: "Abrir no STORM ARCHIVATOR",
+            extract_smart: "Extracao inteligente",
+            extract_here: "Extrair aqui",
+            extract_to_folder: "Extrair para pasta",
+            extract_prompt: "Extrair arquivos...",
+            test: "Testar arquivo",
+            pack_dialog: "Adicionar ao arquivo...",
+            pack_zip: "Compactar em .zip (Turbo)",
+            pack_7z: "Compactar em .7z",
+            pack_zst: "Compactar em .tar.zst",
+            pack_to_prefix: "Compactar em",
+            extract_to_prefix: "Extrair para",
+        },
+        "vi" => Labels {
+            open: "Mo bang STORM ARCHIVATOR",
+            extract_smart: "Giai nen thong minh",
+            extract_here: "Giai nen tai day",
+            extract_to_folder: "Giai nen vao thu muc",
+            extract_prompt: "Giai nen toi...",
+            test: "Kiem tra tep nen",
+            pack_dialog: "Them vao tep nen...",
+            pack_zip: "Nen thanh .zip (Turbo)",
+            pack_7z: "Nen thanh .7z",
+            pack_zst: "Nen thanh .tar.zst",
+            pack_to_prefix: "Nen thanh",
+            extract_to_prefix: "Giai nen vao",
+        },
+        "ar" => Labels {
+            open: "فتح في STORM ARCHIVATOR",
+            extract_smart: "استخراج ذكي",
+            extract_here: "استخراج هنا",
+            extract_to_folder: "استخراج إلى مجلد",
+            extract_prompt: "استخراج الملفات...",
+            test: "فحص الأرشيف",
+            pack_dialog: "إضافة إلى أرشيف...",
+            pack_zip: "ضغط إلى .zip (Turbo)",
+            pack_7z: "ضغط إلى .7z",
+            pack_zst: "ضغط إلى .tar.zst",
+            pack_to_prefix: "ضغط إلى",
+            extract_to_prefix: "استخراج إلى",
+        },
+        "ur" => Labels {
+            open: "STORM ARCHIVATOR میں کھولیں",
+            extract_smart: "اسمارٹ ایکسٹریکٹ",
+            extract_here: "یہاں نکالیں",
+            extract_to_folder: "فولڈر میں نکالیں",
+            extract_prompt: "فائلیں نکالیں...",
+            test: "آرکائیو جانچیں",
+            pack_dialog: "آرکائیو میں شامل کریں...",
+            pack_zip: ".zip میں پیک کریں (Turbo)",
+            pack_7z: ".7z میں پیک کریں",
+            pack_zst: ".tar.zst میں پیک کریں",
+            pack_to_prefix: "پیک کریں",
+            extract_to_prefix: "نکالیں",
+        },
+        "hi" => Labels {
+            open: "STORM ARCHIVATOR में खोलें",
+            extract_smart: "स्मार्ट एक्सट्रैक्ट",
+            extract_here: "यहाँ निकालें",
+            extract_to_folder: "फ़ोल्डर में निकालें",
+            extract_prompt: "फ़ाइलें निकालें...",
+            test: "आर्काइव जांचें",
+            pack_dialog: "आर्काइव में जोड़ें...",
+            pack_zip: ".zip में पैक करें (Turbo)",
+            pack_7z: ".7z में पैक करें",
+            pack_zst: ".tar.zst में पैक करें",
+            pack_to_prefix: "पैक करें",
+            extract_to_prefix: "निकालें",
+        },
+        "bn" => Labels {
+            open: "STORM ARCHIVATOR-এ খুলুন",
+            extract_smart: "স্মার্ট এক্সট্রাক্ট",
+            extract_here: "এখানে আনজিপ করুন",
+            extract_to_folder: "ফোল্ডারে আনজিপ করুন",
+            extract_prompt: "ফাইল আনজিপ...",
+            test: "আর্কাইভ পরীক্ষা",
+            pack_dialog: "আর্কাইভে যোগ করুন...",
+            pack_zip: ".zip-এ প্যাক করুন (Turbo)",
+            pack_7z: ".7z-এ প্যাক করুন",
+            pack_zst: ".tar.zst-এ প্যাক করুন",
+            pack_to_prefix: "প্যাক করুন",
+            extract_to_prefix: "আনজিপ করুন",
+        },
+        "ja" => Labels {
+            open: "STORM ARCHIVATOR で開く",
+            extract_smart: "スマート展開",
+            extract_here: "ここに展開",
+            extract_to_folder: "フォルダへ展開",
+            extract_prompt: "場所を指定して展開...",
+            test: "アーカイブをテスト",
+            pack_dialog: "アーカイブに追加...",
+            pack_zip: ".zip に圧縮 (Turbo)",
+            pack_7z: ".7z に圧縮",
+            pack_zst: ".tar.zst に圧縮",
+            pack_to_prefix: "圧縮先",
+            extract_to_prefix: "展開先",
+        },
+        "zh" => Labels {
+            open: "用 STORM ARCHIVATOR 打开",
+            extract_smart: "智能解压",
+            extract_here: "解压到当前文件夹",
+            extract_to_folder: "解压到文件夹",
+            extract_prompt: "解压文件...",
+            test: "测试压缩包",
+            pack_dialog: "添加到压缩包...",
+            pack_zip: "压缩为 .zip (Turbo)",
+            pack_7z: "压缩为 .7z",
+            pack_zst: "压缩为 .tar.zst",
+            pack_to_prefix: "压缩为",
+            extract_to_prefix: "解压到",
+        },
+        _ => Labels {
+            open: "Open in STORM ARCHIVATOR",
+            extract_smart: "Smart Extract",
+            extract_here: "Extract here",
+            extract_to_folder: "Extract to folder",
+            extract_prompt: "Extract files...",
+            test: "Test archive",
+            pack_dialog: "Add to archive...",
+            pack_zip: "Compress to .zip (Turbo)",
+            pack_7z: "Compress to .7z",
+            pack_zst: "Compress to .tar.zst",
+            pack_to_prefix: "Add to",
+            extract_to_prefix: "Extract to",
+        },
+    }
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(core::iter::once(0)).collect()
+}
+
+fn alloc_co_wstr(s: &str) -> Result<PWSTR> {
+    let wide = to_wide(s);
+    let byte_len = wide.len() * 2;
+    let ptr = unsafe { CoTaskMemAlloc(byte_len) } as *mut u16;
+    if ptr.is_null() {
+        return Err(E_OUTOFMEMORY.into());
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+    }
+    Ok(PWSTR(ptr))
+}
+
+fn dll_dir() -> Option<PathBuf> {
+    let h = DLL_HMODULE.load(Ordering::Relaxed);
+    if h == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(Some(HMODULE(h as *mut c_void)), &mut buf) } as usize;
+    if len == 0 {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..len]);
+    Path::new(&s).parent().map(|p| p.to_path_buf())
+}
+
+fn resolve_exe_path() -> Option<PathBuf> {
+    let dir = dll_dir()?;
+    let primary = dir.join("STORM ARCHIVATOR.exe");
+    if primary.exists() {
+        return Some(primary);
+    }
+    let fallback = dir.join("storm_archivator.exe");
+    if fallback.exists() {
+        return Some(fallback);
+    }
+    None
+}
+
+fn map_langid(lang_id: u16) -> &'static str {
+    let primary = lang_id & 0x03FF;
+    match primary {
+        0x19 => "ru",
+        0x22 => "uk",
+        0x23 => "be",
+        0x07 => "de",
+        0x0C => "fr",
+        0x0A => "es",
+        0x10 => "it",
+        0x16 => "pt-BR",
+        0x2A => "vi",
+        0x01 => "ar",
+        0x20 => "ur",
+        0x39 => "hi",
+        0x45 => "bn",
+        0x11 => "ja",
+        0x04 => "zh",
+        _ => "en",
+    }
+}
+
+fn normalize_lang(raw: &str) -> Option<&'static str> {
+    let l = raw.trim().to_ascii_lowercase();
+    if l.is_empty() || l == "auto" {
+        return None;
+    }
+    if l.starts_with("pt") {
+        return Some("pt-BR");
+    }
+    if l.starts_with("zh") {
+        return Some("zh");
+    }
+    let two = if l.len() >= 2 { &l[..2] } else { l.as_str() };
+    match two {
+        "de" => Some("de"),
+        "en" => Some("en"),
+        "es" => Some("es"),
+        "fr" => Some("fr"),
+        "it" => Some("it"),
+        "vi" => Some("vi"),
+        "be" => Some("be"),
+        "ru" => Some("ru"),
+        "uk" => Some("uk"),
+        "ur" => Some("ur"),
+        "ar" => Some("ar"),
+        "hi" => Some("hi"),
+        "bn" => Some("bn"),
+        "ja" => Some("ja"),
+        _ => None,
+    }
+}
+
+fn parse_lang_from_settings(path: &Path) -> Option<&'static str> {
+    let raw = fs::read_to_string(path).ok()?;
+    let idx = raw.find("\"language\"")?;
+    let rest = &raw[idx + "\"language\"".len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let after = after.strip_prefix('"')?;
+    let end = after.find('"')?;
+    normalize_lang(&after[..end])
+}
+
+fn resolve_lang() -> &'static str {
+    if let Some(dir) = dll_dir() {
+        let portable_cfg = dir.join("data").join("settings.json");
+        if dir.join(".portable").exists() && portable_cfg.exists() {
+            if let Some(code) = parse_lang_from_settings(&portable_cfg) {
+                return code;
+            }
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let cfg = PathBuf::from(appdata).join("STORM ARCHIVATOR").join("settings.json");
+        if let Some(code) = parse_lang_from_settings(&cfg) {
+            return code;
+        }
+    }
+    let lid = unsafe { GetUserDefaultUILanguage() };
+    map_langid(lid)
+}
+
+fn is_archive_path(p: &str) -> bool {
+    let lower = p.to_ascii_lowercase();
+    const COMPOUNDS: &[&str] = &[
+        ".tar.zst", ".tar.zstd", ".tar.gz", ".tar.gzip", ".tar.xz", ".tar.bz2",
+        ".tar.bzip2", ".tar.lz4", ".tar.br", ".tar.lzma", ".tar.lz", ".tar.sz",
+        ".tar.z", ".zip.001", ".7z.001", ".tar.001", ".part1.rar", ".part01.rar",
+        ".part001.rar",
+    ];
+    if COMPOUNDS.iter().any(|c| lower.ends_with(c)) {
+        return true;
+    }
+    let ext = Path::new(&lower)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    matches!(
+        ext,
+        "zip" | "7z" | "rar" | "cbr" | "r00" | "tar" | "tgz" | "tzst" | "txz" | "tbz2" | "tbz"
+            | "tlz4" | "tbr" | "tlz" | "taz" | "zst" | "zstd" | "gz" | "gzip" | "xz" | "bz2"
+            | "bzip2" | "lz4" | "br" | "sz" | "snappy" | "lzma" | "lz" | "z" | "cab" | "ar"
+            | "cpio" | "iso" | "udf" | "asar" | "pak" | "vpk" | "wad" | "bsa" | "ba2" | "phar"
+            | "arch" | "arch00" | "arch01" | "arch02" | "arch03" | "arch04" | "arch05" | "arch06"
+            | "arc" | "lha" | "lzh" | "arj" | "xar" | "pkg" | "deb" | "rpm" | "msi" | "msp"
+            | "wim" | "esd" | "swm" | "chm" | "dmg" | "squashfs" | "cramfs" | "zpaq" | "001"
+            | "jar" | "war" | "ear" | "apk" | "aab" | "xpi" | "crx" | "whl" | "nupkg" | "vsix"
+            | "epub" | "cbz" | "cbt" | "cb7" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp"
+            | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow" | "qcow2" | "img" | "appx" | "msix"
+            | "ipk" | "snupkg" | "fbz" | "kmz" | "uue" | "uu" | "xxe" | "b64"
+    )
+}
+
+fn strip_archive_ext(file_name: &str) -> String {
+    let lower = file_name.to_ascii_lowercase();
+    const COMPOUNDS: &[&str] = &[
+        ".tar.zst", ".tar.zstd", ".tar.gz", ".tar.gzip", ".tar.xz", ".tar.bz2",
+        ".tar.bzip2", ".tar.lz4", ".tar.br", ".tar.lzma", ".tar.lz", ".tar.sz",
+        ".tar.z", ".zip.001", ".7z.001", ".tar.001", ".part1.rar", ".part01.rar",
+        ".part001.rar",
+    ];
+    for c in COMPOUNDS {
+        if lower.ends_with(c) {
+            let keep = file_name.len().saturating_sub(c.len());
+            let s = file_name[..keep].trim();
+            return if s.is_empty() { "archive".to_string() } else { s.to_string() };
+        }
+    }
+    if let Some(dot) = file_name.rfind('.') {
+        if dot > 0 {
+            let s = file_name[..dot].trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    file_name.to_string()
+}
+
+fn stem_for_pack(path: &str) -> String {
+    let p = Path::new(path);
+    if p.is_dir() {
+        return p.file_name().and_then(|n| n.to_str()).unwrap_or("archive").to_string();
+    }
+    strip_archive_ext(p.file_name().and_then(|n| n.to_str()).unwrap_or("archive"))
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    let prefix: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    format!("{prefix}...")
+}
+
+fn extract_paths(psiitemarray: Ref<IShellItemArray>) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(arr) = psiitemarray.as_ref() else {
+        return out;
+    };
+    let count = unsafe { arr.GetCount() }.unwrap_or(0);
+    for i in 0..count {
+        if let Ok(item) = unsafe { arr.GetItemAt(i) } {
+            if let Ok(pwstr) = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) } {
+                if !pwstr.is_null() {
+                    let s = unsafe { pwstr.to_string() }.unwrap_or_default();
+                    unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
+                    if !s.is_empty() {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn quote_win_arg(arg: &str) -> String {
+    if !arg.contains(' ') && !arg.contains('\t') && !arg.contains('"') {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn launch_storm(flag: Option<&str>, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let Some(exe) = resolve_exe_path() else {
+        return Err(HRESULT(0x80070002u32 as i32).into()); // ERROR_FILE_NOT_FOUND
+    };
+    let exe_str = exe.to_string_lossy().to_string();
+    let mut cmd_line = quote_win_arg(&exe_str);
+    if let Some(f) = flag {
+        cmd_line.push(' ');
+        cmd_line.push_str(f);
+    }
+    for p in paths {
+        cmd_line.push(' ');
+        cmd_line.push_str(&quote_win_arg(p));
+    }
+    let exe_w = to_wide(&exe_str);
+    let mut cmd_w = to_wide(&cmd_line);
+    let si = STARTUPINFOW {
+        cb: core::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PWSTR(exe_w.as_ptr() as *mut u16),
+            Some(PWSTR(cmd_w.as_mut_ptr())),
+            None,
+            None,
+            false,
+            Default::default(),
+            None,
+            None,
+            &si,
+            &mut pi,
+        )?;
+        let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
+        let _ = windows::Win32::Foundation::CloseHandle(pi.hProcess);
+    }
+    Ok(())
+}
+
+#[implement(IExplorerCommand)]
+struct StormChildCommand {
+    kind: CmdKind,
+}
+
+impl StormChildCommand {
+    fn new(kind: CmdKind) -> Self {
+        LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+        Self { kind }
+    }
+}
+
+impl Drop for StormChildCommand {
+    fn drop(&mut self) {
+        LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl IExplorerCommand_Impl for StormChildCommand_Impl {
+    fn GetTitle(&self, psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+        if self.kind == CmdKind::Separator {
+            return alloc_co_wstr("");
+        }
+        let lbl = labels_for_lang(resolve_lang());
+        let paths = extract_paths(psiitemarray);
+        let single_stem = if paths.len() == 1 {
+            Some(truncate_label(&stem_for_pack(&paths[0]), 28))
+        } else {
+            None
+        };
+        let title = match self.kind {
+            CmdKind::Open => lbl.open.to_string(),
+            CmdKind::ExtractSmart => lbl.extract_smart.to_string(),
+            CmdKind::ExtractHere => lbl.extract_here.to_string(),
+            CmdKind::ExtractToFolder => {
+                if let Some(stem) = single_stem {
+                    format!("{} \"{}\\\"", lbl.extract_to_prefix, stem)
+                } else {
+                    lbl.extract_to_folder.to_string()
+                }
+            }
+            CmdKind::ExtractPrompt => lbl.extract_prompt.to_string(),
+            CmdKind::Test => lbl.test.to_string(),
+            CmdKind::PackDialog => lbl.pack_dialog.to_string(),
+            CmdKind::PackZip => {
+                if let Some(stem) = single_stem {
+                    format!("{} \"{}.zip\"", lbl.pack_to_prefix, stem)
+                } else {
+                    lbl.pack_zip.to_string()
+                }
+            }
+            CmdKind::Pack7z => {
+                if let Some(stem) = single_stem {
+                    format!("{} \"{}.7z\"", lbl.pack_to_prefix, stem)
+                } else {
+                    lbl.pack_7z.to_string()
+                }
+            }
+            CmdKind::PackZst => {
+                if let Some(stem) = single_stem {
+                    format!("{} \"{}.tar.zst\"", lbl.pack_to_prefix, stem)
+                } else {
+                    lbl.pack_zst.to_string()
+                }
+            }
+            CmdKind::Separator => String::new(),
+        };
+        alloc_co_wstr(&title)
+    }
+
+    fn GetIcon(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+        if self.kind == CmdKind::Separator {
+            return Err(E_NOINTERFACE.into());
+        }
+        let exe = resolve_exe_path().ok_or_else(|| HRESULT(0x80070002u32 as i32))?;
+        alloc_co_wstr(&format!("{},0", exe.to_string_lossy()))
+    }
+
+    fn GetToolTip(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+        alloc_co_wstr("")
+    }
+
+    fn GetCanonicalName(&self) -> Result<GUID> {
+        Ok(self.kind.canonical_guid())
+    }
+
+    fn GetState(&self, psiitemarray: Ref<IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
+        let paths = extract_paths(psiitemarray);
+        if paths.is_empty() {
+            return Ok(ECS_ENABLED.0 as u32);
+        }
+        if self.kind.archive_only() {
+            let has_archive = paths.iter().any(|p| is_archive_path(p));
+            return Ok(if has_archive { ECS_ENABLED.0 as u32 } else { ECS_HIDDEN.0 as u32 });
+        }
+        Ok(ECS_ENABLED.0 as u32)
+    }
+
+    fn Invoke(&self, psiitemarray: Ref<IShellItemArray>, _pbc: Ref<IBindCtx>) -> Result<()> {
+        let paths = extract_paths(psiitemarray);
+        let flag = match self.kind {
+            CmdKind::Open => None,
+            CmdKind::ExtractSmart => Some("--extract-smart"),
+            CmdKind::ExtractHere => Some("--extract-here"),
+            CmdKind::ExtractToFolder => Some("--extract-to-folder"),
+            CmdKind::ExtractPrompt => Some("--extract-prompt"),
+            CmdKind::Test => Some("--test"),
+            CmdKind::PackDialog => Some("--pack-dialog"),
+            CmdKind::PackZip => Some("--pack-zip"),
+            CmdKind::Pack7z => Some("--pack-7z"),
+            CmdKind::PackZst => Some("--pack-zst"),
+            CmdKind::Separator => return Ok(()),
+        };
+        launch_storm(flag, &paths)
+    }
+
+    fn GetFlags(&self) -> Result<u32> {
+        if self.kind == CmdKind::Separator {
+            Ok(ECF_ISSEPARATOR.0 as u32)
+        } else {
+            Ok(ECF_DEFAULT.0 as u32)
+        }
+    }
+
+    fn EnumSubCommands(&self) -> Result<IEnumExplorerCommand> {
+        Err(E_NOINTERFACE.into())
+    }
+}
+
+#[implement(IEnumExplorerCommand)]
+struct StormEnumCommands {
+    items: Vec<IExplorerCommand>,
+    cursor: AtomicU32,
+}
+
+impl StormEnumCommands {
+    fn new(start: u32) -> Self {
+        LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+        let kinds = [
+            CmdKind::Open,
+            CmdKind::ExtractSmart,
+            CmdKind::ExtractHere,
+            CmdKind::ExtractToFolder,
+            CmdKind::ExtractPrompt,
+            CmdKind::Test,
+            CmdKind::Separator,
+            CmdKind::PackDialog,
+            CmdKind::PackZip,
+            CmdKind::Pack7z,
+            CmdKind::PackZst,
+        ];
+        let items = kinds.into_iter().map(|k| StormChildCommand::new(k).into()).collect();
+        Self { items, cursor: AtomicU32::new(start) }
+    }
+}
+
+impl Drop for StormEnumCommands {
+    fn drop(&mut self) {
+        LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl IEnumExplorerCommand_Impl for StormEnumCommands_Impl {
+    fn Next(
+        &self,
+        celt: u32,
+        puicommand: *mut Option<IExplorerCommand>,
+        pceltfetched: *mut u32,
+    ) -> HRESULT {
+        if puicommand.is_null() {
+            return E_POINTER;
+        }
+        let mut fetched = 0u32;
+        let mut idx = self.cursor.load(Ordering::Relaxed) as usize;
+        while fetched < celt && idx < self.items.len() {
+            unsafe {
+                puicommand.add(fetched as usize).write(Some(self.items[idx].clone()));
+            }
+            fetched += 1;
+            idx += 1;
+        }
+        self.cursor.store(idx as u32, Ordering::Relaxed);
+        if !pceltfetched.is_null() {
+            unsafe { *pceltfetched = fetched };
+        }
+        if fetched == celt { S_OK } else { S_FALSE }
+    }
+
+    fn Skip(&self, celt: u32) -> Result<()> {
+        let cur = self.cursor.load(Ordering::Relaxed) as usize;
+        let next = cur.saturating_add(celt as usize).min(self.items.len());
+        self.cursor.store(next as u32, Ordering::Relaxed);
+        if cur + (celt as usize) <= self.items.len() {
+            Ok(())
+        } else {
+            Err(S_FALSE.into())
+        }
+    }
+
+    fn Reset(&self) -> Result<()> {
+        self.cursor.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn Clone(&self) -> Result<IEnumExplorerCommand> {
+        let pos = self.cursor.load(Ordering::Relaxed);
+        Ok(StormEnumCommands::new(pos).into())
+    }
+}
+
+#[implement(IExplorerCommand)]
+struct StormRootCommand;
+
+impl StormRootCommand {
+    fn new() -> Self {
+        LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for StormRootCommand {
+    fn drop(&mut self) {
+        LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl IExplorerCommand_Impl for StormRootCommand_Impl {
+    fn GetTitle(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+        alloc_co_wstr("STORM ARCHIVATOR")
+    }
+
+    fn GetIcon(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+        let exe = resolve_exe_path().ok_or_else(|| HRESULT(0x80070002u32 as i32))?;
+        alloc_co_wstr(&format!("{},0", exe.to_string_lossy()))
+    }
+
+    fn GetToolTip(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+        alloc_co_wstr("STORM ARCHIVATOR")
+    }
+
+    fn GetCanonicalName(&self) -> Result<GUID> {
+        Ok(CLSID_STORM_ROOT)
+    }
+
+    fn GetState(&self, _psiitemarray: Ref<IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
+        Ok(ECS_ENABLED.0 as u32)
+    }
+
+    fn Invoke(&self, psiitemarray: Ref<IShellItemArray>, _pbc: Ref<IBindCtx>) -> Result<()> {
+        let paths = extract_paths(psiitemarray);
+        launch_storm(None, &paths)
+    }
+
+    fn GetFlags(&self) -> Result<u32> {
+        Ok(ECF_HASSUBCOMMANDS.0 as u32)
+    }
+
+    fn EnumSubCommands(&self) -> Result<IEnumExplorerCommand> {
+        Ok(StormEnumCommands::new(0).into())
+    }
+}
+
+#[implement(IClassFactory)]
+struct StormClassFactory;
+
+impl StormClassFactory {
+    fn new() -> Self {
+        LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for StormClassFactory {
+    fn drop(&mut self) {
+        LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl IClassFactory_Impl for StormClassFactory_Impl {
+    fn CreateInstance(
+        &self,
+        punkouter: Ref<windows_core::IUnknown>,
+        riid: *const GUID,
+        ppvobject: *mut *mut c_void,
+    ) -> Result<()> {
+        if ppvobject.is_null() {
+            return Err(E_POINTER.into());
+        }
+        unsafe { *ppvobject = core::ptr::null_mut() };
+        if punkouter.is_some() {
+            return Err(CLASS_E_NOAGGREGATION.into());
+        }
+        let cmd: IExplorerCommand = StormRootCommand::new().into();
+        unsafe { cmd.query(riid, ppvobject).ok() }
+    }
+
+    fn LockServer(&self, flock: BOOL) -> Result<()> {
+        if flock.as_bool() {
+            LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            LIVE_OBJECTS.fetch_sub(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DllMain(
+    hinst: HMODULE,
+    reason: u32,
+    _reserved: *mut c_void,
+) -> BOOL {
+    if reason == DLL_PROCESS_ATTACH {
+        DLL_HMODULE.store(hinst.0 as isize, Ordering::Relaxed);
+        let _ = DisableThreadLibraryCalls(hinst);
+    }
+    BOOL(1)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DllGetClassObject(
+    rclsid: *const GUID,
+    riid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    if ppv.is_null() || rclsid.is_null() || riid.is_null() {
+        return E_POINTER;
+    }
+    *ppv = core::ptr::null_mut();
+    if *rclsid != CLSID_STORM_ROOT {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    let factory: IClassFactory = StormClassFactory::new().into();
+    factory.query(riid, ppv)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DllCanUnloadNow() -> HRESULT {
+    if LIVE_OBJECTS.load(Ordering::Relaxed) <= 0 {
+        S_OK
+    } else {
+        S_FALSE
+    }
+}

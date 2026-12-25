@@ -1522,6 +1522,9 @@ pub fn list_zip(path: &Path, encoding_override: Option<&str>) -> Result<ArchiveI
         encoding_used: encoding_override.unwrap_or("auto").to_string(),
         entries,
         load_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 

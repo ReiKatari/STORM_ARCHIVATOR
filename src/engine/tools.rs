@@ -156,14 +156,16 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
     let storm_cases = [
         ("STORM ARCHIVATOR", "zip", ResourceProfile::Turbo, "Turbo", 2u32),
         ("STORM ARCHIVATOR", "zip", ResourceProfile::Balanced, "Balanced", 3u32),
-        ("STORM ARCHIVATOR", "tar.zst", ResourceProfile::Turbo, "Turbo", 2u32),
         ("STORM ARCHIVATOR", "tar.lz4", ResourceProfile::Turbo, "Turbo", 1u32),
+        ("STORM ARCHIVATOR", "tar.zst", ResourceProfile::Turbo, "Turbo", 2u32),
+        ("STORM ARCHIVATOR", "tar.gz", ResourceProfile::Turbo, "Turbo", 2u32),
+        ("STORM ARCHIVATOR", "7z", ResourceProfile::Turbo, "Turbo", 1u32),
         ("STORM ARCHIVATOR", "7z", ResourceProfile::Balanced, "Balanced", 3u32),
     ];
 
     for (tool, fmt, profile, prof_label, lvl) in storm_cases {
-        let arch = out_dir.join(format!("storm_{prof_label}.{fmt}"));
-        let ed = ext_dir.join(format!("storm_{prof_label}_{fmt}"));
+        let arch = out_dir.join(format!("storm_{prof_label}_{}.{}", fmt.replace('.', "_"), fmt));
+        let ed = ext_dir.join(format!("storm_{prof_label}_{}", fmt.replace('.', "_")));
         let p_opts = PackOptions {
             sources: vec![corpus.to_string_lossy().to_string()],
             output_path: arch.to_string_lossy().to_string(),
@@ -172,12 +174,12 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
             method: String::new(),
             profile,
             custom_threads: 0,
-            ram_limit_mb: 256,
+            ram_limit_mb: 512,
             smart_auto_store: true,
             password: String::new(),
             aes256: true,
             encrypt_headers: false,
-            solid: false,
+            solid: fmt == "7z",
             split_mb: 0,
             comment: String::new(),
             excludes: Vec::new(),
@@ -201,7 +203,7 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
             overwrite: true,
             profile,
             custom_threads: 0,
-            ram_limit_mb: 256,
+            ram_limit_mb: 512,
             preserve_timestamps: false,
             delete_archive_after: false,
         };
@@ -224,6 +226,74 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
             verified: true,
         });
         let _ = fs::remove_dir_all(&ed);
+    }
+
+    // STORM RAR5 benchmark (MT Rar.exe pack + STORM native parallel UnRAR unpack)
+    if detect_external_winrar().is_some() {
+        let arch = out_dir.join("storm_rar5.rar");
+        let ed = ext_dir.join("storm_rar5");
+        let p_opts = PackOptions {
+            sources: vec![corpus.to_string_lossy().to_string()],
+            output_path: arch.to_string_lossy().to_string(),
+            format: "rar".to_string(),
+            level: 3,
+            method: String::new(),
+            profile: ResourceProfile::Turbo,
+            custom_threads: 0,
+            ram_limit_mb: 512,
+            smart_auto_store: true,
+            password: String::new(),
+            aes256: true,
+            encrypt_headers: false,
+            solid: false,
+            split_mb: 0,
+            comment: String::new(),
+            excludes: Vec::new(),
+            base_dir: corpus.to_string_lossy().to_string(),
+            delete_sources_after: false,
+            verify_after_pack: false,
+            sfx: false,
+            separate_archives: false,
+        };
+        let t0 = Instant::now();
+        let pack_res = pack_archive(&p_opts, Arc::new(NoopProgress));
+        let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if let Ok(out_sz) = pack_res {
+            if arch.exists() {
+                let e_opts = ExtractOptions {
+                    archive_path: arch.to_string_lossy().to_string(),
+                    dest_dir: ed.to_string_lossy().to_string(),
+                    smart_extract: false,
+                    selected_entries: Vec::new(),
+                    password: String::new(),
+                    encoding: "auto".to_string(),
+                    overwrite: true,
+                    profile: ResourceProfile::Turbo,
+                    custom_threads: 0,
+                    ram_limit_mb: 512,
+                    preserve_timestamps: false,
+                    delete_archive_after: false,
+                };
+                let t1 = Instant::now();
+                let u_ok = extract_archive(&e_opts, Arc::new(NoopProgress)).is_ok();
+                let unpack_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                rows.push(BenchmarkRow {
+                    tool: "STORM ARCHIVATOR".to_string(),
+                    format: "RAR5".to_string(),
+                    profile: "Turbo MT".to_string(),
+                    corpus_mb,
+                    output_mb: out_sz as f64 / (1024.0 * 1024.0),
+                    ratio_pct: (out_sz as f64 / corpus_bytes as f64) * 100.0,
+                    pack_ms,
+                    pack_mb_s: corpus_mb / (pack_ms / 1000.0).max(0.001),
+                    unpack_ms,
+                    unpack_mb_s: corpus_mb / (unpack_ms / 1000.0).max(0.001),
+                    peak_ram_mb: 0.0,
+                    verified: u_ok,
+                });
+                let _ = fs::remove_dir_all(&ed);
+            }
+        }
     }
 
     if include_external {
@@ -265,36 +335,38 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
             }
         }
         if let Some(z7) = detect_external_7zip() {
-            let arch = out_dir.join("sevenzip.zip");
-            let ed = ext_dir.join("sevenzip_zip");
-            let t0 = Instant::now();
-            let mut c = Command::new(&z7);
-            hide_win(&mut c);
-            c.arg("a").arg("-tzip").arg("-mx=5").arg("-mmt=on").arg("-bd").arg("-bso0").arg(&arch).arg(format!("{}\\*", corpus.display()));
-            let ok = c.status().map(|s| s.success()).unwrap_or(false);
-            let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            if ok && arch.exists() {
-                let out_sz = fs::metadata(&arch)?.len();
-                let t1 = Instant::now();
-                let mut e = Command::new(&z7);
-                hide_win(&mut e);
-                e.arg("x").arg("-y").arg("-bd").arg("-bso0").arg(format!("-o{}", ed.display())).arg(&arch);
-                let u_ok = e.status().map(|s| s.success()).unwrap_or(false);
-                let unpack_ms = t1.elapsed().as_secs_f64() * 1000.0;
-                rows.push(BenchmarkRow {
-                    tool: "7-Zip".to_string(),
-                    format: "ZIP".to_string(),
-                    profile: "Default -mx=5".to_string(),
-                    corpus_mb,
-                    output_mb: out_sz as f64 / (1024.0 * 1024.0),
-                    ratio_pct: (out_sz as f64 / corpus_bytes as f64) * 100.0,
-                    pack_ms,
-                    pack_mb_s: corpus_mb / (pack_ms / 1000.0).max(0.001),
-                    unpack_ms,
-                    unpack_mb_s: corpus_mb / (unpack_ms / 1000.0).max(0.001),
-                    peak_ram_mb: 0.0,
-                    verified: u_ok,
-                });
+            for (fmt_lbl, tflag, ext, mx) in [("7Z", "-t7z", "7z", "-mx=5"), ("ZIP", "-tzip", "zip", "-mx=5")] {
+                let arch = out_dir.join(format!("sevenzip.{ext}"));
+                let ed = ext_dir.join(format!("sevenzip_{ext}"));
+                let t0 = Instant::now();
+                let mut c = Command::new(&z7);
+                hide_win(&mut c);
+                c.arg("a").arg(tflag).arg(mx).arg("-mmt=on").arg("-bd").arg("-bso0").arg(&arch).arg(format!("{}\\*", corpus.display()));
+                let ok = c.status().map(|s| s.success()).unwrap_or(false);
+                let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ok && arch.exists() {
+                    let out_sz = fs::metadata(&arch)?.len();
+                    let t1 = Instant::now();
+                    let mut e = Command::new(&z7);
+                    hide_win(&mut e);
+                    e.arg("x").arg("-y").arg("-bd").arg("-bso0").arg(format!("-o{}", ed.display())).arg(&arch);
+                    let u_ok = e.status().map(|s| s.success()).unwrap_or(false);
+                    let unpack_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                    rows.push(BenchmarkRow {
+                        tool: "7-Zip".to_string(),
+                        format: fmt_lbl.to_string(),
+                        profile: format!("Default {mx}"),
+                        corpus_mb,
+                        output_mb: out_sz as f64 / (1024.0 * 1024.0),
+                        ratio_pct: (out_sz as f64 / corpus_bytes as f64) * 100.0,
+                        pack_ms,
+                        pack_mb_s: corpus_mb / (pack_ms / 1000.0).max(0.001),
+                        unpack_ms,
+                        unpack_mb_s: corpus_mb / (unpack_ms / 1000.0).max(0.001),
+                        peak_ram_mb: 0.0,
+                        verified: u_ok,
+                    });
+                }
             }
         }
     }

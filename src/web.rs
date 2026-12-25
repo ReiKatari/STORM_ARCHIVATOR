@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::net::SocketAddr;
@@ -20,7 +21,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use crate::engine::codecs::{list_archive, preview_entry};
+use crate::embedded_fonts;
+use crate::engine::codecs::{
+    list_archive, preview_entry, resolve_vault_password_for_archive, verify_archive_password,
+    VaultMatch,
+};
 use crate::engine::entropy::{detect_format, format_catalog, ArchiveFormat, ALL_ASSOCIATED_EXTENSIONS, RECOMMENDED_EXTENSIONS};
 use crate::engine::jobs::JobManager;
 use crate::engine::scheduler::ResourceProfile;
@@ -55,7 +60,68 @@ pub struct AppState {
     pub on_event: Option<EventCb>,
     pub http_client: reqwest::Client,
     pub last_update: Arc<Mutex<Option<UpdateInfo>>>,
+    pub unlocked_passwords: Arc<Mutex<HashMap<PathBuf, VaultMatch>>>,
     pub headless: bool,
+}
+
+fn vault_entry_json(v: &VaultEntry) -> Value {
+    json!({
+        "id": v.id,
+        "label": v.label,
+        "sites": v.sites,
+        "auto_apply": v.auto_apply,
+        "use_count": v.use_count,
+        "last_used_at": v.last_used_at,
+        "created_at": v.created_at,
+    })
+}
+
+fn cache_unlocked_password(state: &AppState, path: &Path, matched: &VaultMatch) {
+    if let Ok(mut g) = state.unlocked_passwords.lock() {
+        g.insert(path.to_path_buf(), matched.clone());
+        if let Ok(canon) = fs::canonicalize(path) {
+            g.insert(canon, matched.clone());
+        }
+    }
+}
+
+fn lookup_cached_password(state: &AppState, path: &Path) -> Option<VaultMatch> {
+    let g = state.unlocked_passwords.lock().ok()?;
+    if let Some(m) = g.get(path) {
+        return Some(m.clone());
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        if let Some(m) = g.get(&canon) {
+            return Some(m.clone());
+        }
+    }
+    None
+}
+
+fn record_vault_use(state: &AppState, vault_id: &str) {
+    if let Ok(mut s) = state.settings.lock() {
+        if let Some(entry) = s.password_vault.iter_mut().find(|v| v.id == vault_id) {
+            entry.use_count = entry.use_count.saturating_add(1);
+            entry.last_used_at = chrono::Utc::now().to_rfc3339();
+            let _ = storage::save_settings(&s);
+        }
+    }
+}
+
+fn auto_resolve_and_record_password(state: &AppState, path: &Path, explicit_pw: &str) -> (String, Option<VaultMatch>) {
+    if !explicit_pw.is_empty() {
+        return (explicit_pw.to_string(), None);
+    }
+    if let Some(cached) = lookup_cached_password(state, path) {
+        return (cached.password.clone(), Some(cached));
+    }
+    let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
+    if let Some(matched) = resolve_vault_password_for_archive(path, &settings) {
+        cache_unlocked_password(state, path, &matched);
+        record_vault_use(state, &matched.id);
+        return (matched.password.clone(), Some(matched));
+    }
+    (String::new(), None)
 }
 
 pub fn generate_token() -> String {
@@ -69,7 +135,7 @@ fn check_auth(req: &Request, state: &AppState) -> bool {
         return true;
     }
     let path = req.uri().path();
-    if path == "/" || path.starts_with("/ui/") || path == "/icon.png" || path.starts_with("/assets/") {
+    if path == "/" || path.starts_with("/ui/") || path == "/icon.png" || path.starts_with("/assets/") || path.starts_with("/fonts/") {
         return true;
     }
     if let Some(h) = req.headers().get("x-storm-token").and_then(|v| v.to_str().ok()) {
@@ -145,6 +211,20 @@ async fn api_guide_img(axum::extract::Path(name): axum::extract::Path<String>) -
         return Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_TYPE, "image/png")
+            .header(CACHE_CONTROL, "no-store")
+            .body(Body::from(bytes))
+            .unwrap();
+    }
+    (StatusCode::NOT_FOUND, "Not found").into_response()
+}
+
+async fn api_font_file(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let safe = name.replace("..", "").replace(['/', '\\'], "");
+    if let Some(bytes) = embedded_fonts::get_font(&format!("/fonts/{safe}")) {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "font/woff2")
+            .header(CACHE_CONTROL, "public, max-age=31536000, immutable")
             .body(Body::from(bytes))
             .unwrap();
     }
@@ -287,7 +367,40 @@ async fn api_archive_open(State(state): State<AppState>, Json(req): Json<OpenArc
     let p = PathBuf::from(&req.path);
     let enc = if req.encoding.is_empty() || req.encoding == "auto" { None } else { Some(req.encoding) };
     let pw = req.password.clone();
-    let res = tokio::task::spawn_blocking(move || list_archive(&p, enc.as_deref(), &pw)).await;
+    let st_bg = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let origin_domains = crate::engine::security::read_archive_source_sites(&p).domains;
+        let first_try = list_archive(&p, enc.as_deref(), &pw);
+        let mut info = match first_try {
+            Ok(i) => i,
+            Err(e) => {
+                if pw.is_empty() {
+                    let (auto_pw, matched) = auto_resolve_and_record_password(&st_bg, &p, "");
+                    if let Some(m) = matched {
+                        let mut i = list_archive(&p, enc.as_deref(), &auto_pw)?;
+                        i.auto_unlocked_label = m.label;
+                        i.auto_unlocked_site = m.matched_site.unwrap_or_default();
+                        if i.detected_source_sites.is_empty() {
+                            i.detected_source_sites = origin_domains;
+                        }
+                        return Ok::<_, anyhow::Error>(i);
+                    }
+                }
+                return Err(e);
+            }
+        };
+        if info.detected_source_sites.is_empty() {
+            info.detected_source_sites = origin_domains;
+        }
+        if pw.is_empty() && info.is_encrypted {
+            let (_auto_pw, matched) = auto_resolve_and_record_password(&st_bg, &p, "");
+            if let Some(m) = matched {
+                info.auto_unlocked_label = m.label;
+                info.auto_unlocked_site = m.matched_site.unwrap_or_default();
+            }
+        }
+        Ok(info)
+    }).await;
     match res {
         Ok(Ok(info)) => {
             if let Ok(mut s) = state.settings.lock() {
@@ -311,11 +424,12 @@ struct PreviewReq {
     encoding: String,
 }
 
-async fn api_archive_preview(Json(req): Json<PreviewReq>) -> impl IntoResponse {
+async fn api_archive_preview(State(state): State<AppState>, Json(req): Json<PreviewReq>) -> impl IntoResponse {
     let p = PathBuf::from(&req.archive_path);
     let enc = if req.encoding.is_empty() || req.encoding == "auto" { None } else { Some(req.encoding) };
     let res = tokio::task::spawn_blocking(move || {
-        preview_entry(&p, &req.entry_path, &req.password, enc.as_deref())
+        let (pw, _) = auto_resolve_and_record_password(&state, &p, &req.password);
+        preview_entry(&p, &req.entry_path, &pw, enc.as_deref())
     })
     .await;
     match res {
@@ -325,7 +439,27 @@ async fn api_archive_preview(Json(req): Json<PreviewReq>) -> impl IntoResponse {
     }
 }
 
-async fn api_pack(State(state): State<AppState>, Json(opts): Json<PackOptions>) -> impl IntoResponse {
+#[derive(Deserialize)]
+struct PackApiReq {
+    #[serde(flatten)]
+    opts: PackOptions,
+    #[serde(default)]
+    vault_id: String,
+}
+
+async fn api_pack(State(state): State<AppState>, Json(req): Json<PackApiReq>) -> impl IntoResponse {
+    let mut opts = req.opts;
+    if opts.password.is_empty() && !req.vault_id.is_empty() {
+        let secret = state.settings.lock().ok().and_then(|s| {
+            s.password_vault.iter().find(|v| v.id == req.vault_id).map(|v| v.secret_b64.clone())
+        });
+        if let Some(b64) = secret {
+            if let Some(pw) = storage::dpapi_unprotect(&b64) {
+                opts.password = pw;
+                record_vault_use(&state, &req.vault_id);
+            }
+        }
+    }
     if opts.separate_archives && opts.sources.len() > 1 {
         let mut ids = Vec::new();
         for src in &opts.sources {
@@ -387,21 +521,66 @@ async fn api_archive_scan(Json(req): Json<HashReq>) -> impl IntoResponse {
     }
 }
 
-async fn api_archive_unlock_vault(State(state): State<AppState>, Json(req): Json<HashReq>) -> impl IntoResponse {
-    let entries = state.settings.lock().map(|s| s.password_vault.clone()).unwrap_or_default();
+#[derive(Deserialize)]
+struct UnlockVaultReq {
+    path: String,
+    #[serde(default)]
+    vault_id: String,
+}
+
+async fn api_archive_unlock_vault(State(state): State<AppState>, Json(req): Json<UnlockVaultReq>) -> impl IntoResponse {
+    let st_bg = state.clone();
     let p = PathBuf::from(&req.path);
+    let specific_id = req.vault_id.trim().to_string();
     let res = tokio::task::spawn_blocking(move || {
-        for v in entries {
-            if let Some(pw) = storage::dpapi_unprotect(&v.secret_b64) {
-                if let Ok(info) = list_archive(&p, None, &pw) {
-                    return Ok((v.label, info));
-                }
+        let settings = st_bg.settings.lock().map(|s| s.clone()).unwrap_or_default();
+        let origin = crate::engine::security::read_archive_source_sites(&p);
+        let matched = if !specific_id.is_empty() {
+            let entry = settings
+                .password_vault
+                .iter()
+                .find(|v| v.id == specific_id)
+                .ok_or_else(|| anyhow::anyhow!("Vault entry not found"))?;
+            let pw = storage::dpapi_unprotect(&entry.secret_b64)
+                .ok_or_else(|| anyhow::anyhow!("Failed to decrypt vault entry"))?;
+            if !verify_archive_password(&p, &pw) {
+                anyhow::bail!("Selected password does not unlock this archive");
             }
+            let matched_site = entry
+                .sites
+                .iter()
+                .find(|s| crate::engine::security::site_matches(s, &origin.domains))
+                .and_then(|s| crate::engine::security::normalize_site_domain(s));
+            VaultMatch {
+                id: entry.id.clone(),
+                label: entry.label.clone(),
+                matched_site,
+                password: pw,
+            }
+        } else {
+            resolve_vault_password_for_archive(&p, &settings)
+                .ok_or_else(|| anyhow::anyhow!("No matching password found in vault"))?
+        };
+        let mut info = list_archive(&p, None, &matched.password)?;
+        if info.detected_source_sites.is_empty() {
+            info.detected_source_sites = origin.domains;
         }
-        Err(anyhow::anyhow!("No matching password found in vault"))
+        info.auto_unlocked_label = matched.label.clone();
+        info.auto_unlocked_site = matched.matched_site.clone().unwrap_or_default();
+        cache_unlocked_password(&st_bg, &p, &matched);
+        record_vault_use(&st_bg, &matched.id);
+        Ok::<_, anyhow::Error>((matched, info))
     }).await;
     match res {
-        Ok(Ok((label, info))) => (StatusCode::OK, Json(json!({ "matched_label": label, "archive": info }))),
+        Ok(Ok((m, info))) => (
+            StatusCode::OK,
+            Json(json!({
+                "matched_id": m.id,
+                "matched_label": m.label,
+                "matched_site": m.matched_site.unwrap_or_default(),
+                "archive": info,
+            })),
+        ),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -429,17 +608,19 @@ struct ArchiveSearchReq {
 }
 fn default_search_limit() -> usize { 200 }
 
-async fn api_archive_search(Json(req): Json<ArchiveSearchReq>) -> impl IntoResponse {
+async fn api_archive_search(State(state): State<AppState>, Json(req): Json<ArchiveSearchReq>) -> impl IntoResponse {
     let res = tokio::task::spawn_blocking(move || {
+        let p = Path::new(&req.path);
+        let (pw, _) = auto_resolve_and_record_password(&state, p, &req.password);
         search_archive_content(
-            Path::new(&req.path),
+            p,
             &req.query,
             req.case_sensitive,
             req.search_content,
             &req.ext_filter,
             req.min_size,
             req.max_size,
-            &req.password,
+            &pw,
             req.max_hits,
         )
     }).await;
@@ -467,43 +648,47 @@ struct BatchExtractReq {
 }
 
 async fn api_batch_extract(State(state): State<AppState>, Json(req): Json<BatchExtractReq>) -> impl IntoResponse {
-    let vault = if req.auto_vault && req.password.is_empty() {
-        state.settings.lock().map(|s| s.password_vault.clone()).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let mut ids = Vec::new();
-    for arch in req.archives {
-        let mut pw = req.password.clone();
-        if pw.is_empty() && !vault.is_empty() {
-            let p = PathBuf::from(&arch);
-            if let Ok(info) = list_archive(&p, None, "") {
-                if info.is_encrypted {
-                    for v in &vault {
-                        if let Some(cand) = storage::dpapi_unprotect(&v.secret_b64) {
-                            if list_archive(&p, None, &cand).is_ok() {
-                                pw = cand;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
+    let st_bg = state.clone();
+    let dest_dir = req.dest_dir.clone();
+    let smart_extract = req.smart_extract;
+    let delete_after = req.delete_after;
+    let auto_vault = req.auto_vault;
+    let explicit_pw = req.password.clone();
+    let profile = req.profile;
+    let archives = req.archives.clone();
+
+    let jobs_opts = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(archives.len());
+        for arch in archives {
+            let pw = if !explicit_pw.is_empty() {
+                explicit_pw.clone()
+            } else if auto_vault {
+                auto_resolve_and_record_password(&st_bg, Path::new(&arch), "").0
+            } else {
+                String::new()
+            };
+            out.push(ExtractOptions {
+                archive_path: arch,
+                dest_dir: dest_dir.clone(),
+                smart_extract,
+                selected_entries: Vec::new(),
+                password: pw,
+                encoding: "auto".to_string(),
+                overwrite: true,
+                profile,
+                custom_threads: 0,
+                ram_limit_mb: 256,
+                preserve_timestamps: true,
+                delete_archive_after: delete_after,
+            });
         }
-        let e_opts = ExtractOptions {
-            archive_path: arch,
-            dest_dir: req.dest_dir.clone(),
-            smart_extract: req.smart_extract,
-            selected_entries: Vec::new(),
-            password: pw,
-            encoding: "auto".to_string(),
-            overwrite: true,
-            profile: req.profile,
-            custom_threads: 0,
-            ram_limit_mb: 256,
-            preserve_timestamps: true,
-            delete_archive_after: req.delete_after,
-        };
+        out
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut ids = Vec::with_capacity(jobs_opts.len());
+    for e_opts in jobs_opts {
         ids.push(state.jobs.spawn_extract(e_opts));
     }
     Json(json!({ "started": ids.len(), "job_ids": ids }))
@@ -514,7 +699,14 @@ async fn api_telemetry(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!({ "cpu_pct": cpu_pct, "ram_mb": ram_mb, "active_jobs": state.jobs.active_count() }))
 }
 
-async fn api_extract(State(state): State<AppState>, Json(opts): Json<ExtractOptions>) -> impl IntoResponse {
+async fn api_extract(State(state): State<AppState>, Json(mut opts): Json<ExtractOptions>) -> impl IntoResponse {
+    if opts.password.is_empty() {
+        let st_bg = state.clone();
+        let ap = PathBuf::from(&opts.archive_path);
+        if let Ok((pw, _)) = tokio::task::spawn_blocking(move || auto_resolve_and_record_password(&st_bg, &ap, "")).await {
+            opts.password = pw;
+        }
+    }
     let id = state.jobs.spawn_extract(opts);
     Json(json!({ "job_id": id }))
 }
@@ -529,7 +721,15 @@ struct TestReq {
 }
 
 async fn api_test(State(state): State<AppState>, Json(req): Json<TestReq>) -> impl IntoResponse {
-    let id = state.jobs.spawn_test(req.archive_path, req.password, req.profile);
+    let mut pw = req.password;
+    if pw.is_empty() {
+        let st_bg = state.clone();
+        let ap = PathBuf::from(&req.archive_path);
+        if let Ok((resolved, _)) = tokio::task::spawn_blocking(move || auto_resolve_and_record_password(&st_bg, &ap, "")).await {
+            pw = resolved;
+        }
+    }
+    let id = state.jobs.spawn_test(req.archive_path, pw, req.profile);
     Json(json!({ "job_id": id }))
 }
 
@@ -748,10 +948,34 @@ async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Valu
     let updated = if let Ok(mut s) = state.settings.lock() {
         if let Some(v) = patch.get("theme").and_then(|x| x.as_str()) { s.theme = v.to_string(); }
         if let Some(v) = patch.get("accent").and_then(|x| x.as_str()) { s.accent = v.to_string(); }
-        if let Some(v) = patch.get("font").and_then(|x| x.as_str()) { s.font = v.to_string(); }
-        if let Some(v) = patch.get("language").and_then(|x| x.as_str()) { s.language = v.to_string(); }
-        if let Some(v) = patch.get("ui_scale").and_then(|x| x.as_f64()) { s.ui_scale = v.clamp(0.75, 2.0); }
+        if let Some(v) = patch.get("font").and_then(|x| x.as_str()) {
+            s.font = storage::normalize_font_name(v);
+            s.font_default_v2_migrated = true;
+        }
+        if let Some(v) = patch.get("language").and_then(|x| x.as_str()) {
+            s.language = storage::normalize_language_code(v).unwrap_or("en").to_string();
+        }
+        if let Some(v) = patch.get("scale").and_then(|x| x.as_str()) {
+            let trimmed = v.trim();
+            if trimmed.eq_ignore_ascii_case("auto") {
+                s.scale = "auto".to_string();
+                s.ui_scale = 1.0;
+            } else if let Ok(pct) = trimmed.trim_end_matches('%').parse::<u32>() {
+                let clamped = pct.clamp(75, 200);
+                s.scale = clamped.to_string();
+                s.ui_scale = clamped as f64 / 100.0;
+            }
+        } else if let Some(v) = patch.get("ui_scale").and_then(|x| x.as_f64()) {
+            let clamped = v.clamp(0.75, 2.0);
+            s.ui_scale = clamped;
+            s.scale = if (clamped - 1.0).abs() < 0.01 {
+                "auto".to_string()
+            } else {
+                format!("{}", (clamped * 100.0).round() as u32)
+            };
+        }
         if let Some(v) = patch.get("close_to_tray").and_then(|x| x.as_bool()) { s.close_to_tray = v; }
+        if let Some(v) = patch.get("auto_check_updates").and_then(|x| x.as_bool()) { s.auto_check_updates = v; }
         if let Some(v) = patch.get("default_format").and_then(|x| x.as_str()) { s.default_format = v.to_string(); }
         if let Some(v) = patch.get("default_level").and_then(|x| x.as_u64()) { s.default_level = v as u32; }
         if let Some(v) = patch.get("resource_profile").and_then(|x| serde_json::from_value(x.clone()).ok()) {
@@ -769,8 +993,8 @@ async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Valu
         if let Some(v) = patch.get("post_queue_action").and_then(|x| x.as_str()) { s.post_queue_action = v.to_string(); }
         if let Some(v) = patch.get("aes256_default").and_then(|x| x.as_bool()) { s.aes256_default = v; }
         if let Some(v) = patch.get("verify_after_pack").and_then(|x| x.as_bool()) { s.verify_after_pack = v; }
-        if let Some(v) = patch.get("settings_modal_w").and_then(|x| x.as_u64()) { s.settings_modal_w = (v as u32).clamp(720, 1800); }
-        if let Some(v) = patch.get("settings_modal_h").and_then(|x| x.as_u64()) { s.settings_modal_h = (v as u32).clamp(500, 1200); }
+        if let Some(v) = patch.get("settings_modal_w").and_then(|x| x.as_u64()) { s.settings_modal_w = (v as u32).clamp(540, 1800); }
+        if let Some(v) = patch.get("settings_modal_h").and_then(|x| x.as_u64()) { s.settings_modal_h = (v as u32).clamp(420, 1200); }
         if let Some(v) = patch.get("skipped_version").and_then(|x| x.as_str()) { s.skipped_version = v.to_string(); }
         if let Some(v) = patch.get("last_dir").and_then(|x| x.as_str()) { s.last_dir = v.to_string(); }
         let _ = storage::save_settings(&s);
@@ -832,29 +1056,121 @@ async fn api_shell_assoc(State(state): State<AppState>, Json(req): Json<AssocReq
     }
 }
 
+fn parse_req_sites(sites: &[String], sites_text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sites {
+        if let Some(d) = crate::engine::security::normalize_site_domain(s) {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    for d in crate::engine::security::parse_site_list(sites_text) {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
 #[derive(Deserialize)]
 struct VaultAddReq {
     label: String,
     password: String,
+    #[serde(default)]
+    sites: Vec<String>,
+    #[serde(default)]
+    sites_text: String,
+    #[serde(default = "default_true")]
+    auto_apply: bool,
 }
 
 async fn api_vault_add(State(state): State<AppState>, Json(req): Json<VaultAddReq>) -> impl IntoResponse {
+    let label = req.label.trim().to_string();
+    if label.is_empty() || req.password.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Label and password are required" })));
+    }
     let Some(cipher) = storage::dpapi_protect(&req.password) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "DPAPI encryption failed" })));
     };
     let entry = VaultEntry {
         id: format!("pw_{}", rand::random::<u32>()),
-        label: req.label,
+        label,
         secret_b64: cipher,
         created_at: chrono::Utc::now().to_rfc3339(),
+        sites: parse_req_sites(&req.sites, &req.sites_text),
+        auto_apply: req.auto_apply,
+        use_count: 0,
+        last_used_at: String::new(),
     };
     let list = if let Ok(mut s) = state.settings.lock() {
         s.password_vault.push(entry);
         let _ = storage::save_settings(&s);
-        s.password_vault.iter().map(|v| json!({ "id": v.id, "label": v.label, "created_at": v.created_at })).collect::<Vec<_>>()
+        s.password_vault.iter().map(vault_entry_json).collect::<Vec<_>>()
     } else {
         Vec::new()
     };
+    (StatusCode::OK, Json(json!({ "vault": list })))
+}
+
+#[derive(Deserialize)]
+struct VaultUpdateReq {
+    id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    sites: Option<Vec<String>>,
+    #[serde(default)]
+    sites_text: Option<String>,
+    #[serde(default)]
+    auto_apply: Option<bool>,
+}
+
+async fn api_vault_update(State(state): State<AppState>, Json(req): Json<VaultUpdateReq>) -> impl IntoResponse {
+    let mut found = false;
+    let mut err_msg = None;
+    let list = if let Ok(mut s) = state.settings.lock() {
+        if let Some(v) = s.password_vault.iter_mut().find(|x| x.id == req.id) {
+            found = true;
+            if let Some(lbl) = req.label {
+                let t = lbl.trim();
+                if !t.is_empty() {
+                    v.label = t.to_string();
+                }
+            }
+            if let Some(pw) = req.password {
+                if !pw.is_empty() {
+                    match storage::dpapi_protect(&pw) {
+                        Some(c) => v.secret_b64 = c,
+                        None => err_msg = Some("DPAPI encryption failed"),
+                    }
+                }
+            }
+            if req.sites.is_some() || req.sites_text.is_some() {
+                v.sites = parse_req_sites(
+                    req.sites.as_deref().unwrap_or(&[]),
+                    req.sites_text.as_deref().unwrap_or(""),
+                );
+            }
+            if let Some(aa) = req.auto_apply {
+                v.auto_apply = aa;
+            }
+            if err_msg.is_none() {
+                let _ = storage::save_settings(&s);
+            }
+        }
+        s.password_vault.iter().map(vault_entry_json).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    if let Some(em) = err_msg {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": em })));
+    }
+    if !found {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Vault entry not found" })));
+    }
     (StatusCode::OK, Json(json!({ "vault": list })))
 }
 
@@ -867,11 +1183,120 @@ async fn api_vault_delete(State(state): State<AppState>, Json(req): Json<VaultId
     let list = if let Ok(mut s) = state.settings.lock() {
         s.password_vault.retain(|v| v.id != req.id);
         let _ = storage::save_settings(&s);
-        s.password_vault.iter().map(|v| json!({ "id": v.id, "label": v.label, "created_at": v.created_at })).collect::<Vec<_>>()
+        s.password_vault.iter().map(vault_entry_json).collect::<Vec<_>>()
     } else {
         Vec::new()
     };
     Json(json!({ "vault": list }))
+}
+
+#[derive(Deserialize, Default)]
+struct BackupExportReq {
+    #[serde(default)]
+    return_json: bool,
+}
+
+async fn api_backup_export(State(state): State<AppState>, req: Option<Json<BackupExportReq>>) -> impl IntoResponse {
+    let return_json = req.map(|r| r.return_json).unwrap_or(false) || state.headless;
+    let payload = state
+        .settings
+        .lock()
+        .map(|s| storage::export_safe_backup_json(&s))
+        .unwrap_or_else(|_| json!({}));
+    if return_json {
+        return (StatusCode::OK, Json(json!({ "ok": true, "backup": payload }))).into_response();
+    }
+    let pretty = serde_json::to_string_pretty(&payload).unwrap_or_default();
+    let res = tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name("storm_archivator_backup.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+            {
+                fs::write(&path, pretty.as_bytes())?;
+                return Ok::<Option<String>, std::io::Error>(Some(path.to_string_lossy().to_string()));
+            }
+            return Ok(None);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = pretty;
+            Ok::<Option<String>, std::io::Error>(None)
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(path))) => (StatusCode::OK, Json(json!({ "ok": true, "path": path }))).into_response(),
+        Ok(Ok(None)) => (StatusCode::OK, Json(json!({ "ok": false, "cancelled": true }))).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct BackupImportReq {
+    #[serde(default)]
+    json: String,
+}
+
+async fn api_backup_import(State(state): State<AppState>, req: Option<Json<BackupImportReq>>) -> impl IntoResponse {
+    let inline_json = req.map(|r| r.json.clone()).unwrap_or_default();
+    let raw_opt = if !inline_json.trim().is_empty() {
+        Ok(Some(inline_json))
+    } else if state.headless {
+        Err("No backup JSON provided".to_string())
+    } else {
+        let picked = tokio::task::spawn_blocking(|| {
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                    return fs::read_to_string(&path).map(Some).map_err(|e| e.to_string());
+                }
+                return Ok(None);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                Ok::<Option<String>, String>(None)
+            }
+        })
+        .await;
+        match picked {
+            Ok(v) => v,
+            Err(e) => Err(e.to_string()),
+        }
+    };
+
+    let raw = match raw_opt {
+        Ok(Some(r)) => r,
+        Ok(None) => return (StatusCode::OK, Json(json!({ "ok": false, "cancelled": true }))).into_response(),
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+
+    let imported_res = if let Ok(mut s) = state.settings.lock() {
+        match storage::import_safe_backup_json(&s, &raw) {
+            Ok(next) => {
+                *s = next.clone();
+                state.jobs.set_max_concurrent(s.max_concurrent_jobs);
+                let _ = storage::save_settings(&s);
+                emit_host(&state, UserEvent::TrayThemeChanged(s.theme.clone(), s.accent.clone()));
+                emit_host(&state, UserEvent::TrayLangChanged(storage::resolve_language(&s.language)));
+                let mut s_pub = s.clone();
+                for v in s_pub.password_vault.iter_mut() {
+                    v.secret_b64 = "***".to_string();
+                }
+                Ok(s_pub)
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    } else {
+        Err("Settings lock error".to_string())
+    };
+    match imported_res {
+        Ok(settings) => (StatusCode::OK, Json(json!({ "ok": true, "settings": settings }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 async fn api_update_check(State(state): State<AppState>) -> impl IntoResponse {
@@ -919,10 +1344,13 @@ async fn api_window_action(State(state): State<AppState>, Json(req): Json<WinAct
             if to_tray {
                 emit_host(&state, UserEvent::HideToTray);
             } else {
-                emit_host(&state, UserEvent::ExitApp);
+                emit_host(&state, UserEvent::EvalJs("window.__stormRequestExit && window.__stormRequestExit()".to_string()));
             }
         }
         "exit" => emit_host(&state, UserEvent::ExitApp),
+        "open_data_dir" => {
+            let _ = open::that(storage::data_dir());
+        }
         "drag" => emit_host(&state, UserEvent::DragWindow),
         "resize" => emit_host(&state, UserEvent::DragResizeWindow(req.arg)),
         "pick_archive" => emit_host(&state, UserEvent::PickArchive),
@@ -976,6 +1404,8 @@ fn tokio_stream_from_rx(rx: broadcast::Receiver<String>) -> impl futures_util::S
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(serve_index))
+        .route("/ui/fonts.css", get(|| serve_asset("text/css; charset=utf-8", embedded_fonts::UI_FONTS_CSS.as_bytes())))
+        .route("/fonts/{name}", get(api_font_file))
         .route("/ui/styles.css", get(|| serve_asset("text/css; charset=utf-8", UI_STYLES_CSS.as_bytes())))
         .route("/ui/i18n.js", get(|| serve_asset("application/javascript; charset=utf-8", UI_I18N_JS.as_bytes())))
         .route("/ui/charts.js", get(|| serve_asset("application/javascript; charset=utf-8", UI_CHARTS_JS.as_bytes())))
@@ -1009,9 +1439,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/bench", post(api_bench))
         .route("/api/jobs/control", post(api_job_control))
         .route("/api/settings/save", post(api_settings_save))
+        .route("/api/backup/export", post(api_backup_export))
+        .route("/api/backup/import", post(api_backup_import))
         .route("/api/shell/context", post(api_shell_context))
         .route("/api/shell/assoc", post(api_shell_assoc))
         .route("/api/vault/add", post(api_vault_add))
+        .route("/api/vault/update", post(api_vault_update))
         .route("/api/vault/delete", post(api_vault_delete))
         .route("/api/update/check", post(api_update_check))
         .route("/api/update/install", post(api_update_install))

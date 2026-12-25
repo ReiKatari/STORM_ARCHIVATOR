@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use rayon::prelude::*;
 
 use crate::engine::entropy::{detect_format, should_auto_store_file, ArchiveFormat};
@@ -45,11 +45,11 @@ pub fn list_archive(path: &Path, encoding_override: Option<&str>, password: &str
         ArchiveFormat::SevenZ => list_7z(path, password)?,
         ArchiveFormat::Rar => list_rar(path, password)?,
         ArchiveFormat::Tar => list_tar_stream(path, File::open(path)?, "tar", "TAR")?,
-        ArchiveFormat::TarZst => list_tar_stream(path, zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))?, "tar.zst", "TAR.ZST")?,
-        ArchiveFormat::TarGz => list_tar_stream(path, GzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), "tar.gz", "TAR.GZ")?,
+        ArchiveFormat::TarZst => list_tar_stream(path, crate::engine::zstd_fast::ParallelZstdReader::open(path, SchedulerConfig::from_profile(crate::engine::scheduler::ResourceProfile::Balanced, 0, 256))?, "tar.zst", "TAR.ZST")?,
+        ArchiveFormat::TarGz => list_tar_stream(path, flate2::read::MultiGzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), "tar.gz", "TAR.GZ")?,
         ArchiveFormat::TarXz => list_tar_stream(path, xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, File::open(path)?)), "tar.xz", "TAR.XZ")?,
         ArchiveFormat::TarBz2 => list_tar_stream(path, bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), "tar.bz2", "TAR.BZ2")?,
-        ArchiveFormat::TarLz4 => list_tar_stream(path, lz4_flex::frame::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), "tar.lz4", "TAR.LZ4")?,
+        ArchiveFormat::TarLz4 => list_tar_stream(path, crate::engine::lz4_fast::ParallelLz4Reader::open(path, SchedulerConfig::from_profile(crate::engine::scheduler::ResourceProfile::Balanced, 0, 256))?, "tar.lz4", "TAR.LZ4")?,
         ArchiveFormat::TarBr => list_tar_stream(path, brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, File::open(path)?), 65536), "tar.br", "TAR.BR")?,
         ArchiveFormat::TarLzma | ArchiveFormat::TarLz => list_tar_stream(path, xz2::read::XzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), "tar.lzma", "TAR.LZMA")?,
         ArchiveFormat::TarZ => list_single_stream(path, fmt)?,
@@ -106,11 +106,17 @@ pub fn extract_archive(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -
         ArchiveFormat::SevenZ => extract_7z(opts, progress),
         ArchiveFormat::Rar => extract_rar(opts, progress),
         ArchiveFormat::Tar => extract_tar_stream(&arch_path, File::open(&arch_path)?, opts, progress),
-        ArchiveFormat::TarZst => extract_tar_stream(&arch_path, zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?))?, opts, progress),
-        ArchiveFormat::TarGz => extract_tar_stream(&arch_path, GzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?)), opts, progress),
+        ArchiveFormat::TarZst => {
+            let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+            extract_tar_stream(&arch_path, crate::engine::zstd_fast::ParallelZstdReader::open(&arch_path, sched)?, opts, progress)
+        }
+        ArchiveFormat::TarGz => extract_tar_stream(&arch_path, flate2::read::MultiGzDecoder::new(BufReader::with_capacity(4 * 1024 * 1024, File::open(&arch_path)?)), opts, progress),
         ArchiveFormat::TarXz => extract_tar_stream(&arch_path, xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?)), opts, progress),
         ArchiveFormat::TarBz2 => extract_tar_stream(&arch_path, bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?)), opts, progress),
-        ArchiveFormat::TarLz4 => extract_tar_stream(&arch_path, lz4_flex::frame::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?)), opts, progress),
+        ArchiveFormat::TarLz4 => {
+            let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+            extract_tar_stream(&arch_path, crate::engine::lz4_fast::ParallelLz4Reader::open(&arch_path, sched)?, opts, progress)
+        }
         ArchiveFormat::TarBr => extract_tar_stream(&arch_path, brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?), 65536), opts, progress),
         ArchiveFormat::TarLzma | ArchiveFormat::TarLz => extract_tar_stream(&arch_path, xz2::read::XzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?)), opts, progress),
         ArchiveFormat::TarZ => extract_via_external_7z(&arch_path, &base_dest, &opts.password),
@@ -192,18 +198,18 @@ pub fn pack_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Resu
         }
         "tar.xz" | "txz" => pack_tar_xz(opts, progress),
         "tar.bz2" | "tbz2" | "tbz" => {
-            let lvl = bzip2::Compression::new(opts.level.clamp(1, 9));
+            let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
             let f = File::create(&out_path)?;
-            let enc = bzip2::write::BzEncoder::new(BufWriter::with_capacity(BUF_SZ, f), lvl);
+            let enc = crate::engine::bz2_fast::ParallelBz2Writer::new(BufWriter::with_capacity(BUF_SZ, f), opts.level.clamp(1, 9), sched)?;
             let res = write_tar_into(opts, enc, progress)?;
             let mut inner = res.finish()?;
             inner.flush()?;
             Ok(fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0))
         }
         "tar.lz4" | "tlz4" => {
+            let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
             let f = File::create(&out_path)?;
-            let info = lz4_flex::frame::FrameInfo::new().block_size(lz4_flex::frame::BlockSize::Max4MB);
-            let enc = lz4_flex::frame::FrameEncoder::with_frame_info(info, BufWriter::with_capacity(BUF_SZ, f));
+            let enc = crate::engine::lz4_fast::ParallelLz4Writer::new(BufWriter::with_capacity(BUF_SZ, f), sched, opts.smart_auto_store)?;
             let res = write_tar_into(opts, enc, progress)?;
             let mut inner = res.finish()?;
             inner.flush()?;
@@ -248,15 +254,15 @@ pub fn test_archive(path: &Path, password: &str, profile: crate::engine::schedul
         ArchiveFormat::Rar => test_rar(path, password),
         ArchiveFormat::SevenZ => test_7z_mem(path, password, progress),
         ArchiveFormat::Tar => test_tar_mem(File::open(path)?, progress),
-        ArchiveFormat::TarZst => test_tar_mem(zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))?, progress),
-        ArchiveFormat::TarGz => test_tar_mem(GzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
+        ArchiveFormat::TarZst => test_tar_mem(crate::engine::zstd_fast::ParallelZstdReader::open(path, SchedulerConfig::from_profile(profile, 0, 512))?, progress),
+        ArchiveFormat::TarGz => test_tar_mem(flate2::read::MultiGzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
         ArchiveFormat::TarXz => test_tar_mem(xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
         ArchiveFormat::TarBz2 => test_tar_mem(bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
-        ArchiveFormat::TarLz4 => test_tar_mem(lz4_flex::frame::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
+        ArchiveFormat::TarLz4 => test_tar_mem(crate::engine::lz4_fast::ParallelLz4Reader::open(path, SchedulerConfig::from_profile(profile, 0, 512))?, progress),
         ArchiveFormat::TarBr => test_tar_mem(brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, File::open(path)?), 65536), progress),
         ArchiveFormat::TarSnappy => test_tar_mem(snap::read::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
         ArchiveFormat::Zst => test_stream_mem(zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))?),
-        ArchiveFormat::Gz => test_stream_mem(GzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
+        ArchiveFormat::Gz => test_stream_mem(MultiGzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
         ArchiveFormat::Xz => test_stream_mem(xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
         ArchiveFormat::Bz2 => test_stream_mem(bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
         ArchiveFormat::Lz4 => test_stream_mem(lz4_flex::frame::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
@@ -319,27 +325,59 @@ fn test_7z_mem(path: &Path, password: &str, progress: Arc<dyn ProgressSink>) -> 
     } else {
         sevenz_rust2::Password::from(password)
     };
-    let mut reader = sevenz_rust2::ArchiveReader::open(path, pw)
-        .map_err(|e| anyhow!("7z open error: {e}"))?;
-    let total_files = reader.archive().files.len();
-    let total_bytes: u64 = reader.archive().files.iter().map(|f| f.size).sum();
-    let mut count = 0usize;
-    let mut bytes = 0u64;
-    let mut errs = Vec::new();
-    let res = reader.for_each_entries(|entry, r| {
-        if !progress.check_control() { return Ok(false); }
-        if !entry.is_directory {
-            let n = std::io::copy(r, &mut std::io::sink())?;
-            bytes += n;
-            count += 1;
-            progress.on_progress(bytes, total_bytes, count, total_files, &entry.name);
-        }
-        Ok(true)
-    });
-    if let Err(e) = res {
-        errs.push(e.to_string());
+    let f = File::open(path)?;
+    let len = f.metadata()?.len();
+    if len == 0 {
+        return Ok((0, Vec::new()));
     }
-    Ok((count, errs))
+    let mmap = unsafe { memmap2::Mmap::map(&f)? };
+    let mut cur = std::io::Cursor::new(&mmap[..]);
+    let archive = sevenz_rust2::Archive::read(&mut cur, &pw)
+        .map_err(|e| anyhow!("7z open error: {e}"))?;
+    let total_files = archive.files.iter().filter(|e| !e.is_directory).count();
+    let total_bytes: u64 = archive.files.iter().map(|e| e.size).sum();
+    let num_blocks = archive.blocks.len();
+    let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let bytes = std::sync::atomic::AtomicU64::new(0);
+    let errs: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    if num_blocks >= 2 {
+        let per_blk = (logical / num_blocks).max(1) as u32;
+        (0..num_blocks).into_par_iter().for_each(|bi| {
+            let mut local_cur = std::io::Cursor::new(&mmap[..]);
+            let dec = sevenz_rust2::BlockDecoder::new(per_blk, bi, &archive, &pw, &mut local_cur);
+            let res = dec.for_each_entries(&mut |entry, r| {
+                if !progress.check_control() { return Ok(false); }
+                if !entry.is_directory {
+                    let n = std::io::copy(r, &mut std::io::sink())?;
+                    let c = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let b = bytes.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                    progress.on_progress(b, total_bytes, c, total_files, &entry.name);
+                }
+                Ok(true)
+            });
+            if let Err(e) = res {
+                if let Ok(mut g) = errs.lock() { g.push(e.to_string()); }
+            }
+        });
+    } else if num_blocks == 1 {
+        let dec = sevenz_rust2::BlockDecoder::new(logical.min(16) as u32, 0, &archive, &pw, &mut cur);
+        let res = dec.for_each_entries(&mut |entry, r| {
+            if !progress.check_control() { return Ok(false); }
+            if !entry.is_directory {
+                let n = std::io::copy(r, &mut std::io::sink())?;
+                let c = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let b = bytes.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                progress.on_progress(b, total_bytes, c, total_files, &entry.name);
+            }
+            Ok(true)
+        });
+        if let Err(e) = res {
+            if let Ok(mut g) = errs.lock() { g.push(e.to_string()); }
+        }
+    }
+    Ok((count.load(std::sync::atomic::Ordering::Relaxed), errs.into_inner().unwrap_or_default()))
 }
 
 /// Extract a single file inside an archive into memory for live Preview Pane.
@@ -350,19 +388,59 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
         ArchiveFormat::Zip => extract_zip_entry_bytes(path, entry_path, password, encoding, MAX_PREVIEW)?,
         ArchiveFormat::SevenZ => {
             let pw = if password.is_empty() { sevenz_rust2::Password::empty() } else { sevenz_rust2::Password::from(password) };
-            let mut reader = sevenz_rust2::ArchiveReader::open(path, pw).map_err(|e| anyhow!("7z error: {e}"))?;
+            let f = File::open(path)?;
+            let mmap = unsafe { memmap2::Mmap::map(&f)? };
+            let mut cur = std::io::Cursor::new(&mmap[..]);
+            let archive = sevenz_rust2::Archive::read(&mut cur, &pw).map_err(|e| anyhow!("7z error: {e}"))?;
             let target = normalize_archive_name(entry_path).to_ascii_lowercase();
+            let file_idx = archive
+                .files
+                .iter()
+                .position(|e| normalize_archive_name(&e.name).to_ascii_lowercase() == target)
+                .ok_or_else(|| anyhow!("Entry not found: {entry_path}"))?;
+            let target_sz = archive.files[file_idx].size;
+            if target_sz == 0 || !archive.files[file_idx].has_stream {
+                (Vec::new(), 0, false)
+            } else if let Some(bi) = archive.stream_map.file_block_index.get(file_idx).copied().flatten() {
+                let mut found = None;
+                let dec = sevenz_rust2::BlockDecoder::new(4, bi, &archive, &pw, &mut cur);
+                let _ = dec.for_each_entries(&mut |entry, r| {
+                    if normalize_archive_name(&entry.name).to_ascii_lowercase() == target {
+                        let mut buf = Vec::new();
+                        let _ = r.take(MAX_PREVIEW as u64).read_to_end(&mut buf);
+                        found = Some((buf, entry.size, entry.size > MAX_PREVIEW as u64));
+                        return Ok(false);
+                    }
+                    Ok(true)
+                });
+                found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))?
+            } else {
+                (Vec::new(), 0, false)
+            }
+        }
+        ArchiveFormat::Rar => {
+            let target = normalize_archive_name(entry_path).to_ascii_lowercase();
+            let mut cur = if password.is_empty() {
+                unrar::Archive::new(path).open_for_processing()
+            } else {
+                unrar::Archive::with_password(path, password).open_for_processing()
+            }
+            .map_err(|e| anyhow!("RAR open error: {e}"))?;
             let mut found = None;
-            let _ = reader.for_each_entries(|entry, r| {
-                let norm = normalize_archive_name(&entry.name).to_ascii_lowercase();
-                if norm == target {
-                    let mut buf = Vec::new();
-                    let _ = r.take(MAX_PREVIEW as u64).read_to_end(&mut buf);
-                    found = Some((buf, entry.size, entry.size > MAX_PREVIEW as u64));
-                    return Ok(false);
+            while let Some(header) = cur.read_header().map_err(|e| anyhow!("RAR read error: {e}"))? {
+                let norm = normalize_archive_name(&header.entry().filename.to_string_lossy().replace('\\', "/")).to_ascii_lowercase();
+                if norm == target && !header.entry().is_directory() {
+                    let sz = header.entry().unpacked_size;
+                    let (mut data, _) = header.read().map_err(|e| anyhow!("RAR preview read error: {e}"))?;
+                    let trunc = data.len() > MAX_PREVIEW || sz > MAX_PREVIEW as u64;
+                    if data.len() > MAX_PREVIEW {
+                        data.truncate(MAX_PREVIEW);
+                    }
+                    found = Some((data, sz, trunc));
+                    break;
                 }
-                Ok(true)
-            });
+                cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
+            }
             found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))?
         }
         ArchiveFormat::Tar | ArchiveFormat::TarZst | ArchiveFormat::TarGz | ArchiveFormat::TarXz
@@ -490,6 +568,38 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
 // =====================================================================
 // 7-ZIP (sevenz-rust2)
 // =====================================================================
+fn sevenz_block_method_label(block: &sevenz_rust2::Block) -> (String, bool) {
+    let mut is_enc = false;
+    let mut codec_name = "7z".to_string();
+    for c in &block.coders {
+        match c.encoder_method_id() {
+            [0x06, 0xF1, 0x07, 0x01] => is_enc = true,
+            [0x00] => codec_name = "Copy".to_string(),
+            [0x21] => codec_name = "LZMA2".to_string(),
+            [0x03, 0x01, 0x01] => codec_name = "LZMA".to_string(),
+            [0x04, 0xF7, 0x11, 0x01] => codec_name = "ZSTD".to_string(),
+            [0x04, 0xF7, 0x11, 0x04] => codec_name = "LZ4".to_string(),
+            [0x04, 0xF7, 0x11, 0x02] => codec_name = "Brotli".to_string(),
+            [0x04, 0x01, 0x08] => codec_name = "Deflate".to_string(),
+            [0x04, 0x02, 0x02] => codec_name = "BZip2".to_string(),
+            [0x03, 0x04, 0x01] => codec_name = "PPMd".to_string(),
+            _ => {}
+        }
+    }
+    let lbl = if is_enc { format!("{codec_name}+AES") } else { codec_name };
+    (lbl, is_enc)
+}
+
+fn nt_time_to_iso(nt: sevenz_rust2::NtTime) -> String {
+    let st = std::time::SystemTime::from(nt);
+    let dt: chrono::DateTime<chrono::Local> = st.into();
+    if dt.format("%Y").to_string().parse::<i32>().unwrap_or(0) >= 1971 {
+        dt.format("%Y-%m-%d %H:%M").to_string()
+    } else {
+        String::new()
+    }
+}
+
 fn list_7z(path: &Path, password: &str) -> Result<ArchiveInfo> {
     let file_size = fs::metadata(path)?.len();
     let pw = if password.is_empty() {
@@ -499,17 +609,29 @@ fn list_7z(path: &Path, password: &str) -> Result<ArchiveInfo> {
     };
     let reader = sevenz_rust2::ArchiveReader::open(path, pw)
         .map_err(|e| anyhow!("7z open error: {e}"))?;
+    let archive = reader.archive();
+    let block_meta: Vec<(String, bool)> = archive.blocks.iter().map(sevenz_block_method_label).collect();
     let mut entries = Vec::new();
     let mut total_u = 0u64;
     let mut fc = 0usize;
     let mut dc = 0usize;
-    let mut any_enc = false;
+    let mut any_enc = !password.is_empty();
 
-    for (idx, e) in reader.archive().files.iter().enumerate() {
+    for (idx, e) in archive.files.iter().enumerate() {
         let norm = normalize_archive_name(&e.name);
         let short = norm.rsplit('/').next().unwrap_or(&norm).to_string();
         if e.is_directory { dc += 1; } else { fc += 1; total_u += e.size; }
-        if e.has_stream && e.crc == 0 && e.size > 0 { any_enc = false; }
+        let (method, blk_enc) = archive
+            .stream_map
+            .file_block_index
+            .get(idx)
+            .copied()
+            .flatten()
+            .and_then(|bi| block_meta.get(bi))
+            .cloned()
+            .unwrap_or_else(|| ("7z".to_string(), false));
+        if blk_enc { any_enc = true; }
+        let modified = if e.has_last_modified_date { nt_time_to_iso(e.last_modified_date) } else { String::new() };
         entries.push(ArchiveEntry {
             index: idx,
             path: norm,
@@ -519,10 +641,10 @@ fn list_7z(path: &Path, password: &str) -> Result<ArchiveInfo> {
             size: e.size,
             packed_size: 0,
             ratio: 0.0,
-            method: "7z/LZMA2".to_string(),
-            modified: String::new(),
+            method,
+            modified,
             crc32: e.crc as u32,
-            encrypted: !password.is_empty(),
+            encrypted: blk_enc || !password.is_empty(),
             comment: String::new(),
             attributes: e.windows_attributes,
         });
@@ -548,6 +670,9 @@ fn list_7z(path: &Path, password: &str) -> Result<ArchiveInfo> {
         encoding_used: "utf-16".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -558,11 +683,18 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
     } else {
         sevenz_rust2::Password::from(opts.password.as_str())
     };
-    let mut reader = sevenz_rust2::ArchiveReader::open(arch_path, pw)
+    let f = File::open(arch_path)?;
+    let arch_size = f.metadata()?.len();
+    if arch_size == 0 {
+        return Ok((0, 0));
+    }
+    let mmap = unsafe { memmap2::Mmap::map(&f)? };
+    let mut cur = std::io::Cursor::new(&mmap[..]);
+    let archive = sevenz_rust2::Archive::read(&mut cur, &pw)
         .map_err(|e| anyhow!("7z open error: {e}"))?;
-    let all_names: Vec<String> = reader.archive().files.iter().map(|f| f.name.clone()).collect();
-    let total_files = all_names.len();
-    let total_bytes: u64 = reader.archive().files.iter().map(|f| f.size).sum();
+    let all_names: Vec<String> = archive.files.iter().map(|f| f.name.clone()).collect();
+    let total_files = archive.files.iter().filter(|e| !e.is_directory).count();
+    let total_bytes: u64 = archive.files.iter().map(|f| f.size).sum();
 
     let dest = if opts.smart_extract {
         smart_extract_target(arch_path, Path::new(&opts.dest_dir), &all_names)
@@ -576,40 +708,163 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
         .iter()
         .map(|s| normalize_archive_name(s).to_ascii_lowercase())
         .collect();
-    let mut files_done = 0usize;
-    let mut bytes_done = 0u64;
 
-    reader
-        .for_each_entries(|entry, r| {
-            if !progress.check_control() {
-                return Ok(false);
+    // Pre-create all needed directories once to avoid repeated syscalls across workers
+    let mut dirs_to_make = HashSet::<PathBuf>::new();
+    for entry in &archive.files {
+        let norm = normalize_archive_name(&entry.name);
+        if !sel.is_empty() {
+            let nl = norm.to_ascii_lowercase();
+            if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                continue;
             }
-            let norm = normalize_archive_name(&entry.name);
-            if !sel.is_empty() {
-                let nl = norm.to_ascii_lowercase();
-                if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
-                    return Ok(true);
-                }
-            }
-            let Some(out_p) = safe_join_extract(&dest, &norm) else { return Ok(true) };
+        }
+        if let Some(out_p) = safe_join_extract(&dest, &norm) {
             if entry.is_directory {
-                let _ = fs::create_dir_all(&out_p);
-            } else {
-                if let Some(parent) = out_p.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let mut out_f = BufWriter::with_capacity(BUF_SZ, File::create(&out_p)?);
-                let n = std::io::copy(r, &mut out_f)?;
-                out_f.flush()?;
-                files_done += 1;
-                bytes_done += n;
-                progress.on_progress(bytes_done, total_bytes, files_done, total_files, &norm);
+                dirs_to_make.insert(out_p);
+            } else if let Some(parent) = out_p.parent() {
+                dirs_to_make.insert(parent.to_path_buf());
             }
-            Ok(true)
-        })
-        .map_err(|e| anyhow!("7z extract error: {e}"))?;
+        }
+    }
+    for d in dirs_to_make {
+        let _ = fs::create_dir_all(d);
+    }
 
-    Ok((files_done, bytes_done))
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+    let num_blocks = archive.blocks.len();
+    let files_done = std::sync::atomic::AtomicUsize::new(0);
+    let bytes_done = std::sync::atomic::AtomicU64::new(0);
+
+    if num_blocks >= 2 {
+        let pool = sched.build_pool()?;
+        let per_blk_threads = (sched.threads / num_blocks).max(1).min(8) as u32;
+        let first_err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+        pool.install(|| {
+            (0..num_blocks).into_par_iter().for_each(|bi| {
+                if first_err.lock().map(|g| g.is_some()).unwrap_or(false) {
+                    return;
+                }
+                let mut local_cur = std::io::Cursor::new(&mmap[..]);
+                let dec = sevenz_rust2::BlockDecoder::new(per_blk_threads, bi, &archive, &pw, &mut local_cur);
+                let mut copy_buf = vec![0u8; 512 * 1024];
+                let res = dec.for_each_entries(&mut |entry, r| {
+                    if !progress.check_control() {
+                        return Ok(false);
+                    }
+                    if entry.is_directory {
+                        return Ok(true);
+                    }
+                    let norm = normalize_archive_name(&entry.name);
+                    if !sel.is_empty() {
+                        let nl = norm.to_ascii_lowercase();
+                        if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                            return Ok(true);
+                        }
+                    }
+                    let Some(out_p) = safe_join_extract(&dest, &norm) else { return Ok(true) };
+                    let mut out_f = File::create(&out_p)?;
+                    if entry.size > 0 && entry.size <= 16 * 1024 * 1024 {
+                        let mut data = Vec::with_capacity(entry.size as usize);
+                        let n = r.read_to_end(&mut data)? as u64;
+                        out_f.write_all(&data)?;
+                        let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        let bd = bytes_done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                        progress.on_progress(bd, total_bytes, fd, total_files, &norm);
+                    } else {
+                        let mut bw = BufWriter::with_capacity(BUF_SZ, out_f);
+                        let mut n_total = 0u64;
+                        loop {
+                            let n = r.read(&mut copy_buf)?;
+                            if n == 0 { break; }
+                            bw.write_all(&copy_buf[..n])?;
+                            n_total += n as u64;
+                        }
+                        bw.flush()?;
+                        let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        let bd = bytes_done.fetch_add(n_total, std::sync::atomic::Ordering::Relaxed) + n_total;
+                        progress.on_progress(bd, total_bytes, fd, total_files, &norm);
+                    }
+                    Ok(true)
+                });
+                if let Err(e) = res {
+                    if let Ok(mut g) = first_err.lock() {
+                        if g.is_none() { *g = Some(anyhow!("7z extract error: {e}")); }
+                    }
+                }
+            });
+        });
+        if let Some(e) = first_err.into_inner().ok().flatten() {
+            return Err(e);
+        }
+    } else if num_blocks == 1 {
+        let pool = sched.build_pool()?;
+        let num_workers = sched.threads.clamp(1, 8);
+        let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>)>((num_workers * 4).clamp(16, 96));
+        let write_err: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let we_c = write_err.clone();
+        let dec = sevenz_rust2::BlockDecoder::new(sched.threads.min(16) as u32, 0, &archive, &pw, &mut cur);
+        let pipe_res = std::thread::scope(|scope| -> Result<()> {
+            let wh = scope.spawn(move || {
+                pool.scope(|s| {
+                    for _ in 0..num_workers {
+                        let rx_c = rx.clone();
+                        let we_w = we_c.clone();
+                        s.spawn(move |_| {
+                            while let Ok((p, data)) = rx_c.recv() {
+                                if let Err(e) = fs::write(&p, &data) {
+                                    if let Ok(mut g) = we_w.lock() {
+                                        if g.is_none() { *g = Some(e.to_string()); }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+            let dec_res = dec.for_each_entries(&mut |entry, r| {
+                if !progress.check_control() { return Ok(false); }
+                if entry.is_directory { return Ok(true); }
+                let norm = normalize_archive_name(&entry.name);
+                if !sel.is_empty() {
+                    let nl = norm.to_ascii_lowercase();
+                    if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                        return Ok(true);
+                    }
+                }
+                let Some(out_p) = safe_join_extract(&dest, &norm) else { return Ok(true) };
+                if entry.size <= 16 * 1024 * 1024 {
+                    let mut buf = Vec::with_capacity(entry.size as usize);
+                    let n = r.read_to_end(&mut buf)? as u64;
+                    let _ = tx.send((out_p, buf));
+                    let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let bd = bytes_done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                    progress.on_progress(bd, total_bytes, fd, total_files, &norm);
+                } else {
+                    let mut bw = BufWriter::with_capacity(BUF_SZ, File::create(&out_p)?);
+                    let n = std::io::copy(r, &mut bw)?;
+                    bw.flush()?;
+                    let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let bd = bytes_done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                    progress.on_progress(bd, total_bytes, fd, total_files, &norm);
+                }
+                Ok(true)
+            });
+            drop(tx);
+            let _ = wh.join();
+            dec_res.map_err(|e| anyhow!("7z extract error: {e}"))?;
+            Ok(())
+        });
+        pipe_res?;
+        if let Some(msg) = write_err.lock().ok().and_then(|g| g.clone()) {
+            return Err(anyhow!("7z write error: {msg}"));
+        }
+    }
+
+    Ok((
+        files_done.load(std::sync::atomic::Ordering::Relaxed),
+        bytes_done.load(std::sync::atomic::Ordering::Relaxed),
+    ))
 }
 
 struct LazyFileReader {
@@ -642,152 +897,224 @@ impl Read for LazyFileReader {
     }
 }
 
+enum SevenzEntrySource {
+    Mem(std::io::Cursor<Vec<u8>>),
+    Disk(LazyFileReader),
+}
+
+impl Read for SevenzEntrySource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Mem(c) => c.read(buf),
+            Self::Disk(d) => d.read(buf),
+        }
+    }
+}
+
 fn pack_7z(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let out_path = Path::new(&opts.output_path);
     let (items, total_bytes) = collect_sources(&opts.sources, &opts.base_dir, &opts.excludes)?;
     let files_total = items.iter().filter(|i| !i.is_dir).count();
-    let mut writer = sevenz_rust2::ArchiveWriter::create(out_path)
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+    let pool = sched.build_pool()?;
+
+    let out_file = BufWriter::with_capacity(4 * 1024 * 1024, File::create(out_path)?);
+    let mut writer = sevenz_rust2::ArchiveWriter::new(out_file)
         .map_err(|e| anyhow!("7z create error: {e}"))?;
 
     let method_lower = opts.method.to_ascii_lowercase();
-    let mut methods = Vec::new();
-    match method_lower.as_str() {
-        "store" => methods.push(sevenz_rust2::EncoderConfiguration::new(sevenz_rust2::EncoderMethod::COPY)),
-        "zstd" => methods.push(sevenz_rust2::encoder_options::ZstandardOptions::from_level(opts.level.clamp(1, 19)).into()),
-        "bzip2" => methods.push(sevenz_rust2::encoder_options::Bzip2Options::from_level(opts.level.clamp(1, 9)).into()),
-        "deflate" => methods.push(sevenz_rust2::encoder_options::DeflateOptions::from_level(opts.level.clamp(1, 9)).into()),
-        "brotli" => methods.push(sevenz_rust2::encoder_options::BrotliOptions::from_quality_window(opts.level.clamp(1, 11), 22).into()),
-        "lz4" => methods.push(sevenz_rust2::encoder_options::Lz4Options::default().into()),
-        "ppmd" => methods.push(sevenz_rust2::encoder_options::PpmdOptions::from_level(opts.level.clamp(0, 9)).into()),
-        _ => {
-            let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
-            let lzma2 = sevenz_rust2::encoder_options::Lzma2Options::from_level_mt(
-                opts.level.clamp(0, 9),
-                sched.threads.min(16) as u32,
-                4 * 1024 * 1024,
-            );
-            methods.push(lzma2.into());
+    let mut dirs_and_empty = Vec::new();
+    let mut non_empty_files = Vec::new();
+    for item in items {
+        if item.is_dir || item.size == 0 {
+            dirs_and_empty.push(item);
+        } else {
+            non_empty_files.push(item);
         }
     }
+
+    // Parallel Rayon Smart Auto-Store pre-classification (avoids breaking solid blocks!)
+    let mut stored_files = Vec::new();
+    let mut comp_files = Vec::new();
+    if opts.smart_auto_store && method_lower != "store" {
+        let classified: Vec<(bool, crate::engine::zip_fast::DiskItem)> = pool.install(|| {
+            non_empty_files
+                .into_par_iter()
+                .map(|item| {
+                    let is_store = open_seq_read(&item.full_path)
+                        .map(|mut f| should_auto_store_file(&item.full_path, &mut f, item.size))
+                        .unwrap_or(false);
+                    (is_store, item)
+                })
+                .collect()
+        });
+        for (is_store, item) in classified {
+            if is_store { stored_files.push(item); } else { comp_files.push(item); }
+        }
+    } else if method_lower == "store" {
+        stored_files = non_empty_files;
+    } else {
+        comp_files = non_empty_files;
+    }
+
+    // Sort compressible files by (extension, size) for higher solid ratio & faster match finding
+    comp_files.sort_unstable_by(|a, b| {
+        let ext_a = a.full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext_b = b.full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        ext_a.cmp(&ext_b).then_with(|| a.size.cmp(&b.size))
+    });
+
+    let total_comp_bytes: u64 = comp_files.iter().map(|i| i.size).sum();
+    let use_solid = opts.solid && method_lower != "store" && comp_files.len() > 1;
+    let num_blocks = if use_solid && total_comp_bytes >= 4 * 1024 * 1024 {
+        (sched.threads / 2).clamp(2, 8).min(comp_files.len())
+    } else {
+        1
+    };
+    let target_block_bytes = (total_comp_bytes / num_blocks.max(1) as u64).max(1);
+
     let mut copy_methods = vec![sevenz_rust2::EncoderConfiguration::new(sevenz_rust2::EncoderMethod::COPY)];
+    let mut comp_methods = Vec::new();
+    match method_lower.as_str() {
+        "store" => comp_methods.push(sevenz_rust2::EncoderConfiguration::new(sevenz_rust2::EncoderMethod::COPY)),
+        "zstd" => comp_methods.push(sevenz_rust2::encoder_options::ZstandardOptions::from_level(opts.level.clamp(1, 19)).into()),
+        "bzip2" => comp_methods.push(sevenz_rust2::encoder_options::Bzip2Options::from_level(opts.level.clamp(1, 9)).into()),
+        "deflate" => comp_methods.push(sevenz_rust2::encoder_options::DeflateOptions::from_level(opts.level.clamp(1, 9)).into()),
+        "brotli" => comp_methods.push(sevenz_rust2::encoder_options::BrotliOptions::from_quality_window(opts.level.clamp(1, 11), 22).into()),
+        "lz4" => comp_methods.push(sevenz_rust2::encoder_options::Lz4Options::default().into()),
+        "ppmd" => comp_methods.push(sevenz_rust2::encoder_options::PpmdOptions::from_level(opts.level.clamp(0, 9)).into()),
+        _ => {
+            let (preset, dict_size) = match opts.level {
+                0 | 1 => (1u32, 512 * 1024u32),
+                2 => (1u32, 1024 * 1024u32),
+                3 => (2u32, 2 * 1024 * 1024u32),
+                l => (l.clamp(4, 9), 4 * 1024 * 1024u32),
+            };
+            let mt_threads = sched.threads.min(16) as u32;
+            let chunk_size = (target_block_bytes / mt_threads.max(1) as u64)
+                .clamp(dict_size as u64, 4 * 1024 * 1024);
+            let mut lzma2 = sevenz_rust2::encoder_options::Lzma2Options::from_level_mt(preset, mt_threads, chunk_size);
+            lzma2.set_dictionary_size(dict_size);
+            comp_methods.push(lzma2.into());
+        }
+    }
     if !opts.password.is_empty() {
         writer.set_encrypt_header(opts.encrypt_headers);
         let aes = sevenz_rust2::encoder_options::AesEncoderOptions::new(opts.password.as_str().into());
-        methods.insert(0, aes.clone().into());
+        comp_methods.insert(0, aes.clone().into());
         copy_methods.insert(0, aes.into());
     }
-    writer.set_content_methods(methods.clone());
-    let mut is_copy_mode = method_lower == "store";
 
     let mut done_bytes = 0u64;
     let mut done_files = 0usize;
-    let solid_max_bytes: u64 = 64 * 1024 * 1024;
-    let solid_max_files: usize = 256;
-    let mut batch_entries: Vec<sevenz_rust2::ArchiveEntry> = Vec::new();
-    let mut batch_readers: Vec<sevenz_rust2::SourceReader<LazyFileReader>> = Vec::new();
-    let mut batch_bytes = 0u64;
-    let mut last_name = String::new();
 
-    let flush_batch = |writer: &mut sevenz_rust2::ArchiveWriter<File>,
-                       is_copy_mode: &mut bool,
-                       batch_entries: &mut Vec<sevenz_rust2::ArchiveEntry>,
-                       batch_readers: &mut Vec<sevenz_rust2::SourceReader<LazyFileReader>>,
-                       batch_bytes: &mut u64,
-                       done_bytes: &mut u64,
-                       done_files: &mut usize,
-                       last_name: &str| -> Result<()> {
-        if batch_entries.is_empty() {
-            return Ok(());
-        }
-        if *is_copy_mode {
-            writer.set_content_methods(methods.clone());
-            *is_copy_mode = false;
-        }
-        let entries = std::mem::take(batch_entries);
-        let readers = std::mem::take(batch_readers);
-        let n_files = entries.len();
-        let n_bytes = *batch_bytes;
-        *batch_bytes = 0;
-        writer
-            .push_archive_entries(entries, readers)
-            .map_err(|e| anyhow!("7z solid batch error: {e}"))?;
-        *done_bytes += n_bytes;
-        *done_files += n_files;
-        progress.on_progress(*done_bytes, total_bytes, *done_files, files_total, last_name);
-        Ok(())
-    };
-
-    for item in items {
-        if !progress.check_control() {
-            return Err(anyhow!("Cancelled"));
-        }
+    // 1. Dirs and empty files
+    for item in dirs_and_empty {
+        if !progress.check_control() { return Err(anyhow!("Cancelled")); }
         let mut entry = sevenz_rust2::ArchiveEntry::from_path(&item.full_path, item.archive_name.clone());
         if item.is_dir {
             entry.is_directory = true;
             let _ = writer.push_archive_entry(entry, None::<File>);
-            continue;
-        }
-        if item.size == 0 {
+        } else {
             let _ = writer.push_archive_entry(entry, None::<File>);
             done_files += 1;
             progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
-            continue;
         }
+    }
 
-        let auto_store = if opts.smart_auto_store && method_lower != "store" {
-            let mut f = open_seq_read(&item.full_path)?;
-            let hit = should_auto_store_file(&item.full_path, &mut f, item.size);
-            if hit {
-                let _ = f.seek(SeekFrom::Start(0));
-                Some(f)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        if let Some(f) = auto_store {
-            if !is_copy_mode {
-                writer.set_content_methods(copy_methods.clone());
-                is_copy_mode = true;
-            }
+    // 2. Contiguous COPY pass for all incompressible/auto-stored files (zero solid fragmentation)
+    if !stored_files.is_empty() {
+        writer.set_content_methods(copy_methods);
+        for item in stored_files {
+            if !progress.check_control() { return Err(anyhow!("Cancelled")); }
+            let entry = sevenz_rust2::ArchiveEntry::from_path(&item.full_path, item.archive_name.clone());
+            let f = open_seq_read(&item.full_path)?;
             writer
                 .push_archive_entry(entry, Some(BufReader::with_capacity(BUF_SZ, f)))
                 .map_err(|e| anyhow!("7z store error: {e}"))?;
             done_bytes += item.size;
             done_files += 1;
             progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
-        } else if opts.solid && method_lower != "store" {
-            if batch_bytes > 0 && (batch_bytes + item.size > solid_max_bytes || batch_entries.len() >= solid_max_files) {
-                flush_batch(
-                    &mut writer, &mut is_copy_mode, &mut batch_entries, &mut batch_readers,
-                    &mut batch_bytes, &mut done_bytes, &mut done_files, &last_name,
-                )?;
-            }
-            last_name = item.archive_name.clone();
-            batch_bytes += item.size;
-            batch_entries.push(entry);
-            batch_readers.push(sevenz_rust2::SourceReader::new(LazyFileReader::new(item.full_path)));
-        } else {
-            if is_copy_mode && method_lower != "store" {
-                writer.set_content_methods(methods.clone());
-                is_copy_mode = false;
-            }
-            let f = open_seq_read(&item.full_path)?;
-            writer
-                .push_archive_entry(entry, Some(BufReader::with_capacity(BUF_SZ, f)))
-                .map_err(|e| anyhow!("7z add error: {e}"))?;
-            done_bytes += item.size;
-            done_files += 1;
-            progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
         }
     }
-    flush_batch(
-        &mut writer, &mut is_copy_mode, &mut batch_entries, &mut batch_readers,
-        &mut batch_bytes, &mut done_bytes, &mut done_files, &last_name,
-    )?;
-    writer.finish().map_err(|e| anyhow!("7z finish error: {e}"))?;
+
+    // 3. Balanced multi-solid blocks with parallel pre-reading for files <= 4 MB
+    if !comp_files.is_empty() {
+        writer.set_content_methods(comp_methods);
+        if use_solid {
+            let mut batches: Vec<Vec<crate::engine::zip_fast::DiskItem>> = Vec::new();
+            let mut cur_batch = Vec::new();
+            let mut cur_bytes = 0u64;
+            for item in comp_files {
+                if cur_bytes > 0
+                    && batches.len() + 1 < num_blocks
+                    && cur_bytes + item.size > target_block_bytes
+                {
+                    batches.push(std::mem::take(&mut cur_batch));
+                    cur_bytes = 0;
+                }
+                cur_bytes += item.size;
+                cur_batch.push(item);
+            }
+            if !cur_batch.is_empty() {
+                batches.push(cur_batch);
+            }
+
+            for batch in batches {
+                if !progress.check_control() { return Err(anyhow!("Cancelled")); }
+                let batch_sz: u64 = batch.iter().map(|i| i.size).sum();
+                let last_name = batch.last().map(|i| i.archive_name.clone()).unwrap_or_default();
+                let loaded: Vec<(sevenz_rust2::ArchiveEntry, sevenz_rust2::SourceReader<SevenzEntrySource>)> =
+                    pool.install(|| {
+                        batch
+                            .into_par_iter()
+                            .map(|item| {
+                                let entry = sevenz_rust2::ArchiveEntry::from_path(&item.full_path, item.archive_name);
+                                let src = if item.size <= 4 * 1024 * 1024 {
+                                    if let Ok(data) = fs::read(&item.full_path) {
+                                        SevenzEntrySource::Mem(std::io::Cursor::new(data))
+                                    } else {
+                                        SevenzEntrySource::Disk(LazyFileReader::new(item.full_path))
+                                    }
+                                } else {
+                                    SevenzEntrySource::Disk(LazyFileReader::new(item.full_path))
+                                };
+                                (entry, sevenz_rust2::SourceReader::new(src))
+                            })
+                            .collect()
+                    });
+                let mut entries = Vec::with_capacity(loaded.len());
+                let mut readers = Vec::with_capacity(loaded.len());
+                for (e, r) in loaded {
+                    entries.push(e);
+                    readers.push(r);
+                }
+                let n_files = entries.len();
+                writer
+                    .push_archive_entries(entries, readers)
+                    .map_err(|e| anyhow!("7z solid batch error: {e}"))?;
+                done_bytes += batch_sz;
+                done_files += n_files;
+                progress.on_progress(done_bytes, total_bytes, done_files, files_total, &last_name);
+            }
+        } else {
+            for item in comp_files {
+                if !progress.check_control() { return Err(anyhow!("Cancelled")); }
+                let entry = sevenz_rust2::ArchiveEntry::from_path(&item.full_path, item.archive_name.clone());
+                let f = open_seq_read(&item.full_path)?;
+                writer
+                    .push_archive_entry(entry, Some(BufReader::with_capacity(BUF_SZ, f)))
+                    .map_err(|e| anyhow!("7z add error: {e}"))?;
+                done_bytes += item.size;
+                done_files += 1;
+                progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
+            }
+        }
+    }
+
+    let mut bw = writer.finish().map_err(|e| anyhow!("7z finish error: {e}"))?;
+    bw.flush()?;
+    drop(bw);
     let sz = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
     progress.on_output_bytes(sz);
     Ok(sz)
@@ -861,15 +1188,41 @@ fn list_rar(path: &Path, password: &str) -> Result<ArchiveInfo> {
         encoding_used: "utf-16".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
 fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
     let arch_path = Path::new(&opts.archive_path);
-    let info = list_rar(arch_path, &opts.password)?;
-    let all_names: Vec<String> = info.entries.iter().map(|e| e.path.clone()).collect();
-    let total_files = info.file_count;
-    let total_bytes = info.total_uncompressed;
+    let file_size = fs::metadata(arch_path)?.len();
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+
+    // Only scan headers first when smart_extract is needed or to detect parallelism eligibility
+    let mut is_solid = false;
+    let mut all_names = Vec::new();
+    let mut total_files = 0usize;
+    let mut total_bytes = 0u64;
+    if opts.smart_extract || file_size >= 2 * 1024 * 1024 {
+        let arch = if opts.password.is_empty() {
+            unrar::Archive::new(arch_path).open_for_listing()
+        } else {
+            unrar::Archive::with_password(arch_path, &opts.password).open_for_listing()
+        }
+        .map_err(|e| anyhow!("RAR open error: {e}"))?;
+        is_solid = arch.is_solid();
+        for res in arch {
+            let hdr = res.map_err(|e| anyhow!("RAR header error: {e}"))?;
+            let norm = normalize_archive_name(&hdr.filename.to_string_lossy().replace('\\', "/"));
+            if !hdr.is_directory() {
+                total_files += 1;
+                total_bytes += hdr.unpacked_size;
+            }
+            all_names.push(norm);
+        }
+    }
+
     let dest = if opts.smart_extract {
         smart_extract_target(arch_path, Path::new(&opts.dest_dir), &all_names)
     } else {
@@ -883,6 +1236,119 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
         .map(|s| normalize_archive_name(s).to_ascii_lowercase())
         .collect();
 
+    // Parallel multi-handle extraction for non-solid RAR archives (>= 8 entries, >= 2 MB)
+    if !is_solid && total_files >= 8 && file_size >= 2 * 1024 * 1024 && sched.threads >= 2 {
+        let mut dirs = HashSet::<PathBuf>::new();
+        for name in &all_names {
+            if let Some(target) = safe_join_extract(&dest, name) {
+                if let Some(p) = target.parent() { dirs.insert(p.to_path_buf()); }
+            }
+        }
+        for d in dirs { let _ = fs::create_dir_all(d); }
+
+        let k = sched.threads.clamp(2, 4).min(all_names.len());
+        let pool = sched.build_pool()?;
+        let files_done = std::sync::atomic::AtomicUsize::new(0);
+        let bytes_done = std::sync::atomic::AtomicU64::new(0);
+        let first_err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+        pool.install(|| {
+            (0..k).into_par_iter().for_each(|worker_id| {
+                if first_err.lock().map(|g| g.is_some()).unwrap_or(false) { return; }
+                let opened = if opts.password.is_empty() {
+                    unrar::Archive::new(arch_path).open_for_processing()
+                } else {
+                    unrar::Archive::with_password(arch_path, &opts.password).open_for_processing()
+                };
+                let mut cur = match opened {
+                    Ok(c) => c,
+                    Err(e) => {
+                        if let Ok(mut g) = first_err.lock() {
+                            if g.is_none() { *g = Some(anyhow!("RAR extract open error: {e}")); }
+                        }
+                        return;
+                    }
+                };
+                let mut idx = 0usize;
+                loop {
+                    if !progress.check_control() { break; }
+                    match cur.read_header() {
+                        Ok(Some(header)) => {
+                            let my_turn = (idx % k) == worker_id;
+                            idx += 1;
+                            let name = header.entry().filename.to_string_lossy().replace('\\', "/");
+                            let norm = normalize_archive_name(&name);
+                            let size = header.entry().unpacked_size;
+                            let is_dir = header.entry().is_directory();
+                            let wanted = my_turn && (sel.is_empty() || {
+                                let nl = norm.to_ascii_lowercase();
+                                sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
+                            });
+                            if wanted && !is_dir {
+                                if let Some(target) = safe_join_extract(&dest, &norm) {
+                                    if let Some(p) = target.parent() { let _ = fs::create_dir_all(p); }
+                                    let res = if size <= 16 * 1024 * 1024 {
+                                        header.read().map(|(data, next)| (fs::write(&target, &data), next))
+                                    } else {
+                                        header.extract_to(&target).map(|next| (Ok(()), next))
+                                    };
+                                    match res {
+                                        Ok((Ok(()), next)) => {
+                                            cur = next;
+                                            let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                            let bd = bytes_done.fetch_add(size, std::sync::atomic::Ordering::Relaxed) + size;
+                                            progress.on_progress(bd, total_bytes, fd, total_files, &norm);
+                                            continue;
+                                        }
+                                        Ok((Err(e), _)) => {
+                                            if let Ok(mut g) = first_err.lock() {
+                                                if g.is_none() { *g = Some(anyhow!("RAR write error: {e}")); }
+                                            }
+                                            break;
+                                        }
+                                        Err(e) => {
+                                            if let Ok(mut g) = first_err.lock() {
+                                                if g.is_none() { *g = Some(anyhow!("RAR extract error: {e}")); }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            } else if wanted && is_dir {
+                                if let Some(target) = safe_join_extract(&dest, &norm) {
+                                    let _ = fs::create_dir_all(&target);
+                                }
+                            }
+                            match header.skip() {
+                                Ok(next) => cur = next,
+                                Err(e) => {
+                                    if let Ok(mut g) = first_err.lock() {
+                                        if g.is_none() { *g = Some(anyhow!("RAR skip error: {e}")); }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            if let Ok(mut g) = first_err.lock() {
+                                if g.is_none() { *g = Some(anyhow!("RAR read error: {e}")); }
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(e) = first_err.into_inner().ok().flatten() {
+            return Err(e);
+        }
+        return Ok((
+            files_done.load(std::sync::atomic::Ordering::Relaxed),
+            bytes_done.load(std::sync::atomic::Ordering::Relaxed),
+        ));
+    }
+
+    // Decoupled async writer pool for solid or small RAR archives
     let mut cur = if opts.password.is_empty() {
         unrar::Archive::new(arch_path).open_for_processing()
     } else {
@@ -890,39 +1356,80 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
     }
     .map_err(|e| anyhow!("RAR extract open error: {e}"))?;
 
+    let pool = sched.build_pool()?;
+    let num_workers = sched.threads.clamp(1, 8);
+    let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>)>((num_workers * 4).clamp(16, 96));
+    let write_err: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let we_c = write_err.clone();
+    let mut created_dirs = HashSet::<PathBuf>::new();
     let mut files = 0usize;
     let mut bytes = 0u64;
 
-    while let Some(header) = cur.read_header().map_err(|e| anyhow!("RAR read error: {e}"))? {
-        if !progress.check_control() {
-            return Err(anyhow!("Cancelled"));
-        }
-        let name = header.entry().filename.to_string_lossy().replace('\\', "/");
-        let norm = normalize_archive_name(&name);
-        let size = header.entry().unpacked_size;
-        let is_dir = header.entry().is_directory();
-
-        let wanted = sel.is_empty() || {
-            let nl = norm.to_ascii_lowercase();
-            sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
-        };
-
-        if wanted {
-            if let Some(target) = safe_join_extract(&dest, &norm) {
-                if is_dir {
-                    let _ = fs::create_dir_all(&target);
-                    cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
-                } else {
-                    if let Some(p) = target.parent() { let _ = fs::create_dir_all(p); }
-                    cur = header.extract_to(&target).map_err(|e| anyhow!("RAR extract error: {e}"))?;
-                    files += 1;
-                    bytes += size;
-                    progress.on_progress(bytes, total_bytes, files, total_files, &norm);
+    let pipe_res = std::thread::scope(|scope| -> Result<()> {
+        let wh = scope.spawn(move || {
+            pool.scope(|s| {
+                for _ in 0..num_workers {
+                    let rx_c = rx.clone();
+                    let we_w = we_c.clone();
+                    s.spawn(move |_| {
+                        while let Ok((p, data)) = rx_c.recv() {
+                            if let Err(e) = fs::write(&p, &data) {
+                                if let Ok(mut g) = we_w.lock() {
+                                    if g.is_none() { *g = Some(e.to_string()); }
+                                }
+                            }
+                        }
+                    });
                 }
-                continue;
+            });
+        });
+
+        while let Some(header) = cur.read_header().map_err(|e| anyhow!("RAR read error: {e}"))? {
+            if !progress.check_control() {
+                drop(tx);
+                let _ = wh.join();
+                return Err(anyhow!("Cancelled"));
             }
+            let name = header.entry().filename.to_string_lossy().replace('\\', "/");
+            let norm = normalize_archive_name(&name);
+            let size = header.entry().unpacked_size;
+            let is_dir = header.entry().is_directory();
+            let wanted = sel.is_empty() || {
+                let nl = norm.to_ascii_lowercase();
+                sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
+            };
+            if wanted {
+                if let Some(target) = safe_join_extract(&dest, &norm) {
+                    if is_dir {
+                        if created_dirs.insert(target.clone()) { let _ = fs::create_dir_all(&target); }
+                        cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
+                    } else {
+                        if let Some(p) = target.parent() {
+                            if created_dirs.insert(p.to_path_buf()) { let _ = fs::create_dir_all(p); }
+                        }
+                        if size <= 16 * 1024 * 1024 {
+                            let (data, next) = header.read().map_err(|e| anyhow!("RAR extract error: {e}"))?;
+                            cur = next;
+                            let _ = tx.send((target, data));
+                        } else {
+                            cur = header.extract_to(&target).map_err(|e| anyhow!("RAR extract error: {e}"))?;
+                        }
+                        files += 1;
+                        bytes += size;
+                        progress.on_progress(bytes, total_bytes.max(bytes), files, total_files.max(files), &norm);
+                    }
+                    continue;
+                }
+            }
+            cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
         }
-        cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
+        drop(tx);
+        let _ = wh.join();
+        Ok(())
+    });
+    pipe_res?;
+    if let Some(msg) = write_err.lock().ok().and_then(|g| g.clone()) {
+        return Err(anyhow!("RAR write error: {msg}"));
     }
     Ok((files, bytes))
 }
@@ -937,7 +1444,12 @@ fn test_rar(path: &Path, password: &str) -> Result<(usize, Vec<String>)> {
     let mut count = 0usize;
     let mut errors = Vec::new();
     while let Some(header) = cur.read_header().map_err(|e| anyhow!("RAR read error: {e}"))? {
+        let is_dir = header.entry().is_directory();
         let name = header.entry().filename.to_string_lossy().to_string();
+        if is_dir {
+            cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
+            continue;
+        }
         match header.test() {
             Ok(next) => {
                 cur = next;
@@ -956,9 +1468,70 @@ fn pack_rar_via_winrar(opts: &PackOptions) -> Result<u64> {
     let Some(rar_exe) = detect_external_winrar() else {
         return Err(anyhow!("Packing .rar requires WinRAR installed on the system (RARLAB proprietary format). Use .zip, .7z, or .tar.zst for built-in ultra-fast packing!"));
     };
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+    let abs_out = if Path::new(&opts.output_path).is_absolute() {
+        PathBuf::from(&opts.output_path)
+    } else {
+        std::env::current_dir()?.join(&opts.output_path)
+    };
     let mut cmd = Command::new(rar_exe);
     hide_window(&mut cmd);
-    cmd.arg("a").arg("-r").arg(format!("-m{}", opts.level.clamp(0, 5)));
+    cmd.arg("a")
+        .arg("-r")
+        .arg("-ma5")
+        .arg(format!("-mt{}", sched.threads.clamp(1, 64)))
+        .arg("-ep1")
+        .arg("-o+")
+        .arg("-inul")
+        .arg(format!("-m{}", opts.level.clamp(0, 5)));
+    if opts.solid {
+        cmd.arg("-s");
+    }
+    if opts.smart_auto_store {
+        let mut store_exts: Vec<String> = vec![
+            "mp4", "mkv", "avi", "mov", "webm", "jpg", "jpeg", "png", "webp", "gif",
+            "mp3", "ogg", "flac", "aac", "m4a", "zip", "7z", "rar", "gz", "zst",
+            "xz", "bz2", "lz4", "woff2", "br", "cab", "apk",
+        ]
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut seen_ext: std::collections::HashSet<String> = store_exts.iter().cloned().collect();
+        let mut sampled = 0usize;
+        for src in &opts.sources {
+            let sp = Path::new(src);
+            if !sp.exists() {
+                continue;
+            }
+            for entry in walkdir::WalkDir::new(sp).into_iter().filter_map(|e| e.ok()) {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let ep = entry.path();
+                let Some(ext) = ep.extension().and_then(|x| x.to_str()).map(|s| s.to_ascii_lowercase()) else {
+                    continue;
+                };
+                if ext.is_empty() || seen_ext.contains(&ext) {
+                    continue;
+                }
+                sampled += 1;
+                if sampled > 64 {
+                    break;
+                }
+                if let Ok(mut f) = File::open(ep) {
+                    let sz = f.metadata().map(|m| m.len()).unwrap_or(0);
+                    if sz >= 4096 && should_auto_store_file(ep, &mut f, sz) {
+                        seen_ext.insert(ext.clone());
+                        store_exts.push(ext);
+                    }
+                }
+            }
+            if sampled > 64 {
+                break;
+            }
+        }
+        cmd.arg(format!("-ms{}", store_exts.join(";")));
+    }
     if !opts.password.is_empty() {
         if opts.encrypt_headers {
             cmd.arg(format!("-hp{}", opts.password));
@@ -969,15 +1542,26 @@ fn pack_rar_via_winrar(opts: &PackOptions) -> Result<u64> {
     if opts.split_mb > 0 {
         cmd.arg(format!("-v{}m", opts.split_mb));
     }
-    cmd.arg(&opts.output_path);
-    for s in &opts.sources {
-        cmd.arg(s);
+    for ex in &opts.excludes {
+        let trimmed = ex.trim();
+        if !trimmed.is_empty() {
+            cmd.arg(format!("-x{trimmed}"));
+        }
+    }
+    cmd.arg(&abs_out);
+    if !opts.base_dir.is_empty() && Path::new(&opts.base_dir).is_dir() && opts.sources.len() == 1 && Path::new(&opts.sources[0]) == Path::new(&opts.base_dir) {
+        cmd.current_dir(&opts.base_dir);
+        cmd.arg("*");
+    } else {
+        for s in &opts.sources {
+            cmd.arg(s);
+        }
     }
     let out = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).output()?;
     if !out.status.success() {
         return Err(anyhow!("WinRAR failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
-    Ok(fs::metadata(&opts.output_path).map(|m| m.len()).unwrap_or(0))
+    Ok(fs::metadata(&abs_out).map(|m| m.len()).unwrap_or(0))
 }
 
 // =====================================================================
@@ -1042,13 +1626,17 @@ fn list_tar_stream<R: Read>(path: &Path, reader: R, fmt: &str, disp: &str) -> Re
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
 fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
     let base_dest = PathBuf::from(&opts.dest_dir);
     let dest = if opts.smart_extract {
-        base_dest.join(strip_archive_extensions(arch_path.file_name().and_then(|n| n.to_str()).unwrap_or("archive")))
+        let stem = strip_archive_extensions(arch_path.file_name().and_then(|n| n.to_str()).unwrap_or("archive"));
+        base_dest.join(stem)
     } else {
         base_dest
     };
@@ -1063,6 +1651,8 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
     let num_workers = sched.threads.clamp(1, 16);
     let pool = sched.build_pool()?;
     let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>)>((num_workers * 4).clamp(16, 128));
+    let write_err: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let we_c = write_err.clone();
     let mut created_dirs = HashSet::<PathBuf>::new();
     let mut copy_buf = vec![0u8; 1024 * 1024];
 
@@ -1075,9 +1665,14 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
             pool.scope(|s| {
                 for _ in 0..num_workers {
                     let rx_c = rx.clone();
+                    let we_w = we_c.clone();
                     s.spawn(move |_| {
                         while let Ok((target, data)) = rx_c.recv() {
-                            let _ = fs::write(&target, &data);
+                            if let Err(e) = fs::write(&target, &data) {
+                                if let Ok(mut g) = we_w.lock() {
+                                    if g.is_none() { *g = Some(e.to_string()); }
+                                }
+                            }
                         }
                     });
                 }
@@ -1138,6 +1733,9 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
         Ok(())
     });
     pipe_res?;
+    if let Some(msg) = write_err.lock().ok().and_then(|g| g.clone()) {
+        return Err(anyhow!("TAR write error: {msg}"));
+    }
     Ok((files, bytes))
 }
 
@@ -1252,11 +1850,11 @@ fn preview_tar_mem(path: &Path, fmt: ArchiveFormat, entry_path: &str, max_bytes:
     let f = BufReader::with_capacity(BUF_SZ, File::open(path)?);
     let reader: Box<dyn Read> = match fmt {
         ArchiveFormat::Tar => Box::new(f),
-        ArchiveFormat::TarZst => Box::new(zstd::stream::read::Decoder::new(f)?),
-        ArchiveFormat::TarGz => Box::new(GzDecoder::new(f)),
+        ArchiveFormat::TarZst => Box::new(crate::engine::zstd_fast::ParallelZstdReader::open(path, SchedulerConfig::from_profile(crate::engine::scheduler::ResourceProfile::Balanced, 0, 256))?),
+        ArchiveFormat::TarGz => Box::new(MultiGzDecoder::new(f)),
         ArchiveFormat::TarXz => Box::new(xz2::read::XzDecoder::new_multi_decoder(f)),
         ArchiveFormat::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(f)),
-        ArchiveFormat::TarLz4 => Box::new(lz4_flex::frame::FrameDecoder::new(f)),
+        ArchiveFormat::TarLz4 => Box::new(crate::engine::lz4_fast::ParallelLz4Reader::open(path, SchedulerConfig::from_profile(crate::engine::scheduler::ResourceProfile::Balanced, 0, 256))?),
         ArchiveFormat::TarBr => Box::new(brotli::Decompressor::new(f, 65536)),
         ArchiveFormat::TarSnappy => Box::new(snap::read::FrameDecoder::new(f)),
         _ => return Err(anyhow!("Unsupported TAR preview format")),
@@ -1304,16 +1902,20 @@ where
     Ok(fs::metadata(out_path).map(|m| m.len()).unwrap_or(0))
 }
 
-fn pack_tar_zst(opts: &PackOptions, level: i32, threads: usize, progress: Arc<dyn ProgressSink>) -> Result<u64> {
+fn pack_tar_zst(opts: &PackOptions, level: i32, _threads: usize, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let out_path = Path::new(&opts.output_path);
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
     let f = File::create(out_path)?;
-    let mut enc = zstd::stream::write::Encoder::new(BufWriter::with_capacity(BUF_SZ, f), level)?;
-    let _ = enc.multithread(threads.max(1) as u32);
+    let enc = crate::engine::zstd_fast::ParallelZstdWriter::new(
+        BufWriter::with_capacity(BUF_SZ, f),
+        level,
+        sched,
+        opts.smart_auto_store,
+    )?;
     let finished = write_tar_into(opts, enc, progress)?;
     let mut inner = finished.finish()?;
     inner.flush()?;
-    let sz = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
-    Ok(sz)
+    Ok(fs::metadata(out_path).map(|m| m.len()).unwrap_or(0))
 }
 
 fn pack_tar_xz(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
@@ -1374,6 +1976,9 @@ fn list_single_stream(path: &Path, fmt: ArchiveFormat) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries: vec![entry],
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -1385,12 +1990,13 @@ fn extract_single_stream(path: &Path, dest: &Path, fmt: ArchiveFormat, progress:
     let src = BufReader::with_capacity(BUF_SZ, File::open(path)?);
     let mut out = BufWriter::with_capacity(BUF_SZ, File::create(&target)?);
 
+    let sched_r = SchedulerConfig::from_profile(crate::engine::scheduler::ResourceProfile::Balanced, 0, 512);
     let bytes = match fmt {
-        ArchiveFormat::Zst => std::io::copy(&mut zstd::stream::read::Decoder::new(src)?, &mut out)?,
-        ArchiveFormat::Gz => std::io::copy(&mut GzDecoder::new(src), &mut out)?,
+        ArchiveFormat::Zst => std::io::copy(&mut crate::engine::zstd_fast::ParallelZstdReader::open(path, sched_r)?, &mut out)?,
+        ArchiveFormat::Gz => std::io::copy(&mut flate2::read::MultiGzDecoder::new(src), &mut out)?,
         ArchiveFormat::Xz => std::io::copy(&mut xz2::read::XzDecoder::new_multi_decoder(src), &mut out)?,
         ArchiveFormat::Bz2 => std::io::copy(&mut bzip2::read::MultiBzDecoder::new(src), &mut out)?,
-        ArchiveFormat::Lz4 => std::io::copy(&mut lz4_flex::frame::FrameDecoder::new(src), &mut out)?,
+        ArchiveFormat::Lz4 => std::io::copy(&mut crate::engine::lz4_fast::ParallelLz4Reader::open(path, sched_r)?, &mut out)?,
         ArchiveFormat::Br => std::io::copy(&mut brotli::Decompressor::new(src, 65536), &mut out)?,
         ArchiveFormat::Lzma => std::io::copy(&mut xz2::read::XzDecoder::new(src), &mut out)?,
         ArchiveFormat::Snappy => std::io::copy(&mut snap::read::FrameDecoder::new(src), &mut out)?,
@@ -1433,10 +2039,15 @@ fn pack_single_stream(opts: &PackOptions, fmt: &str, progress: Arc<dyn ProgressS
 
     match fmt {
         "zst" => {
-            let mut enc = zstd::stream::write::Encoder::new(f, (opts.level as i32 * 2 + 1).clamp(1, 19))?;
-            let _ = enc.multithread(sched.threads.max(1) as u32);
-            std::io::copy(&mut src, &mut enc)?;
-            enc.finish()?.flush()?;
+            drop(src);
+            drop(f);
+            return crate::engine::zstd_fast::compress_file_zstd_parallel(
+                src_path,
+                out_path,
+                (opts.level as i32 * 2 + 1).clamp(1, 19),
+                sched,
+                opts.smart_auto_store,
+            );
         }
         "gz" => {
             drop(src);
@@ -1460,15 +2071,19 @@ fn pack_single_stream(opts: &PackOptions, fmt: &str, progress: Arc<dyn ProgressS
             enc.finish()?.flush()?;
         }
         "bz2" => {
-            let mut enc = bzip2::write::BzEncoder::new(f, bzip2::Compression::new(opts.level.clamp(1, 9)));
+            let mut enc = crate::engine::bz2_fast::ParallelBz2Writer::new(f, opts.level.clamp(1, 9), sched)?;
             std::io::copy(&mut src, &mut enc)?;
             enc.finish()?.flush()?;
         }
         "lz4" => {
-            let info = lz4_flex::frame::FrameInfo::new().block_size(lz4_flex::frame::BlockSize::Max4MB);
-            let mut enc = lz4_flex::frame::FrameEncoder::with_frame_info(info, f);
-            std::io::copy(&mut src, &mut enc)?;
-            enc.finish()?.flush()?;
+            drop(src);
+            drop(f);
+            return crate::engine::lz4_fast::compress_file_lz4_parallel(
+                src_path,
+                out_path,
+                sched,
+                opts.smart_auto_store,
+            );
         }
         "br" => {
             let mut enc = brotli::CompressorWriter::new(f, 65536, opts.level.clamp(1, 9), 22);
@@ -1540,6 +2155,9 @@ fn list_cab(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -1641,6 +2259,9 @@ fn list_ar(path: &Path, is_deb: bool) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -1759,6 +2380,9 @@ fn list_cfb(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "utf-16".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -1848,6 +2472,9 @@ fn list_lha(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "auto".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -1920,6 +2547,9 @@ fn list_split(path: &Path) -> Result<ArchiveInfo> {
             attributes: 0,
         }],
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -2047,6 +2677,9 @@ fn list_via_external_7z(path: &Path, fmt: ArchiveFormat, password: &str) -> Resu
         encoding_used: "utf-16".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -2080,4 +2713,197 @@ fn extract_via_external_7z(path: &Path, dest: &Path, password: &str) -> Result<(
 #[allow(dead_code)]
 fn _unused_rayon() {
     let _ = [1, 2, 3].par_iter().sum::<i32>();
+}
+
+/// Result of resolving a saved DPAPI Key Vault entry against an archive.
+#[derive(Debug, Clone)]
+pub struct VaultMatch {
+    pub id: String,
+    pub label: String,
+    pub matched_site: Option<String>,
+    pub password: String,
+}
+
+/// Cryptographically verify whether `password` actually decrypts an archive (zero header-only false positives!).
+pub fn verify_archive_password(path: &Path, password: &str) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let fmt = detect_format(path);
+    match fmt {
+        ArchiveFormat::Zip => {
+            let Ok(file) = File::open(path) else { return false };
+            let Ok(mut za) = zip::ZipArchive::new(file) else { return false };
+            for i in 0..za.len() {
+                let (is_dir, is_enc, size) = match za.by_index_raw(i) {
+                    Ok(e) => (e.is_dir(), e.encrypted(), e.size()),
+                    Err(_) => continue,
+                };
+                if is_dir || !is_enc || size == 0 {
+                    continue;
+                }
+                let Ok(mut dec) = za.by_index_decrypt(i, password.as_bytes()) else {
+                    return false;
+                };
+                let mut sink_buf = [0u8; 8192];
+                let mut read_total = 0u64;
+                loop {
+                    match dec.read(&mut sink_buf) {
+                        Ok(0) => return true,
+                        Ok(n) => {
+                            read_total += n as u64;
+                            if read_total >= 65536 {
+                                return true;
+                            }
+                        }
+                        Err(_) => return false,
+                    }
+                }
+            }
+            // No encrypted non-empty entry found -> treat as openable
+            true
+        }
+        ArchiveFormat::SevenZ => {
+            let Ok(file) = File::open(path) else { return false };
+            let Ok(mmap) = (unsafe { memmap2::Mmap::map(&file) }) else { return false };
+            let pw = if password.is_empty() {
+                sevenz_rust2::Password::empty()
+            } else {
+                sevenz_rust2::Password::from(password)
+            };
+            let mut cur = std::io::Cursor::new(&mmap[..]);
+            let Ok(archive) = sevenz_rust2::Archive::read(&mut cur, &pw) else {
+                return false;
+            };
+            if archive.blocks.is_empty() {
+                return true;
+            }
+            // Find first non-empty file block and attempt decoding up to 64 KB
+            let target_bi = archive
+                .files
+                .iter()
+                .enumerate()
+                .find(|(_, e)| !e.is_directory && e.has_stream && e.size > 0)
+                .and_then(|(idx, _)| archive.stream_map.file_block_index.get(idx).copied().flatten())
+                .unwrap_or(0);
+            let dec = sevenz_rust2::BlockDecoder::new(1, target_bi, &archive, &pw, &mut cur);
+            let mut ok = true;
+            let mut tested = false;
+            let res = dec.for_each_entries(&mut |entry, r| {
+                if !entry.is_directory && entry.size > 0 {
+                    tested = true;
+                    let mut buf = [0u8; 8192];
+                    let mut got = 0u64;
+                    loop {
+                        match r.read(&mut buf) {
+                            Ok(0) => return Ok(false),
+                            Ok(n) => {
+                                got += n as u64;
+                                if got >= 65536 {
+                                    return Ok(false);
+                                }
+                            }
+                            Err(e) => {
+                                ok = false;
+                                return Err(sevenz_rust2::Error::MaybeBadPassword(e));
+                            }
+                        }
+                    }
+                }
+                Ok(true)
+            });
+            res.is_ok() && ok && (tested || archive.files.iter().all(|e| e.is_directory || e.size == 0))
+        }
+        ArchiveFormat::Rar => {
+            let opened = if password.is_empty() {
+                unrar::Archive::new(path).open_for_processing()
+            } else {
+                unrar::Archive::with_password(path, password).open_for_processing()
+            };
+            let Ok(mut cur) = opened else { return false };
+            while let Ok(Some(header)) = cur.read_header() {
+                if !header.entry().is_directory() {
+                    if header.entry().is_encrypted() {
+                        return header.test().is_ok();
+                    }
+                    cur = match header.skip() {
+                        Ok(n) => n,
+                        Err(_) => return false,
+                    };
+                } else {
+                    cur = match header.skip() {
+                        Ok(n) => n,
+                        Err(_) => return false,
+                    };
+                }
+            }
+            true
+        }
+        _ => list_archive(path, None, password).is_ok(),
+    }
+}
+
+/// Resolve the best matching Key Vault password for an archive:
+/// Priority 1: vault entries whose bound `sites` match NTFS `:Zone.Identifier` or filename domains.
+/// Priority 2: remaining `auto_apply` entries ordered by `(use_count desc, last_used_at desc)`.
+pub fn resolve_vault_password_for_archive(path: &Path, settings: &crate::models::AppSettings) -> Option<VaultMatch> {
+    if settings.password_vault.is_empty() {
+        return None;
+    }
+    let origin = crate::engine::security::read_archive_source_sites(path);
+
+    let mut site_candidates: Vec<(&crate::models::VaultEntry, String)> = Vec::new();
+    let mut general_candidates: Vec<&crate::models::VaultEntry> = Vec::new();
+
+    for entry in &settings.password_vault {
+        let mut matched_site: Option<String> = None;
+        for s in &entry.sites {
+            if crate::engine::security::site_matches(s, &origin.domains) {
+                matched_site = crate::engine::security::normalize_site_domain(s);
+                break;
+            }
+        }
+        if let Some(site) = matched_site {
+            site_candidates.push((entry, site));
+        } else if entry.auto_apply {
+            general_candidates.push(entry);
+        }
+    }
+
+    site_candidates.sort_by(|a, b| {
+        b.0.use_count
+            .cmp(&a.0.use_count)
+            .then_with(|| b.0.last_used_at.cmp(&a.0.last_used_at))
+    });
+    general_candidates.sort_by(|a, b| {
+        b.use_count
+            .cmp(&a.use_count)
+            .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+    });
+
+    for (entry, site) in site_candidates {
+        if let Some(pw) = crate::storage::dpapi_unprotect(&entry.secret_b64) {
+            if !pw.is_empty() && verify_archive_password(path, &pw) {
+                return Some(VaultMatch {
+                    id: entry.id.clone(),
+                    label: entry.label.clone(),
+                    matched_site: Some(site),
+                    password: pw,
+                });
+            }
+        }
+    }
+    for entry in general_candidates {
+        if let Some(pw) = crate::storage::dpapi_unprotect(&entry.secret_b64) {
+            if !pw.is_empty() && verify_archive_password(path, &pw) {
+                return Some(VaultMatch {
+                    id: entry.id.clone(),
+                    label: entry.label.clone(),
+                    matched_site: None,
+                    password: pw,
+                });
+            }
+        }
+    }
+    None
 }

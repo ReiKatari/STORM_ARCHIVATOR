@@ -134,6 +134,9 @@ pub fn list_arj(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "auto".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 

@@ -148,5 +148,8 @@ fn build_info(path: &Path, file_size: u64, entries: Vec<crate::models::ArchiveEn
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     }
 }

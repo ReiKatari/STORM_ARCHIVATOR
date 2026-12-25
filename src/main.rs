@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
-use storm_archivator_core::engine::codecs::{extract_archive, list_archive, pack_archive, test_archive};
+use storm_archivator_core::engine::codecs::{
+    extract_archive, list_archive, pack_archive, resolve_vault_password_for_archive, test_archive,
+};
 use storm_archivator_core::engine::jobs::JobManager;
 use storm_archivator_core::engine::scheduler::ResourceProfile;
 use storm_archivator_core::engine::security::strip_archive_extensions;
@@ -268,6 +270,7 @@ fn maybe_run_cli(args: &[String]) -> Option<i32> {
                     on_event: None,
                     http_client,
                     last_update: Arc::new(Mutex::new(None)),
+                    unlocked_passwords: Arc::new(Mutex::new(std::collections::HashMap::new())),
                     headless: true,
                 };
                 let addr = web::start_server(state, port).await.expect("bind server");
@@ -287,8 +290,8 @@ fn parse_cli_action(args: &[String]) -> Option<(String, Vec<String>)> {
         return None;
     }
     match args[0].as_str() {
-        "--extract-here" | "--extract-smart" | "--extract-prompt" | "--test"
-        | "--pack-zip" | "--pack-7z" | "--pack-zst" => {
+        "--extract-here" | "--extract-smart" | "--extract-to-folder" | "--extract-prompt"
+        | "--test" | "--pack-zip" | "--pack-7z" | "--pack-zst" | "--pack-dialog" => {
             Some((args[0].clone(), args[1..].to_vec()))
         }
         other if Path::new(other).exists() => Some(("--open".to_string(), args.to_vec())),
@@ -344,6 +347,24 @@ fn forward_to_existing_instance(action: Option<&(String, Vec<String>)>) -> bool 
     false
 }
 
+fn resolve_pw_from_settings(
+    path: &Path,
+    settings: &Arc<Mutex<storm_archivator_core::models::AppSettings>>,
+) -> String {
+    let snapshot = settings.lock().map(|s| s.clone()).unwrap_or_default();
+    if let Some(m) = resolve_vault_password_for_archive(path, &snapshot) {
+        if let Ok(mut s) = settings.lock() {
+            if let Some(entry) = s.password_vault.iter_mut().find(|v| v.id == m.id) {
+                entry.use_count = entry.use_count.saturating_add(1);
+                entry.last_used_at = chrono::Utc::now().to_rfc3339();
+                let _ = storage::save_settings(&s);
+            }
+        }
+        return m.password;
+    }
+    String::new()
+}
+
 fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, settings: &Arc<Mutex<storm_archivator_core::models::AppSettings>>, eval_tx: impl Fn(String)) {
     if paths.is_empty() {
         return;
@@ -357,30 +378,80 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
         "--open" => {
             eval_tx(format!("window.__stormOpenArchive && window.__stormOpenArchive({})", js_escape_json(&json!(paths[0]))));
         }
-        "--extract-smart" | "--extract-here" => {
+        "--extract-smart" | "--extract-here" | "--extract-to-folder" => {
             let smart = action == "--extract-smart";
-            jobs.spawn_extract(ExtractOptions {
-                archive_path: paths[0].clone(),
-                dest_dir: parent.to_string_lossy().to_string(),
-                smart_extract: smart,
-                selected_entries: Vec::new(),
-                password: String::new(),
-                encoding: "auto".to_string(),
-                overwrite: true,
-                profile,
-                custom_threads: 0,
-                ram_limit_mb: 256,
-                preserve_timestamps: false,
-                delete_archive_after: false,
-            });
+            let dest_dir = if action == "--extract-to-folder" {
+                parent.join(&stem)
+            } else {
+                parent.clone()
+            };
+            for raw in paths {
+                let p = PathBuf::from(raw);
+                let pw = resolve_pw_from_settings(&p, settings);
+                let per_dest = if action == "--extract-to-folder" && paths.len() > 1 {
+                    let s2 = strip_archive_extensions(p.file_name().and_then(|n| n.to_str()).unwrap_or("archive"));
+                    p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| parent.clone()).join(s2)
+                } else {
+                    dest_dir.clone()
+                };
+                jobs.spawn_extract(ExtractOptions {
+                    archive_path: raw.clone(),
+                    dest_dir: per_dest.to_string_lossy().to_string(),
+                    smart_extract: smart,
+                    selected_entries: Vec::new(),
+                    password: pw,
+                    encoding: "auto".to_string(),
+                    overwrite: true,
+                    profile,
+                    custom_threads: 0,
+                    ram_limit_mb: 256,
+                    preserve_timestamps: true,
+                    delete_archive_after: false,
+                });
+            }
             eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
         }
         "--extract-prompt" => {
-            eval_tx(format!("window.__stormOpenArchive && window.__stormOpenArchive({})", js_escape_json(&json!(paths[0]))));
+            let arch_list = paths.to_vec();
+            let jobs_c = jobs.clone();
+            let settings_c = settings.clone();
+            std::thread::spawn(move || {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    let dest = folder.to_string_lossy().to_string();
+                    for raw in arch_list {
+                        let p = PathBuf::from(&raw);
+                        let pw = resolve_pw_from_settings(&p, &settings_c);
+                        jobs_c.spawn_extract(ExtractOptions {
+                            archive_path: raw,
+                            dest_dir: dest.clone(),
+                            smart_extract: true,
+                            selected_entries: Vec::new(),
+                            password: pw,
+                            encoding: "auto".to_string(),
+                            overwrite: true,
+                            profile,
+                            custom_threads: 0,
+                            ram_limit_mb: 256,
+                            preserve_timestamps: true,
+                            delete_archive_after: false,
+                        });
+                    }
+                }
+            });
+            eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
         }
         "--test" => {
-            jobs.spawn_test(paths[0].clone(), String::new(), profile);
+            for raw in paths {
+                let pw = resolve_pw_from_settings(Path::new(raw), settings);
+                jobs.spawn_test(raw.clone(), pw, profile);
+            }
             eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
+        }
+        "--pack-dialog" => {
+            eval_tx(format!(
+                "window.__stormSwitchView && window.__stormSwitchView('pack'); window.__stormAddPackSources && window.__stormAddPackSources({})",
+                js_escape_json(&json!(paths))
+            ));
         }
         "--pack-zip" | "--pack-7z" | "--pack-zst" => {
             let fmt = match action {
@@ -393,16 +464,16 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
                 sources: paths.to_vec(),
                 output_path: out_p.to_string_lossy().to_string(),
                 format: fmt.to_string(),
-                level: 2,
+                level: if fmt == "7z" { 1 } else { 2 },
                 method: String::new(),
                 profile: ResourceProfile::Turbo,
                 custom_threads: 0,
-                ram_limit_mb: 256,
+                ram_limit_mb: 512,
                 smart_auto_store: true,
                 password: String::new(),
                 aes256: true,
                 encrypt_headers: false,
-                solid: false,
+                solid: fmt == "7z",
                 split_mb: 0,
                 comment: String::new(),
                 excludes: Vec::new(),
@@ -460,6 +531,7 @@ fn main() {
         })),
         http_client: http_client.clone(),
         last_update: last_update.clone(),
+        unlocked_passwords: Arc::new(Mutex::new(std::collections::HashMap::new())),
         headless: false,
     };
 
@@ -536,8 +608,20 @@ fn main() {
 
     let taskbar_ctrl = taskbar::TaskbarController::new();
 
+    // Ensure Win11 modern top-level context menu Sparse Package is registered when enabled
+    let (ctx_enabled, ctx_lang) = settings
+        .lock()
+        .map(|s| (s.context_menu_enabled, storage::resolve_language(&s.language)))
+        .unwrap_or((false, "en".to_string()));
+    if ctx_enabled {
+        std::thread::spawn(move || {
+            let _ = storm_archivator_core::win_shell::ensure_win11_sparse_package(&ctx_lang);
+        });
+    }
+
     // Background silent update check on startup
-    {
+    let auto_check_upd = settings.lock().map(|s| s.auto_check_updates).unwrap_or(true);
+    if auto_check_upd {
         let client_u = http_client.clone();
         let last_u = last_update.clone();
         let up_proxy = proxy.clone();
@@ -592,9 +676,7 @@ fn main() {
                 if to_tray {
                     window.set_visible(false);
                 } else {
-                    tray.destroy();
-                    storage::clear_runtime_endpoint();
-                    *control_flow = ControlFlow::Exit;
+                    let _ = webview.evaluate_script("window.__stormRequestExit && window.__stormRequestExit()");
                 }
             }
             Event::UserEvent(ev) => match ev {

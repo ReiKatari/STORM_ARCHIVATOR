@@ -491,3 +491,235 @@ fn archive_content_search_and_tar_extract() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn sevenz_multi_block_parallel_and_7z_interop() {
+    let base = make_temp_dir("7z_par");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("text")).unwrap();
+    fs::create_dir_all(src.join("media")).unwrap();
+    let mut expected = Vec::new();
+
+    for i in 0..8 {
+        let p = src.join(format!("text/doc_{i}.log"));
+        let line = format!("[{i}] STORM 7Z multi-block parallel LZMA2 verification line 0123456789ABCDEF\n");
+        let data = line.repeat(20_000); // ~1.4 MB each (~11.2 MB total compressible)
+        fs::write(&p, &data).unwrap();
+        expected.push((format!("text/doc_{i}.log"), sha256_file(&p)));
+    }
+    let bin_p = src.join("media/random.mp4");
+    let mut st: u64 = 0x51A7_C0DE_1234_5678;
+    let mut rnd = vec![0u8; 2 * 1024 * 1024];
+    for b in &mut rnd {
+        st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *b = (st >> 32) as u8;
+    }
+    fs::write(&bin_p, &rnd).unwrap();
+    expected.push(("media/random.mp4".into(), sha256_file(&bin_p)));
+
+    let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+    for lvl in [1u32, 3u32] {
+        let arch = base.join(format!("par_lvl{lvl}.7z"));
+        let ext = base.join(format!("ext_lvl{lvl}"));
+        let mut p = default_pack(&src, &arch, "7z");
+        p.level = lvl;
+        p.solid = true;
+        pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+        let info = list_archive(&arch, None, "").unwrap();
+        assert_eq!(info.format, "7z");
+        assert!(!info.is_encrypted, "Unencrypted 7Z should report is_encrypted=false");
+        assert!(info.file_count >= 9, "Expected 9 files in 7Z, got {}", info.file_count);
+        let non_dir = info.entries.iter().find(|e| !e.is_dir && e.size > 0).unwrap();
+        assert!(!non_dir.method.is_empty(), "7Z entry method should be populated");
+        assert!(!non_dir.modified.is_empty(), "7Z entry modified timestamp should be populated");
+
+        let (checked, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+        assert!(errs.is_empty(), "7Z test errors (lvl {lvl}): {errs:?}");
+        assert_eq!(checked, 9);
+
+        extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
+        verify_tree(&ext, &expected);
+
+        if sevenz.exists() {
+            let status = Command::new(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
+            assert!(status.success(), "7z.exe rejected STORM multi-block 7Z (lvl {lvl})!");
+        }
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn rar5_parallel_extract_and_speed_verify() {
+    let rar_exe = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+    if !rar_exe.exists() {
+        return;
+    }
+    let base = make_temp_dir("rar5_par");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("data")).unwrap();
+    let mut expected = Vec::new();
+    for i in 0..12 {
+        let p = src.join(format!("data/part_{i:02}.txt"));
+        let line = format!("WinRAR RAR5 parallel multi-handle extraction payload #{i} 0123456789\n");
+        fs::write(&p, line.repeat(6000)).unwrap(); // ~420 KB each (~5 MB total)
+        expected.push((format!("data/part_{i:02}.txt"), sha256_file(&p)));
+    }
+    let arch = base.join("multi.rar");
+    let mut p = default_pack(&src, &arch, "rar");
+    p.level = 3;
+    p.solid = false;
+    pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+    let info = list_archive(&arch, None, "").unwrap();
+    assert_eq!(info.format, "rar");
+    assert_eq!(info.file_count, 12);
+
+    let (checked, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+    assert!(errs.is_empty(), "RAR5 test errors: {errs:?}");
+    assert_eq!(checked, 12);
+
+    let ext = base.join("ext");
+    extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
+    verify_tree(&ext, &expected);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn parallel_lz4_zstd_bz2_roundtrips() {
+    let base = make_temp_dir("par_streams");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("logs")).unwrap();
+    let f1 = src.join("logs/big.log");
+    let line = b"STORM parallel LZ4 ZSTD BZ2 GZ streaming frame verification 0123456789ABCDEF\n";
+    let mut data = Vec::with_capacity(6 * 1024 * 1024 + 128);
+    while data.len() < 6 * 1024 * 1024 {
+        data.extend_from_slice(line);
+    }
+    fs::write(&f1, &data).unwrap();
+
+    let f2 = src.join("incompressible.bin");
+    let mut st: u64 = 0xDEAD_BEEF_CAFE_BABE;
+    let mut rnd = vec![0u8; 2 * 1024 * 1024];
+    for b in &mut rnd {
+        st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *b = (st >> 32) as u8;
+    }
+    fs::write(&f2, &rnd).unwrap();
+
+    let expected = vec![
+        ("logs/big.log".into(), sha256_file(&f1)),
+        ("incompressible.bin".into(), sha256_file(&f2)),
+    ];
+    let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+
+    for fmt in ["tar.lz4", "tar.zst", "tar.bz2", "tar.gz"] {
+        let arch = base.join(format!("stream.{fmt}"));
+        let ext = base.join(format!("ext_{}", fmt.replace('.', "_")));
+        pack_archive(&default_pack(&src, &arch, fmt), Arc::new(NoopProgress)).unwrap();
+
+        let info = list_archive(&arch, None, "").unwrap();
+        assert_eq!(info.file_count, 2, "Expected 2 files in {fmt}");
+
+        let (_, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+        assert!(errs.is_empty(), "Test errors in {fmt}: {errs:?}");
+
+        extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
+        verify_tree(&ext, &expected);
+
+        if (fmt == "tar.gz" || fmt == "tar.bz2") && sevenz.exists() {
+            let status = Command::new(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
+            assert!(status.success(), "7z.exe rejected parallel {fmt}!");
+        }
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn site_bound_key_vault_zone_identifier_auto_unlock() {
+    use storm_archivator_core::engine::codecs::{
+        resolve_vault_password_for_archive, verify_archive_password,
+    };
+    use storm_archivator_core::engine::security::read_archive_source_sites;
+    use storm_archivator_core::models::{AppSettings, VaultEntry};
+    use storm_archivator_core::storage;
+
+    let base = make_temp_dir("vault_site");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("secret.txt"), "Site-bound key vault payload! ".repeat(80)).unwrap();
+
+    // Create encrypted ZIP and encrypted 7Z
+    let enc_zip = base.join("bundle.zip");
+    let mut pz = default_pack(&src, &enc_zip, "zip");
+    pz.password = "SiteSecret!2026".to_string();
+    pack_archive(&pz, Arc::new(NoopProgress)).unwrap();
+
+    let enc_7z = base.join("bundle.7z");
+    let mut p7 = default_pack(&src, &enc_7z, "7z");
+    p7.password = "SiteSecret!2026".to_string();
+    p7.encrypt_headers = true;
+    pack_archive(&p7, Arc::new(NoopProgress)).unwrap();
+
+    // Direct cryptographic verification (zero false positives)
+    assert!(!verify_archive_password(&enc_zip, "WrongPassword"));
+    assert!(verify_archive_password(&enc_zip, "SiteSecret!2026"));
+    assert!(!verify_archive_password(&enc_7z, "WrongPassword"));
+    assert!(verify_archive_password(&enc_7z, "SiteSecret!2026"));
+
+    // Write NTFS :Zone.Identifier ADS onto both archives
+    #[cfg(target_os = "windows")]
+    {
+        let ads_content = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://cdn.example-site.org/files/bundle.zip\r\n";
+        fs::write(format!("{}:Zone.Identifier", enc_zip.display()), ads_content).unwrap();
+        fs::write(format!("{}:Zone.Identifier", enc_7z.display()), ads_content).unwrap();
+        let origin = read_archive_source_sites(&enc_zip);
+        assert!(origin.domains.contains(&"cdn.example-site.org".to_string()), "domains={:?}", origin.domains);
+        assert!(origin.domains.contains(&"example-site.org".to_string()), "domains={:?}", origin.domains);
+
+        // Vault with: (1) high-use wrong key, (2) global auto-apply right key, (3) site-bound right key
+        let mut settings = AppSettings::default();
+        settings.password_vault = vec![
+            VaultEntry {
+                id: "wrong".into(),
+                label: "Wrong".into(),
+                secret_b64: storage::dpapi_protect("WrongPassword").unwrap(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                sites: vec!["other-site.net".into()],
+                auto_apply: true,
+                use_count: 99,
+                last_used_at: "2026-12-01T00:00:00Z".into(),
+            },
+            VaultEntry {
+                id: "global_ok".into(),
+                label: "GlobalOK".into(),
+                secret_b64: storage::dpapi_protect("SiteSecret!2026").unwrap(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                sites: vec![],
+                auto_apply: true,
+                use_count: 50,
+                last_used_at: "2026-12-01T00:00:00Z".into(),
+            },
+            VaultEntry {
+                id: "site_ok".into(),
+                label: "SiteOK".into(),
+                secret_b64: storage::dpapi_protect("SiteSecret!2026").unwrap(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                sites: vec!["example-site.org".into()],
+                auto_apply: false,
+                use_count: 1,
+                last_used_at: "2026-06-01T00:00:00Z".into(),
+            },
+        ];
+
+        let m_zip = resolve_vault_password_for_archive(&enc_zip, &settings).expect("Should match site-bound ZIP key");
+        assert_eq!(m_zip.id, "site_ok");
+        assert_eq!(m_zip.matched_site.as_deref(), Some("example-site.org"));
+
+        let m_7z = resolve_vault_password_for_archive(&enc_7z, &settings).expect("Should match site-bound 7Z key");
+        assert_eq!(m_7z.id, "site_ok");
+        assert_eq!(m_7z.matched_site.as_deref(), Some("example-site.org"));
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

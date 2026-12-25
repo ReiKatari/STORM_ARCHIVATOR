@@ -1,5 +1,6 @@
 # Build outputs and caches
 target/
+shell_ext/target/
 installer/bin/
 installer/obj/
 installer/Payload.zip
@@ -10,6 +11,7 @@ Files/
 *.exe
 *.dll
 *.msi
+*.msix
 *.zip
 *.7z
 *.rar

@@ -1,3 +1,4 @@
+pub mod embedded_fonts;
 pub mod engine;
 pub mod formats;
 pub mod models;

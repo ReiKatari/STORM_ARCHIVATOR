@@ -305,3 +305,122 @@ fn is_mostly_cp866_bytes(raw: &[u8]) -> bool {
     }
     non_ascii > 0 && in_cp866_cyr * 4 >= non_ascii * 3
 }
+
+/// Origin metadata discovered for a downloaded archive (from NTFS `:Zone.Identifier` and filename hints).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ArchiveSourceOrigin {
+    pub host_url: String,
+    pub referrer_url: String,
+    pub domains: Vec<String>,
+}
+
+/// Normalize a URL or raw hostname into a lowercase bare domain without `www.`.
+pub fn normalize_site_domain(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let host = if trimmed.contains("://") {
+        url::Url::parse(trimmed)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_string()))
+    } else {
+        let stripped = trimmed
+            .split(&['/', '?', '#', ' '][..])
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("");
+        if stripped.is_empty() {
+            None
+        } else {
+            Some(stripped.to_string())
+        }
+    }?;
+    let mut h = host.trim().trim_matches('.').to_ascii_lowercase();
+    while let Some(rest) = h.strip_prefix("www.") {
+        h = rest.to_string();
+    }
+    if h.len() < 4 || !h.contains('.') || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return None;
+    }
+    Some(h)
+}
+
+fn push_domain_with_parent(out: &mut Vec<String>, raw: &str) {
+    let Some(dom) = normalize_site_domain(raw) else { return };
+    if !out.contains(&dom) {
+        out.push(dom.clone());
+    }
+    let parts: Vec<&str> = dom.split('.').collect();
+    if parts.len() >= 3 {
+        let parent = parts[parts.len() - 2..].join(".");
+        if parent.contains('.') && parent.len() >= 5 && !out.contains(&parent) {
+            out.push(parent);
+        }
+    }
+}
+
+/// Read download origin domains from Windows NTFS `:Zone.Identifier` ADS and filename hints.
+pub fn read_archive_source_sites(path: &Path) -> ArchiveSourceOrigin {
+    let mut origin = ArchiveSourceOrigin::default();
+    #[cfg(target_os = "windows")]
+    {
+        let ads_path = format!("{}:Zone.Identifier", path.display());
+        if let Ok(content) = std::fs::read_to_string(&ads_path) {
+            for line in content.lines() {
+                let t = line.trim();
+                if let Some(val) = t.strip_prefix("HostUrl=").or_else(|| t.strip_prefix("hosturl=")) {
+                    origin.host_url = val.trim().to_string();
+                    push_domain_with_parent(&mut origin.domains, val);
+                } else if let Some(val) = t.strip_prefix("ReferrerUrl=").or_else(|| t.strip_prefix("referrerurl=")) {
+                    origin.referrer_url = val.trim().to_string();
+                    push_domain_with_parent(&mut origin.domains, val);
+                }
+            }
+        }
+    }
+    // Filename domain hints like `[rutracker.org]` or `site.com_archive.zip`
+    if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+        let lower = fname.to_ascii_lowercase();
+        let tlds = [".org", ".com", ".net", ".ru", ".io", ".me", ".cc", ".info", ".biz", ".dev", ".gg", ".xyz", ".su", ".by", ".ua", ".tv", ".to", ".co", ".uk", ".de"];
+        for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-') {
+            let clean = tok.trim_matches(|c: char| c == '.' || c == '-');
+            if clean.len() < 5 || !clean.contains('.') {
+                continue;
+            }
+            if tlds.iter().any(|tld| clean.ends_with(tld)) {
+                push_domain_with_parent(&mut origin.domains, clean);
+            }
+        }
+    }
+    origin
+}
+
+/// Check if a vault entry's bound site matches any domain detected for an archive.
+pub fn site_matches(bound_site: &str, archive_domains: &[String]) -> bool {
+    let Some(bound) = normalize_site_domain(bound_site) else {
+        return false;
+    };
+    for d in archive_domains {
+        let dl = d.to_ascii_lowercase();
+        if dl == bound || dl.ends_with(&format!(".{bound}")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse a comma/semicolon/whitespace-separated list of site domains into deduplicated normalized domains.
+pub fn parse_site_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(|c: char| c == ',' || c == ';' || c == '\n' || c == '\r' || c == ' ') {
+        if let Some(dom) = normalize_site_domain(part) {
+            if !out.contains(&dom) {
+                out.push(dom);
+            }
+        }
+    }
+    out
+}

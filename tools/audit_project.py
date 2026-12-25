@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -14,19 +15,18 @@ TEXT_EXTS = {".rs", ".js", ".html", ".css", ".cs", ".csproj", ".manifest", ".py"
 
 def check_dashes() -> list[str]:
     issues = []
-    for p in ROOT.rglob("*"):
-        if not p.is_file():
-            continue
-        if any(part in SKIP_DIRS for part in p.parts):
-            continue
-        if p.suffix.lower() not in TEXT_EXTS:
-            continue
-        txt = p.read_text(encoding="utf-8", errors="ignore")
-        for idx, ch in enumerate(txt):
-            if ch in FORBIDDEN_DASHES:
-                line = txt.count("\n", 0, idx) + 1
-                issues.append(f"Forbidden dash U+{ord(ch):04X} in {p.relative_to(ROOT)}:{line}")
-                break
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for fname in filenames:
+            p = Path(dirpath) / fname
+            if p.suffix.lower() not in TEXT_EXTS:
+                continue
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            for idx, ch in enumerate(txt):
+                if ch in FORBIDDEN_DASHES:
+                    line = txt.count("\n", 0, idx) + 1
+                    issues.append(f"Forbidden dash U+{ord(ch):04X} in {p.relative_to(ROOT)}:{line}")
+                    break
     return issues
 
 
@@ -127,6 +127,8 @@ def check_version_parity() -> list[str]:
     man = (ROOT / "installer" / "app.manifest").read_text(encoding="utf-8")
     if f'version="{ver}.0"' not in man:
         issues.append(f"app.manifest version mismatch (expected {ver}.0)")
+    if f'name="STORM_ARCHIVATOR_{ver}_Setup.app"' not in man:
+        issues.append(f"app.manifest assemblyIdentity name mismatch (expected STORM_ARCHIVATOR_{ver}_Setup.app)")
     ps1 = (ROOT / "tools" / "sign_and_package.ps1").read_text(encoding="utf-8")
     if f'$Version = "{ver}"' not in ps1:
         issues.append(f"sign_and_package.ps1 Version mismatch (expected {ver})")
@@ -185,6 +187,26 @@ def check_canonical_ui_rules() -> list[str]:
     if "t(th.labelKey)" in app_js:
         issues.append("ui/app.js must NOT translate theme names via t(th.labelKey) (Law 59)")
 
+    # 11 canonical fonts with Century Gothic first (Law 59/61)
+    if 'id: "Century Gothic"' not in app_js:
+        issues.append("ui/app.js missing Century Gothic font (Law 59/61)")
+    fm = re.search(r"const FONTS = \[(.*?)\];", app_js, re.S)
+    if not fm:
+        issues.append("ui/app.js missing FONTS array")
+    else:
+        font_ids = re.findall(r'id:\s*"([^"]+)"', fm.group(1))
+        if len(font_ids) != 11 or font_ids[0] != "Century Gothic":
+            issues.append(f"ui/app.js FONTS must have 11 entries starting with 'Century Gothic', got {font_ids}")
+
+    # Live preview, exit confirm, centered .ss-portal dropdowns, scale_auto (Laws 55/56/61)
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "ui" / "styles.css").read_text(encoding="utf-8")
+    for marker in ("appearancePreview", "exitConfirmModal", "scale_auto", "setLang", "setScale"):
+        if marker not in html:
+            issues.append(f"ui/index.html missing canonical marker: {marker}")
+    if "stormSelectPortal" not in app_js or ".ss-portal" not in css:
+        issues.append("Missing centered .ss-portal / stormSelectPortal dropdown support (Law 55/61)")
+
     guide_js = (ROOT / "ui" / "guide.js").read_text(encoding="utf-8")
     for marker in ("guide-shell", "guide-pin", "guide-box", "guide-step-card", "guide-tabs"):
         if marker not in guide_js:
@@ -209,6 +231,19 @@ def check_canonical_ui_rules() -> list[str]:
             issues.append(f"Russian guide_title must not use 'Руководство': {d.get('ru_title')!r}")
     return issues
 
+def check_installer_standard() -> list[str]:
+    std_dir = Path(r"F:\STORM STANDARTS\STORM UI\04_tests")
+    if not (std_dir / "test_storm_installer_standard.py").exists():
+        return []
+    sys.path.insert(0, str(std_dir))
+    try:
+        import test_storm_installer_standard as t
+        prog = (ROOT / "installer" / "Program.cs").read_text(encoding="utf-8")
+        return t.validate_installer_source(prog, "STORM ARCHIVATOR installer/Program.cs", check_styled_path_and_font=True)
+    except Exception as exc:
+        return [f"Installer standard check failed to run: {exc}"]
+
+
 def main() -> None:
     issues = []
     issues.extend(check_dashes())
@@ -217,11 +252,12 @@ def main() -> None:
     issues.extend(check_version_parity())
     issues.extend(check_canonical_ui_rules())
     issues.extend(check_all_i18n_literals_and_law61_62())
+    issues.extend(check_installer_standard())
     if issues:
         for i in issues:
             print("[FAIL]", i)
         sys.exit(1)
-    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK, EN themes & canonical Guide OK.")
+    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK, EN themes, canonical Guide, 11 fonts, Preview, .ss-portal & Installer standard OK.")
 
 
 if __name__ == "__main__":

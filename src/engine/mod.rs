@@ -1,10 +1,13 @@
+pub mod bz2_fast;
 pub mod codecs;
 pub mod crc_combine;
 pub mod entropy;
 pub mod gzip_fast;
 pub mod jobs;
+pub mod lz4_fast;
 pub mod scheduler;
 pub mod security;
 pub mod sfx;
 pub mod tools;
 pub mod zip_fast;
+pub mod zstd_fast;

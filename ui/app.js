@@ -3,36 +3,79 @@
   "use strict";
 
   const THEMES = [
-    { id: "midnight",  name: "MIDNIGHT",      swatch: "#141026" },
-    { id: "night",     name: "NIGHT",         swatch: "#000000" },
-    { id: "dark",      name: "DARK",          swatch: "#141416" },
-    { id: "day",       name: "DAY",           swatch: "#F5F7FB" },
-    { id: "fantasy",   name: "FANTASY",       swatch: "#281936" },
-    { id: "cyberpunk", name: "CYBERPUNK",     swatch: "#171029" },
-    { id: "warhammer", name: "WARHAMMER 40K", swatch: "#211E1D" },
-    { id: "elemental", name: "ELEMENTAL",     swatch: "#14242B" },
-    { id: "storm",     name: "STORM",         swatch: "#182342" },
+    {
+      id: "midnight", name: "MIDNIGHT", swatch: "#0d0b18", isLight: false,
+      bg: "#0d0b18", bg2: "#141026", surface: "#191330", surface2: "rgba(38, 30, 70, 0.78)",
+      text: "#f8fafc", muted: "#b5a9d8", border: "rgba(139, 92, 246, 0.30)",
+    },
+    {
+      id: "night", name: "NIGHT", swatch: "#040508", isLight: false,
+      bg: "#040508", bg2: "#0a0d14", surface: "#101520", surface2: "rgba(26, 33, 50, 0.80)",
+      text: "#eef2fa", muted: "#9aa7c2", border: "rgba(100, 116, 139, 0.32)",
+    },
+    {
+      id: "dark", name: "DARK", swatch: "#111318", isLight: false,
+      bg: "#111318", bg2: "#191c22", surface: "#1d2028", surface2: "rgba(38, 42, 52, 0.80)",
+      text: "#f4f4f6", muted: "#a1a7b3", border: "rgba(148, 163, 184, 0.28)",
+    },
+    {
+      id: "day", name: "DAY", swatch: "#f4f6fb", isLight: true,
+      bg: "#f4f6fb", bg2: "#e9eef7", surface: "#ffffff", surface2: "rgba(238, 243, 252, 0.92)",
+      text: "#111827", muted: "#4b5565", border: "rgba(100, 116, 139, 0.28)",
+    },
+    {
+      id: "fantasy", name: "FANTASY", swatch: "#1a1530", isLight: false,
+      bg: "#0e1324", bg2: "#1a1530", surface: "#1c1836", surface2: "rgba(45, 36, 78, 0.80)",
+      text: "#fef9c3", muted: "#cbb8de", border: "rgba(212, 175, 55, 0.32)",
+    },
+    {
+      id: "cyberpunk", name: "CYBERPUNK", swatch: "#151026", isLight: false,
+      bg: "#0b0a10", bg2: "#151026", surface: "#180f2c", surface2: "rgba(36, 20, 62, 0.82)",
+      text: "#f8fafc", muted: "#7dd3fc", border: "rgba(0, 240, 255, 0.34)",
+    },
+    {
+      id: "warhammer", name: "WARHAMMER 40K", swatch: "#191410", isLight: false,
+      bg: "#0c0a08", bg2: "#191410", surface: "#211a16", surface2: "rgba(48, 39, 32, 0.82)",
+      text: "#fef3c7", muted: "#bda98c", border: "rgba(202, 138, 4, 0.32)",
+    },
+    {
+      id: "elemental", name: "ELEMENTAL", swatch: "#102028", isLight: false,
+      bg: "#091318", bg2: "#102028", surface: "#11242d", surface2: "rgba(25, 49, 60, 0.80)",
+      text: "#effafd", muted: "#8fc1cf", border: "rgba(14, 165, 233, 0.32)",
+    },
+    {
+      id: "storm", name: "STORM", swatch: "#101936", isLight: false,
+      bg: "#070b1a", bg2: "#101936", surface: "#111e40", surface2: "rgba(26, 42, 82, 0.78)",
+      text: "#f1f5ff", muted: "#9eb4e4", border: "rgba(56, 189, 248, 0.36)",
+    },
   ];
 
   const ACCENTS = [
-    "#8b5cf6", "#06b6d4", "#3b82f6", "#6366f1", "#14b8a6", "#10b981", "#84cc16",
-    "#f59e0b", "#f97316", "#ef4444", "#f43f5e", "#ec4899", "#e2e8f0",
+    "#8B5CF6", "#06B6D4", "#3B82F6", "#6366F1", "#14B8A6", "#10B981",
+    "#84CC16", "#F59E0B", "#F97316", "#EF4444", "#F43F5E", "#EC4899", "#E2E8F0",
   ];
+
+  const previewHover = { theme: null, accent: null, font: null };
+
+  function accentForegroundColor(hex) {
+    return String(hex || "").toUpperCase() === "#E2E8F0" ? "#0f172a" : "#ffffff";
+  }
 
   const FONTS = [
-    { id: "Inter", label: "Inter Variable" },
-    { id: "Plus Jakarta Sans", label: "Plus Jakarta Sans" },
-    { id: "Geist", label: "Geist Sans" },
-    { id: "Manrope", label: "Manrope" },
-    { id: "Outfit", label: "Outfit" },
-    { id: "Montserrat", label: "Montserrat" },
-    { id: "Rubik", label: "Rubik" },
-    { id: "Rajdhani", label: "Rajdhani" },
-    { id: "JetBrains Mono", label: "JetBrains Mono" },
-    { id: "Cascadia Code", label: "Cascadia Code" },
+    { id: "Century Gothic", label: "Century Gothic", family: '"Century Gothic", "Trebuchet MS", sans-serif' },
+    { id: "Inter", label: "Inter Variable", family: '"Inter", "Segoe UI", system-ui, sans-serif' },
+    { id: "Plus Jakarta Sans", label: "Plus Jakarta Sans", family: '"Plus Jakarta Sans", "Bahnschrift", "Segoe UI", sans-serif' },
+    { id: "Geist", label: "Geist Sans", family: '"Geist", "Calibri", "Segoe UI", sans-serif' },
+    { id: "Manrope", label: "Manrope", family: '"Manrope", "Corbel", "Segoe UI", sans-serif' },
+    { id: "Outfit", label: "Outfit", family: '"Outfit", "Candara", "Segoe UI", sans-serif' },
+    { id: "Montserrat", label: "Montserrat", family: '"Montserrat", "Trebuchet MS", "Segoe UI", sans-serif' },
+    { id: "Rubik", label: "Rubik", family: '"Rubik", "Verdana", "Segoe UI", sans-serif' },
+    { id: "Rajdhani", label: "Rajdhani", family: '"Rajdhani", "Franklin Gothic Medium", "Segoe UI", sans-serif' },
+    { id: "JetBrains Mono", label: "JetBrains Mono", family: '"JetBrains Mono", "Consolas", monospace' },
+    { id: "Cascadia Code", label: "Cascadia Code", family: '"Cascadia Code", "Cascadia Mono", "Courier New", monospace' },
   ];
 
-  const PACK_FORMATS = ["zip", "7z", "tar.zst", "tar.gz", "tar.xz", "tar.bz2", "tar.lz4", "tar.br", "tar", "asar", "pak", "cab", "ar", "cpio", "iso", "wim", "sfx", "zst", "gz", "xz", "bz2", "lz4", "br"];
+  const PACK_FORMATS = ["zip", "7z", "rar", "tar.zst", "tar.gz", "tar.xz", "tar.bz2", "tar.lz4", "tar.br", "tar", "asar", "pak", "cab", "ar", "cpio", "iso", "wim", "sfx", "zst", "gz", "xz", "bz2", "lz4", "br"];
 
   const state = {
     token: "",
@@ -61,6 +104,7 @@
     curPackFmt: "zip",
     curPackProfile: "balanced",
     curPackMethod: "",
+    curPackVaultId: "",
     curConvFmt: "zip",
     curView: "explorer",
     drives: ["C:\\"],
@@ -77,11 +121,30 @@
   };
   const DOT_DMY_LANGS = new Set(["ru", "be", "uk", "de"]);
 
+  function detectOsLangFromState() {
+    const raw = (state.system && state.system.os_language) || (navigator.language || "en");
+    const norm = String(raw).toLowerCase();
+    if (norm.startsWith("pt")) return "pt-BR";
+    if (norm.startsWith("zh")) return "zh";
+    const two = norm.slice(0, 2);
+    return LOCALE_MAP[two] ? two : "en";
+  }
+
   function getActiveLang() {
     const s = state.settings || {};
-    if (s.language && s.language !== "auto") return s.language;
-    const os = (state.system && state.system.os_language) || (navigator.language || "en").slice(0, 2);
-    return LOCALE_MAP[os] ? os : "en";
+    if (s.language && s.language !== "auto" && LOCALE_MAP[s.language]) return s.language;
+    return detectOsLangFromState();
+  }
+
+  function getScaleFactor() {
+    const s = state.settings || {};
+    if (s.scale && s.scale !== "auto") {
+      const pct = parseInt(s.scale, 10);
+      if (!isNaN(pct) && pct >= 75 && pct <= 200) return pct / 100;
+    }
+    if (s.scale === "auto") return 1;
+    const f = Number(s.ui_scale || 1);
+    return f >= 0.75 && f <= 2.0 ? f : 1;
   }
 
   function fmtDateTime(raw) {
@@ -154,63 +217,136 @@
     setTimeout(() => el.remove(), 3600);
   }
 
+  /* Canonical Centered Select Portal (Laws 50, 55, 57, 61 - STORM LIMITS parity) */
+  function stormCloseSelectMenu() {
+    const existing = document.getElementById("stormSelectPortal");
+    if (existing) existing.remove();
+    document.querySelectorAll(".storm-select-trigger.open, .storm-dd.open").forEach((el) => el.classList.remove("open"));
+  }
+
+  function openCenteredChoicePortal(titleText, icoHtml, items, curVal, onPick, triggerEl) {
+    stormCloseSelectMenu();
+    if (triggerEl) triggerEl.classList.add("open");
+    const portal = document.createElement("div");
+    portal.id = "stormSelectPortal";
+    portal.className = "ss-portal";
+    const menu = document.createElement("div");
+    menu.className = "ss-menu";
+
+    if (titleText) {
+      const head = document.createElement("div");
+      head.className = "ss-head";
+      head.innerHTML = `<span class="ss-head-title">${icoHtml || ""}<span>${escapeHtml(titleText)}</span></span>`;
+      menu.appendChild(head);
+    }
+
+    const list = document.createElement("div");
+    list.className = "ss-list";
+    items.forEach((it) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ss-item" + (String(it.value) === String(curVal) ? " active" : "");
+      btn.innerHTML = `<span class="ss-mark"></span><span class="ss-label">${escapeHtml(it.label)}</span>`;
+      btn.addEventListener("click", () => {
+        stormCloseSelectMenu();
+        onPick(it.value, it.label);
+      });
+      list.appendChild(btn);
+    });
+    menu.appendChild(list);
+
+    let downOnBackdrop = false;
+    portal.addEventListener("pointerdown", (e) => { downOnBackdrop = e.target === portal; });
+    portal.addEventListener("click", (e) => {
+      if (e.target === portal && downOnBackdrop) stormCloseSelectMenu();
+    });
+    portal.appendChild(menu);
+    document.body.appendChild(portal);
+  }
+
+  function stormOpenSelectMenu(selectEl, triggerEl) {
+    const row = selectEl.closest(".form-row");
+    const lblEl = row ? row.querySelector(".form-label") : null;
+    const lblIconSvg = lblEl ? lblEl.querySelector("svg") : null;
+    const headTitle = (lblEl && lblEl.textContent.trim()) || selectEl.getAttribute("aria-label") || "";
+    const icoHtml = lblIconSvg ? lblIconSvg.outerHTML : "";
+    const items = Array.from(selectEl.options).map((opt) => ({ value: opt.value, label: opt.textContent }));
+    openCenteredChoicePortal(headTitle, icoHtml, items, selectEl.value, (val) => {
+      selectEl.value = val;
+      selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      stormSyncSelectTrigger(selectEl);
+    }, triggerEl);
+  }
+
+  function stormSyncSelectTrigger(selectEl) {
+    if (!selectEl) return;
+    selectEl.classList.add("storm-select-native");
+    let trig = selectEl.nextElementSibling;
+    if (!trig || !trig.classList.contains("storm-select-trigger")) {
+      trig = document.createElement("button");
+      trig.type = "button";
+      trig.className = "storm-select-trigger";
+      trig.addEventListener("click", () => stormOpenSelectMenu(selectEl, trig));
+      selectEl.insertAdjacentElement("afterend", trig);
+    }
+    const selOpt = selectEl.options[selectEl.selectedIndex];
+    const lbl = selOpt ? selOpt.textContent : "";
+    const row = selectEl.closest(".form-row");
+    const lblEl = row ? row.querySelector(".form-label") : null;
+    const lblIconSvg = lblEl ? lblEl.querySelector("svg") : null;
+    const icoHtml = lblIconSvg ? lblIconSvg.outerHTML : "";
+    trig.innerHTML = `<span class="ss-trig-left">${icoHtml}<span class="ss-trig-label">${escapeHtml(lbl)}</span></span><svg class="ss-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+  }
+
+  function stormSyncAllSelects() {
+    document.querySelectorAll("select.storm-select").forEach((el) => stormSyncSelectTrigger(el));
+  }
+
+  function populateLanguageSelect() {
+    const sel = $("setLang");
+    if (!sel) return;
+    const langs = window.STORM_LANGS || [];
+    const osCode = detectOsLangFromState();
+    const osPack = langs.find((l) => l.code === osCode);
+    const autoBase = t("lang_auto_os");
+    const autoLabel = osPack ? `${autoBase} - ${osPack.name}` : autoBase;
+    const opts = [`<option value="auto">${escapeHtml(autoLabel)}</option>`];
+    langs.forEach((l) => opts.push(`<option value="${escapeHtml(l.code)}">${escapeHtml(l.name)}</option>`));
+    sel.innerHTML = opts.join("");
+    sel.value = state.settings.language || "auto";
+  }
+
   function mountDropdown(containerId, items, initialVal, onSelect) {
     const wrap = $(containerId);
     if (!wrap) return;
     let curVal = initialVal;
     const norm = items.map((it) => typeof it === "string" ? { value: it, label: it } : it);
-    const getLabel = (v) => (norm.find((x) => x.value === v) || norm[0] || { label: v }).label;
+    const getLabel = (v) => (norm.find((x) => String(x.value) === String(v)) || norm[0] || { label: v }).label;
 
     wrap.innerHTML = "";
     const trig = document.createElement("button");
     trig.type = "button";
     trig.className = "storm-dd-trigger";
     trig.innerHTML = `<span class="lbl">${escapeHtml(getLabel(curVal))}</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
-    const menu = document.createElement("div");
-    menu.className = "storm-dd-menu hidden";
-
-    const renderItems = () => {
-      menu.innerHTML = "";
-      norm.forEach((it) => {
-        const row = document.createElement("div");
-        row.className = `storm-dd-item${it.value === curVal ? " selected" : ""}`;
-        row.textContent = it.label;
-        row.addEventListener("click", (e) => {
-          e.stopPropagation();
-          curVal = it.value;
-          trig.querySelector(".lbl").textContent = it.label;
-          wrap.classList.remove("open");
-          menu.classList.add("hidden");
-          renderItems();
-          onSelect(curVal);
-        });
-        menu.appendChild(row);
-      });
-    };
-    renderItems();
 
     trig.addEventListener("click", (e) => {
       e.stopPropagation();
-      document.querySelectorAll(".storm-dd.open").forEach((other) => {
-        if (other !== wrap) {
-          other.classList.remove("open");
-          other.querySelector(".storm-dd-menu")?.classList.add("hidden");
-        }
-      });
-      const open = menu.classList.contains("hidden");
-      wrap.classList.toggle("open", open);
-      menu.classList.toggle("hidden", !open);
+      const row = wrap.closest(".form-row");
+      const lblEl = row ? row.querySelector("label") : null;
+      const headTitle = (lblEl && lblEl.textContent.trim()) || "";
+      const icoEl = lblEl ? lblEl.querySelector("svg") : null;
+      const icoHtml = icoEl ? icoEl.outerHTML : "";
+      wrap.classList.add("open");
+      openCenteredChoicePortal(headTitle, icoHtml, norm, curVal, (val, lbl) => {
+        curVal = val;
+        const lblSpan = trig.querySelector(".lbl");
+        if (lblSpan) lblSpan.textContent = lbl;
+        wrap.classList.remove("open");
+        onSelect(curVal);
+      }, trig);
     });
     wrap.appendChild(trig);
-    wrap.appendChild(menu);
   }
-
-  document.addEventListener("click", () => {
-    document.querySelectorAll(".storm-dd.open").forEach((el) => {
-      el.classList.remove("open");
-      el.querySelector(".storm-dd-menu")?.classList.add("hidden");
-    });
-  });
 
   function updateRangeBg(el) {
     if (!el) return;
@@ -254,16 +390,6 @@
       { value: "open_folder", label: t("pq_open_folder") },
       { value: "notify", label: t("pq_notify") },
     ];
-    const scaleItems = [
-      { value: "1", label: "100%" },
-      { value: "0.75", label: "75%" },
-      { value: "0.85", label: "85%" },
-      { value: "1.15", label: "115%" },
-      { value: "1.25", label: "125%" },
-      { value: "1.5", label: "150%" },
-      { value: "1.75", label: "175%" },
-      { value: "2", label: "200%" },
-    ];
     mountDropdown("ddEncoding", encodings, state.curEncoding, (v) => {
       state.curEncoding = v;
       if (state.archive) openArchive(state.archive.path, v);
@@ -287,16 +413,10 @@
       $("statProfile").textContent = profileLabel(v);
     });
     mountDropdown("ddPostQueue", postActions, state.settings.post_queue_action || "none", (v) => saveSettingsPatch({ post_queue_action: v }));
-    const langItems = [{ value: "auto", label: t("lang_auto") }].concat(window.STORM_LANGS.map((l) => ({ value: l.code, label: l.name })));
-    mountDropdown("ddLang", langItems, state.settings.language || "auto", (v) => {
-      saveSettingsPatch({ language: v });
-      applyAppearance();
-    });
-    const curScale = String(state.settings.ui_scale || 1);
-    mountDropdown("ddScale", scaleItems, curScale, (v) => {
-      saveSettingsPatch({ ui_scale: Number(v) });
-      applyAppearance();
-    });
+    populateLanguageSelect();
+    const selScale = $("setScale");
+    if (selScale) selScale.value = state.settings.scale || "auto";
+    stormSyncAllSelects();
     mountDropdown("ddDrive", state.drives, state.drives[0] || "C:\\", (v) => loadFs(v));
   }
 
@@ -332,7 +452,7 @@
     const stText = busy ? t("status_busy") : t("status_ready");
     $("liveStatusText").textContent = stText;
     $("footState").textContent = stText;
-    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.2.1"}`;
+    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.0"}`;
 
     let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
     if (active.length > 0) {
@@ -353,33 +473,112 @@
     $("footBridges").textContent = `WinRAR: ${wr} | 7-Zip: ${z7}`;
   }
 
+  function renderAboutAndSystem() {
+    const ver = state.system.version || "1.3.0";
+    const modeLbl = state.system.portable ? t("foot_portable") : t("foot_installed");
+    const dataDir = state.system.data_dir || "";
+    const pathLine = $("sysDataDirLine");
+    if (pathLine) {
+      pathLine.innerHTML = `${escapeHtml(t("sys_data_dir_lbl"))}: <code>${escapeHtml(dataDir)}</code> (${escapeHtml(modeLbl)})`;
+    }
+    const aboutCard = $("aboutSysCard");
+    if (aboutCard) {
+      aboutCard.innerHTML = `
+        <div class="about-sys-row"><span class="about-sys-lbl">${escapeHtml(t("about_lbl_version"))}</span><span class="about-sys-val tabular">${escapeHtml(ver)}</span></div>
+        <div class="about-sys-row"><span class="about-sys-lbl">${escapeHtml(t("about_lbl_cpu"))}</span><span class="about-sys-val">${escapeHtml(state.system.cpu_brand || "x64 CPU")} (${state.system.logical_cores || 0})</span></div>
+        <div class="about-sys-row"><span class="about-sys-lbl">${escapeHtml(t("about_lbl_ram"))}</span><span class="about-sys-val tabular">${Math.round((state.system.total_ram_mb || 0) / 1024)} ${escapeHtml(t("unit_ram_gb"))}</span></div>
+        <div class="about-sys-row"><span class="about-sys-lbl">${escapeHtml(t("about_lbl_mode"))}</span><span class="about-sys-val">${escapeHtml(modeLbl)}</span></div>
+        <div class="about-sys-row"><span class="about-sys-lbl">${escapeHtml(t("about_lbl_protection"))}</span><span class="about-sys-val">${escapeHtml(t("about_val_dpapi"))}</span></div>
+        <div class="about-sys-row"><span class="about-sys-lbl">${escapeHtml(t("about_lbl_formats"))}</span><span class="about-sys-val tabular">${state.allExts.length}+</span></div>
+        <div class="about-sys-row span-2"><span class="about-sys-lbl">${escapeHtml(t("about_lbl_data_dir"))}</span><span class="about-sys-val mono">${escapeHtml(dataDir)}</span></div>`;
+    }
+  }
+
+  function applyAppearancePreview() {
+    const preview = $("appearancePreview");
+    if (!preview) return;
+    const s = state.settings || {};
+    const themeId = previewHover.theme || s.theme || "midnight";
+    const themeObj = THEMES.find((th) => th.id === themeId) || THEMES[0];
+    const accentHex = String(previewHover.accent || s.accent || "#8B5CF6").toUpperCase();
+    const rawFontId = previewHover.font || s.font || "Century Gothic";
+    const fontId = rawFontId === "Orbitron" ? "Rajdhani" : rawFontId;
+    const fontObj = FONTS.find((f) => f.id === fontId) || FONTS[0];
+
+    preview.setAttribute("data-preview-theme", themeObj.id);
+    preview.style.setProperty("--prev-bg", themeObj.bg);
+    preview.style.setProperty("--prev-bg-2", themeObj.bg2);
+    preview.style.setProperty("--prev-surface", themeObj.surface);
+    preview.style.setProperty("--prev-surface-2", themeObj.surface2);
+    preview.style.setProperty("--prev-text", themeObj.text);
+    preview.style.setProperty("--prev-muted", themeObj.muted);
+    preview.style.setProperty("--prev-border", themeObj.border);
+    preview.style.setProperty("--prev-accent", accentHex);
+    preview.style.setProperty("--prev-accent-rgb", hexToRgb(accentHex));
+    preview.style.setProperty("--prev-accent-fg", accentForegroundColor(accentHex));
+    preview.style.setProperty("--prev-font", fontObj.family);
+
+    const fontSample = $("previewFontSample");
+    if (fontSample) fontSample.textContent = fontObj.label;
+
+    const badge = $("previewStateBadge");
+    if (badge) {
+      const isHover = Boolean(previewHover.theme || previewHover.accent || previewHover.font);
+      const prefix = t(isHover ? "preview_hover_badge" : "preview_active_badge");
+      badge.classList.toggle("is-hovering", isHover);
+      badge.textContent = `${prefix}: ${themeObj.name} - ${accentHex} - ${fontObj.label}`;
+    }
+  }
+
+  function applySettingsModalSize() {
+    const modal = $("settingsModal");
+    if (!modal) return;
+    const scale = getScaleFactor();
+    const vw = window.innerWidth / scale;
+    const vh = window.innerHeight / scale;
+    const minW = Math.min(540, Math.max(320, vw - 24));
+    const minH = Math.min(420, Math.max(320, vh - 24));
+    const maxW = Math.max(minW, vw - 32);
+    const maxH = Math.max(minH, vh - 24);
+    const w = Math.round(Math.max(minW, Math.min(maxW, Number(state.settings.settings_modal_w) || 980)));
+    const h = Math.round(Math.max(minH, Math.min(maxH, Number(state.settings.settings_modal_h) || 760)));
+    modal.style.width = `${w}px`;
+    modal.style.height = `${h}px`;
+  }
+
   function applyAppearance() {
     const s = state.settings;
     document.body.className = `theme-${s.theme || "midnight"}${s.sidebar_collapsed ? " sidebar-collapsed" : ""}`;
     $("btnToggleSidebar")?.classList.toggle("active", Boolean(s.sidebar_collapsed));
 
-    const acc = s.accent || "#8b5cf6";
+    const acc = String(s.accent || "#8B5CF6").toUpperCase();
     document.documentElement.style.setProperty("--accent", acc);
     document.documentElement.style.setProperty("--accent-rgb", hexToRgb(acc));
-    const font = s.font || "Inter";
-    document.documentElement.style.setProperty("--font-family", `"${font}", "Inter", "Segoe UI", system-ui, sans-serif`);
-    document.documentElement.style.setProperty("--ui-scale", String(s.ui_scale || 1));
+    document.documentElement.style.setProperty("--accent-fg", accentForegroundColor(acc));
 
-    const lang = !s.language || s.language === "auto" ? (state.system.os_language || "en") : s.language;
+    const rawFont = s.font === "Orbitron" ? "Rajdhani" : (s.font || "Century Gothic");
+    const fontObj = FONTS.find((f) => f.id === rawFont) || FONTS[0];
+    document.documentElement.style.setProperty("--font-family", fontObj.family);
+    const scale = getScaleFactor();
+    document.documentElement.style.setProperty("--ui-scale", String(scale));
+
+    const lang = getActiveLang();
     window.STORM_I18N.setLang(lang);
 
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.2.1"}`;
-    $("aboutVersion").textContent = state.system.version || "1.2.1";
-    $("aboutSys").textContent = `${state.system.cpu_brand || ""} | ${state.system.logical_cores || 0} ${t("unit_threads")} | ${Math.round((state.system.total_ram_mb || 0) / 1024)} ${t("unit_ram_gb")}`;
+    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.0"}`;
+    $("aboutVersion").textContent = state.system.version || "1.3.0";
     $("statCores").textContent = String(state.system.logical_cores || "-");
     $("statFormats").textContent = `${state.allExts.length}+`;
     $("statProfile").textContent = profileLabel(s.resource_profile || "balanced");
 
+    applySettingsModalSize();
     rebuildLocalizedDropdowns();
     renderLevelPresets();
     renderThemeChips();
     renderAccentDots();
     renderFontPills();
+    applyAppearancePreview();
+    renderAboutAndSystem();
     renderGuide();
     renderArchiveHeaderStats();
     renderArchiveEntries();
@@ -434,6 +633,81 @@
     $("archPacked").textContent = `${fmtBytes(info.total_packed)} ${t("unit_packed")}`;
     $("archRatio").textContent = `${info.ratio.toFixed(1)}%`;
     $("archEnc").textContent = info.encoding_used.toUpperCase();
+    renderExplorerVaultBanner(info);
+    const saveQuick = $("btnSaveKeyQuick");
+    if (saveQuick) {
+      saveQuick.classList.toggle("hidden", !info.is_encrypted);
+    }
+  }
+
+  function renderExplorerVaultBanner(info) {
+    const strip = $("expVaultBadge");
+    if (!strip) return;
+    if (!info) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    const unlockedLbl = info.auto_unlocked_label || "";
+    const unlockedSite = info.auto_unlocked_site || "";
+    const sites = Array.isArray(info.detected_source_sites) ? info.detected_source_sites : [];
+    if (!unlockedLbl && sites.length === 0) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    strip.classList.remove("hidden");
+    strip.classList.toggle("origin-only", !unlockedLbl);
+    const parts = [];
+    if (unlockedLbl) {
+      if (unlockedSite) {
+        parts.push(`<span class="site-pill auto">${escapeHtml(t("vault_site_matched"))}: ${escapeHtml(unlockedSite)}</span>`);
+      }
+      parts.push(`<span>${escapeHtml(t("vault_unlocked_by"))}: <strong>${escapeHtml(unlockedLbl)}</strong></span>`);
+    }
+    sites.slice(0, 4).forEach((d) => {
+      parts.push(`<span class="site-pill mono">${escapeHtml(d)}</span>`);
+    });
+    strip.innerHTML = parts.join("");
+  }
+
+  function openSaveKeyModal(entry) {
+    const modal = $("saveKeyModal");
+    if (!modal) return;
+    const isEdit = Boolean(entry && entry.id);
+    $("saveKeyTitle").textContent = t(isEdit ? "vault_edit_title" : "vault_save_title");
+    $("saveKeyId").value = isEdit ? entry.id : "";
+    $("saveKeyLabel").value = isEdit ? (entry.label || "") : (state.archive && state.archive.detected_source_sites && state.archive.detected_source_sites[0]) || (state.archive ? state.archive.file_name : "");
+    $("saveKeyPass").value = isEdit ? "" : ($("expPassword").value || "");
+    $("saveKeyPass").placeholder = t(isEdit ? "ph_vault_pass_keep" : "ph_vault_pass");
+    const defaultSites = isEdit
+      ? (entry.sites || []).join(", ")
+      : ((state.archive && state.archive.detected_source_sites) || []).join(", ");
+    $("saveKeySites").value = defaultSites;
+    $("saveKeyAuto").checked = isEdit ? entry.auto_apply !== false : true;
+    modal.classList.remove("hidden");
+    setTimeout(() => ($("saveKeyPass").value ? $("saveKeyLabel") : $("saveKeyPass")).focus(), 40);
+  }
+
+  function renderPackVaultHint() {
+    const hint = $("packVaultHint");
+    if (!hint) return;
+    if (!state.curPackVaultId) {
+      hint.classList.add("hidden");
+      hint.innerHTML = "";
+      return;
+    }
+    const found = (state.settings.password_vault || []).find((v) => v.id === state.curPackVaultId);
+    if (!found) {
+      state.curPackVaultId = "";
+      hint.classList.add("hidden");
+      hint.innerHTML = "";
+      return;
+    }
+    hint.classList.remove("hidden");
+    hint.innerHTML = `<span>${escapeHtml(t("vault_pack_selected"))}: <strong>${escapeHtml(found.label)}</strong></span><button class="btn-3d sm" type="button" id="btnPackVaultClear">${escapeHtml(t("vault_pack_clear"))}</button>`;
+    const clr = $("btnPackVaultClear");
+    if (clr) clr.onclick = () => { state.curPackVaultId = ""; renderPackVaultHint(); };
   }
 
   async function openArchive(path, encoding) {
@@ -869,9 +1143,11 @@
     THEMES.forEach((th) => {
       const b = document.createElement("button");
       b.type = "button";
+      b.dataset.theme = th.id;
       b.className = `theme-chip${state.settings.theme === th.id ? " active" : ""}`;
       b.innerHTML = `<span class="theme-swatch" style="background:${th.swatch};"></span>${escapeHtml(th.name)}`;
       b.addEventListener("click", () => {
+        previewHover.theme = null;
         saveSettingsPatch({ theme: th.id });
         applyAppearance();
       });
@@ -883,13 +1159,16 @@
     const grid = $("accentDots");
     if (!grid) return;
     grid.innerHTML = "";
+    const curAcc = String(state.settings.accent || "#8B5CF6").toUpperCase();
     ACCENTS.forEach((hex) => {
       const d = document.createElement("button");
       d.type = "button";
-      d.className = `accent-dot${(state.settings.accent || "").toLowerCase() === hex ? " active" : ""}`;
+      d.dataset.accent = hex;
+      d.className = `accent-dot${curAcc === hex ? " active" : ""}`;
       d.style.background = hex;
       d.title = hex;
       d.addEventListener("click", () => {
+        previewHover.accent = null;
         saveSettingsPatch({ accent: hex });
         applyAppearance();
       });
@@ -901,13 +1180,16 @@
     const grid = $("fontPills");
     if (!grid) return;
     grid.innerHTML = "";
+    const activeFontId = state.settings.font === "Orbitron" ? "Rajdhani" : (state.settings.font || "Century Gothic");
     FONTS.forEach((f) => {
       const p = document.createElement("button");
       p.type = "button";
-      p.className = `font-pill${(state.settings.font || "Inter") === f.id ? " active" : ""}`;
-      p.style.fontFamily = `"${f.id}", "Inter", "Segoe UI", sans-serif`;
+      p.dataset.font = f.id;
+      p.className = `font-pill${activeFontId === f.id ? " active" : ""}`;
+      p.style.fontFamily = f.family;
       p.textContent = f.label;
       p.addEventListener("click", () => {
+        previewHover.font = null;
         saveSettingsPatch({ font: f.id });
         applyAppearance();
       });
@@ -964,16 +1246,45 @@
     const box = $("vaultList");
     if (!box) return;
     box.innerHTML = "";
-    (vault || []).forEach((v) => {
-      const row = document.createElement("div");
-      row.className = "source-chip";
-      row.innerHTML = `<span>${escapeHtml(v.label)}</span><button class="btn-3d sm danger" type="button">${escapeHtml(t("btn_delete"))}</button>`;
-      row.querySelector("button").addEventListener("click", async () => {
+    const list = Array.isArray(vault) ? vault : [];
+    if (!list.length) {
+      box.innerHTML = `<div class="vault-empty">${escapeHtml(t("vault_empty"))}</div>`;
+      return;
+    }
+    list.forEach((v) => {
+      const card = document.createElement("div");
+      card.className = "vault-card";
+      const sites = Array.isArray(v.sites) ? v.sites : [];
+      const sitePills = sites.length
+        ? sites.map((s) => `<span class="site-pill mono">${escapeHtml(s)}</span>`).join("")
+        : `<span class="site-pill global">${escapeHtml(t("vault_no_sites"))}</span>`;
+      const autoPill = v.auto_apply !== false
+        ? `<span class="site-pill auto">${escapeHtml(t("vault_auto_badge"))}</span>`
+        : "";
+      const uses = Number(v.use_count || 0);
+      const usesHtml = `<span class="pill-tag tabular">${escapeHtml(t("vault_uses_lbl"))}: ${uses}</span>`;
+      card.innerHTML = `
+        <div class="vault-card-main">
+          <div class="vault-card-top">
+            <span class="vault-card-title">${escapeHtml(v.label)}</span>
+            ${autoPill}
+            ${usesHtml}
+          </div>
+          <div class="vault-sites">${sitePills}</div>
+        </div>
+        <div class="vault-card-actions">
+          <button class="btn-3d sm" data-act="edit" type="button">${escapeHtml(t("btn_edit"))}</button>
+          <button class="btn-3d sm danger" data-act="del" type="button">${escapeHtml(t("btn_delete"))}</button>
+        </div>
+      `;
+      card.querySelector('[data-act="edit"]').addEventListener("click", () => openSaveKeyModal(v));
+      card.querySelector('[data-act="del"]').addEventListener("click", async () => {
         const res = await api("/api/vault/delete", { method: "POST", body: JSON.stringify({ id: v.id }) });
         state.settings.password_vault = res.vault;
+        if (state.curPackVaultId === v.id) { state.curPackVaultId = ""; renderPackVaultHint(); }
         renderVault(res.vault);
       });
-      box.appendChild(row);
+      box.appendChild(card);
     });
   }
 
@@ -1038,24 +1349,59 @@
     if (info && info.has_update) showUpdateModal(info);
   };
 
+  function openModalEl(id) {
+    const el = $(id);
+    if (!el) return;
+    el.classList.remove("modal-closing");
+    el.classList.remove("hidden");
+  }
+
+  function closeModalEl(id, immediate) {
+    const el = $(id);
+    if (!el || el.classList.contains("hidden")) return;
+    stormCloseSelectMenu();
+    if (id === "settingsBackdrop") persistSettingsModalSize();
+    if (immediate) {
+      el.classList.remove("modal-closing");
+      el.classList.add("hidden");
+      return;
+    }
+    el.classList.add("modal-closing");
+    setTimeout(() => {
+      el.classList.remove("modal-closing");
+      el.classList.add("hidden");
+    }, 160);
+  }
+
   function openSettings() {
-    const modal = $("settingsModal");
-    modal.style.width = `${state.settings.settings_modal_w || 880}px`;
-    modal.style.height = `${state.settings.settings_modal_h || 640}px`;
-    $("settingsBackdrop").classList.remove("hidden");
+    applySettingsModalSize();
+    openModalEl("settingsBackdrop");
     renderAssocGrid();
     renderThemeChips();
     renderAccentDots();
     renderFontPills();
+    applyAppearancePreview();
+    renderAboutAndSystem();
+    populateLanguageSelect();
+    const selScale = $("setScale");
+    if (selScale) selScale.value = state.settings.scale || "auto";
+    stormSyncAllSelects();
   }
 
+  window.__stormRequestExit = function () {
+    openModalEl("exitConfirmModal");
+  };
+
   function closeTopModal() {
-    const order = ["exportBackdrop", "searchBackdrop", "renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
+    if ($("stormSelectPortal")) {
+      stormCloseSelectMenu();
+      return true;
+    }
+    const order = ["exitConfirmModal", "saveKeyModal", "exportBackdrop", "searchBackdrop", "renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
     for (const id of order) {
       const el = $(id);
       if (el && !el.classList.contains("hidden")) {
-        if (id === "settingsBackdrop") persistSettingsModalSize();
-        el.classList.add("hidden");
+        closeModalEl(id);
         return true;
       }
     }
@@ -1065,9 +1411,12 @@
   function persistSettingsModalSize() {
     const m = $("settingsModal");
     if (!m) return;
+    const scale = getScaleFactor();
     const rect = m.getBoundingClientRect();
-    if (rect.width >= 640 && rect.height >= 480) {
-      saveSettingsPatch({ settings_modal_w: Math.round(rect.width), settings_modal_h: Math.round(rect.height) });
+    const w = Math.round(rect.width / scale);
+    const h = Math.round(rect.height / scale);
+    if (w >= 480 && h >= 360) {
+      saveSettingsPatch({ settings_modal_w: w, settings_modal_h: h });
     }
   }
 
@@ -1077,15 +1426,31 @@
     modal.querySelectorAll(".m-resize").forEach((handle) => {
       handle.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        const dir = handle.dataset.mdir;
+        e.stopPropagation();
+        const dir = handle.dataset.mdir || "se";
+        const isRtl = document.documentElement.dir === "rtl";
         const startX = e.clientX, startY = e.clientY;
         const rect = modal.getBoundingClientRect();
+        const startW = rect.width, startH = rect.height;
         const onMove = (ev) => {
-          const dx = ev.clientX - startX, dy = ev.clientY - startY;
-          if (dir.includes("e")) modal.style.width = `${Math.max(640, rect.width + dx)}px`;
-          if (dir.includes("w")) modal.style.width = `${Math.max(640, rect.width - dx)}px`;
-          if (dir.includes("s")) modal.style.height = `${Math.max(480, rect.height + dy)}px`;
-          if (dir.includes("n")) modal.style.height = `${Math.max(480, rect.height - dy)}px`;
+          const scale = getScaleFactor();
+          const dx = (ev.clientX - startX) / scale;
+          const dy = (ev.clientY - startY) / scale;
+          const vw = window.innerWidth / scale;
+          const vh = window.innerHeight / scale;
+          const minW = Math.min(540, Math.max(320, vw - 24));
+          const minH = Math.min(420, Math.max(320, vh - 24));
+          const limW = Math.max(minW, vw - 32);
+          const limH = Math.max(minH, vh - 24);
+          let nw = startW / scale;
+          let nh = startH / scale;
+          if (dir === "se" && isRtl) nw = startW / scale - dx * 2;
+          else if (dir.includes("e")) nw = startW / scale + dx * 2;
+          else if (dir.includes("w")) nw = startW / scale - dx * 2;
+          if (dir.includes("s")) nh = startH / scale + dy * 2;
+          else if (dir.includes("n")) nh = startH / scale - dy * 2;
+          modal.style.width = `${Math.round(Math.max(minW, Math.min(limW, nw)))}px`;
+          modal.style.height = `${Math.round(Math.max(minH, Math.min(limH, nh)))}px`;
         };
         const onUp = () => {
           window.removeEventListener("pointermove", onMove);
@@ -1094,6 +1459,34 @@
         };
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
+      });
+    });
+  }
+
+  function bindAppearanceLivePreview() {
+    const groups = [
+      { id: "themeChips", key: "theme", attr: "data-theme" },
+      { id: "accentDots", key: "accent", attr: "data-accent" },
+      { id: "fontPills", key: "font", attr: "data-font" },
+    ];
+    groups.forEach(({ id, key, attr }) => {
+      const box = $(id);
+      if (!box) return;
+      const enter = (e) => {
+        const btn = e.target.closest(`[${attr}]`);
+        if (!btn) return;
+        previewHover[key] = btn.getAttribute(attr);
+        applyAppearancePreview();
+      };
+      const leave = () => {
+        previewHover[key] = null;
+        applyAppearancePreview();
+      };
+      box.addEventListener("pointerover", enter);
+      box.addEventListener("focusin", enter);
+      box.addEventListener("pointerleave", leave);
+      box.addEventListener("focusout", (e) => {
+        if (!box.contains(e.relatedTarget)) leave();
       });
     });
   }
@@ -1143,6 +1536,7 @@
     });
 
     $("chkCloseToTray").checked = state.settings.close_to_tray !== false;
+    $("chkAutoCheckUpdates").checked = state.settings.auto_check_updates !== false;
     $("chkDefAutoStore").checked = state.settings.smart_auto_store !== false;
     $("chkDefSmartExt").checked = state.settings.smart_extract !== false;
     $("chkDefVerify").checked = state.settings.verify_after_pack !== false;
@@ -1161,6 +1555,7 @@
     loadFs(state.drives[0]);
     connectSse();
     bindModalResize();
+    bindAppearanceLivePreview();
     bindEvents();
   }
 
@@ -1281,11 +1676,21 @@
       $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
     };
     $("btnUpdatePill").onclick = () => { if (state.updateInfo) showUpdateModal(state.updateInfo); };
-    $("btnSettingsClose").onclick = () => { persistSettingsModalSize(); $("settingsBackdrop").classList.add("hidden"); };
+    $("btnSettingsClose").onclick = () => closeModalEl("settingsBackdrop");
+    $("btnCancelExit").onclick = () => closeModalEl("exitConfirmModal");
+    $("btnConfirmExit").onclick = () => {
+      closeModalEl("exitConfirmModal", true);
+      api("/api/window", { method: "POST", body: JSON.stringify({ action: "exit" }) }).catch(() => {});
+    };
 
-    ["settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop", "searchBackdrop", "exportBackdrop"].forEach((id) => {
-      $(id).addEventListener("pointerdown", (e) => {
-        if (e.target === $(id)) closeTopModal();
+    ["exitConfirmModal", "saveKeyModal", "settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop", "searchBackdrop", "exportBackdrop"].forEach((id) => {
+      const bd = $(id);
+      if (!bd) return;
+      let startedOutside = false;
+      bd.addEventListener("pointerdown", (e) => { startedOutside = e.target === bd; });
+      bd.addEventListener("click", (e) => {
+        if (e.target === bd && startedOutside) closeModalEl(id);
+        startedOutside = false;
       });
     });
     document.addEventListener("keydown", (e) => {
@@ -1406,8 +1811,59 @@
         state.archive = r.archive;
         renderArchiveHeaderStats();
         renderArchiveEntries();
-        toast(`${t("msg_vault_matched")}: ${r.matched_label}`);
+        const extra = r.matched_site ? ` (${r.matched_site})` : "";
+        toast(`${t("msg_vault_matched")}: ${r.matched_label}${extra}`);
       } catch { toast(t("msg_vault_none"), "err"); }
+    };
+    $("btnVaultPick").onclick = () => {
+      if (!state.archive) return;
+      const list = state.settings.password_vault || [];
+      if (!list.length) return toast(t("vault_empty"), "err");
+      const items = list.map((v) => ({
+        value: v.id,
+        label: v.sites && v.sites.length ? `${v.label} (${v.sites.join(", ")})` : v.label,
+      }));
+      openCenteredChoicePortal(t("vault_title"), "", items, "", async (vid) => {
+        try {
+          const r = await api("/api/archive/unlock-vault", { method: "POST", body: JSON.stringify({ path: state.archive.path, vault_id: vid }) });
+          state.archive = r.archive;
+          renderArchiveHeaderStats();
+          renderArchiveEntries();
+          toast(`${t("msg_vault_matched")}: ${r.matched_label}`);
+        } catch (e) { toast(e.message || t("msg_vault_none"), "err"); }
+      }, $("btnVaultPick"));
+    };
+    $("btnSaveKeyQuick").onclick = () => openSaveKeyModal(null);
+    $("btnSaveKeyCancel").onclick = () => $("saveKeyModal").classList.add("hidden");
+    $("btnSaveKeyCommit").onclick = async () => {
+      const id = ($("saveKeyId").value || "").trim();
+      const label = ($("saveKeyLabel").value || "").trim();
+      const pw = $("saveKeyPass").value || "";
+      const sitesText = ($("saveKeySites").value || "").trim();
+      const autoApply = $("saveKeyAuto").checked;
+      if (!label || (!id && !pw)) return;
+      try {
+        const res = id
+          ? await api("/api/vault/update", { method: "POST", body: JSON.stringify({ id, label, password: pw || null, sites_text: sitesText, auto_apply: autoApply }) })
+          : await api("/api/vault/add", { method: "POST", body: JSON.stringify({ label, password: pw, sites_text: sitesText, auto_apply: autoApply }) });
+        state.settings.password_vault = res.vault;
+        renderVault(res.vault);
+        $("saveKeyModal").classList.add("hidden");
+        toast(t(id ? "msg_vault_updated" : "msg_vault_saved"));
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnPackVaultPick").onclick = () => {
+      const list = state.settings.password_vault || [];
+      if (!list.length) return toast(t("vault_empty"), "err");
+      const items = list.map((v) => ({
+        value: v.id,
+        label: v.sites && v.sites.length ? `${v.label} (${v.sites.join(", ")})` : v.label,
+      }));
+      openCenteredChoicePortal(t("vault_pack_use"), "", items, state.curPackVaultId, (vid) => {
+        state.curPackVaultId = vid;
+        $("packPassword").value = "";
+        renderPackVaultHint();
+      }, $("btnPackVaultPick"));
     };
 
     // Pack actions
@@ -1452,6 +1908,7 @@
             ram_limit_mb: Number(state.settings.ram_limit_mb || 256),
             smart_auto_store: $("chkAutoStore").checked,
             password: $("packPassword").value || "",
+            vault_id: ($("packPassword").value ? "" : state.curPackVaultId) || "",
             aes256: $("chkAes256").checked,
             encrypt_headers: $("chkEncHdr").checked,
             solid: $("chkSolid").checked,
@@ -1590,6 +2047,44 @@
     $("rngRam").oninput = (e) => { $("ramLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ ram_limit_mb: Number(e.target.value) }); };
     $("rngMaxJobs").oninput = (e) => { $("maxJobsLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ max_concurrent_jobs: Number(e.target.value) }); };
     $("chkCloseToTray").onchange = (e) => saveSettingsPatch({ close_to_tray: e.target.checked });
+    $("chkAutoCheckUpdates").onchange = (e) => saveSettingsPatch({ auto_check_updates: e.target.checked });
+    $("setLang").onchange = (e) => {
+      saveSettingsPatch({ language: e.target.value });
+      applyAppearance();
+    };
+    $("setScale").onchange = (e) => {
+      const val = e.target.value;
+      const factor = val === "auto" ? 1 : (parseInt(val, 10) || 100) / 100;
+      saveSettingsPatch({ scale: val, ui_scale: factor });
+      applyAppearance();
+    };
+    $("btnOpenDataDir").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_data_dir" }) }).catch(() => {});
+    $("btnExportBackup").onclick = async () => {
+      try {
+        const res = await api("/api/backup/export", { method: "POST", body: JSON.stringify({}) });
+        if (res.cancelled) return;
+        toast(res.path ? `${t("msg_backup_exported")}: ${res.path}` : t("msg_backup_exported"));
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnImportBackup").onclick = async () => {
+      try {
+        const res = await api("/api/backup/import", { method: "POST", body: JSON.stringify({}) });
+        if (res.cancelled) return;
+        if (res.settings) {
+          state.settings = res.settings;
+          state.assocSelected = new Set(state.settings.associated_extensions || state.recExts);
+          applyAppearance();
+          renderAssocGrid();
+          $("chkCloseToTray").checked = state.settings.close_to_tray !== false;
+          $("chkAutoCheckUpdates").checked = state.settings.auto_check_updates !== false;
+          $("chkDefAutoStore").checked = state.settings.smart_auto_store !== false;
+          $("chkDefSmartExt").checked = state.settings.smart_extract !== false;
+          $("chkDefVerify").checked = state.settings.verify_after_pack !== false;
+          $("chkDefAes").checked = state.settings.aes256_default !== false;
+          toast(t("msg_backup_imported"));
+        }
+      } catch (e) { toast(t("err_backup_invalid") + ": " + e.message, "err"); }
+    };
     $("chkDefAutoStore").onchange = (e) => saveSettingsPatch({ smart_auto_store: e.target.checked });
     $("chkDefSmartExt").onchange = (e) => saveSettingsPatch({ smart_extract: e.target.checked });
     $("chkDefVerify").onchange = (e) => saveSettingsPatch({ verify_after_pack: e.target.checked });
@@ -1617,20 +2112,28 @@
     };
     $("btnVaultAdd").onclick = async () => {
       const label = $("vaultLabel").value.trim(), pw = $("vaultPass").value;
+      const sitesText = ($("vaultSites")?.value || "").trim();
+      const autoApply = $("chkVaultAutoApply") ? $("chkVaultAutoApply").checked : true;
       if (!label || !pw) return;
-      const res = await api("/api/vault/add", { method: "POST", body: JSON.stringify({ label, password: pw }) });
+      const res = await api("/api/vault/add", {
+        method: "POST",
+        body: JSON.stringify({ label, password: pw, sites_text: sitesText, auto_apply: autoApply }),
+      });
       $("vaultLabel").value = ""; $("vaultPass").value = "";
+      if ($("vaultSites")) $("vaultSites").value = "";
       state.settings.password_vault = res.vault;
       renderVault(res.vault);
       toast(t("msg_vault_saved"));
     };
 
-    $("btnCheckUpdates").onclick = async () => {
+    const runUpdateCheck = async () => {
       try {
         const info = await api("/api/update/check", { method: "POST" });
         window.__stormOnUpdateResult(info);
       } catch (e) { toast(e.message, "err"); }
     };
+    $("btnCheckUpdates").onclick = runUpdateCheck;
+    $("btnSetCheckUpd").onclick = runUpdateCheck;
     $("btnLinkSgw").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_url", arg: "https://stormgamesworld.ru/programs?repo=STORM_ARCHIVATOR" }) });
     $("btnLinkGh").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_url", arg: "https://github.com/ReiKatari/STORM_ARCHIVATOR" }) });
     $("btnMirrorSgw").onclick = () => { state.updateMirror = "sgw"; $("btnMirrorSgw").classList.add("active"); $("btnMirrorGh").classList.remove("active"); if (state.updateInfo) showUpdateModal(state.updateInfo); };

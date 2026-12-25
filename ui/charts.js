@@ -173,44 +173,46 @@
       }
 
       const unit = unitMbs();
-      const padL = Math.min(205, Math.max(125, Math.floor(w * 0.27)));
-      const padR = 78, padT = 4, padB = 4;
+      const padL = Math.min(210, Math.max(130, Math.floor(w * 0.27)));
+      const padR = 82, padT = 2, padB = 2;
       const pw = Math.max(60, w - padL - padR);
-      const availH = Math.max(80, h - padT - padB);
-      const rowH = Math.max(22, Math.floor(availH / rows.length));
-      const barH = Math.max(6, Math.floor((rowH - 8) / 2));
+      const availH = Math.max(120, h - padT - padB);
+      const rowH = Math.max(24, Math.floor(availH / rows.length));
+      const barH = Math.max(6, Math.min(11, Math.floor((rowH - 8) / 2)));
       const maxSpeed = Math.max(100, ...rows.map((r) => Math.max(r.pack_mb_s || 0, r.unpack_mb_s || 0))) * 1.12;
-      const maxChars = Math.max(14, Math.floor((padL - 16) / 6.2));
+      const maxChars = Math.max(16, Math.floor((padL - 16) / 6.0));
+      const compact = rowH < 27;
 
       rows.forEach((r, i) => {
         const y = padT + i * rowH;
         const label = `${r.tool} ${r.format}`;
         ctx.fillStyle = text;
-        ctx.font = "600 11px Inter, Segoe UI, sans-serif";
+        ctx.font = compact ? "600 10.2px Inter, Segoe UI, sans-serif" : "600 11px Inter, Segoe UI, sans-serif";
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
-        ctx.fillText(label.length > maxChars ? label.slice(0, maxChars - 1) + "." : label, 8, y + 1);
+        ctx.fillText(label.length > maxChars ? label.slice(0, maxChars - 1) + "." : label, 8, y + (compact ? 1 : 2));
         ctx.fillStyle = muted;
-        ctx.font = "10px Inter, Segoe UI, sans-serif";
+        ctx.font = compact ? "9.5px Inter, Segoe UI, sans-serif" : "10px Inter, Segoe UI, sans-serif";
         const prof = String(r.profile || "");
-        ctx.fillText(prof.length > maxChars + 2 ? prof.slice(0, maxChars + 1) + "." : prof, 8, y + 13);
+        ctx.fillText(prof.length > maxChars + 2 ? prof.slice(0, maxChars + 1) + "." : prof, 8, y + (compact ? 12 : 14));
 
         const isStorm = String(r.tool).toUpperCase().includes("STORM");
         const pW = Math.max(3, (pw * (r.pack_mb_s || 0)) / maxSpeed);
         const uW = Math.max(3, (pw * (r.unpack_mb_s || 0)) / maxSpeed);
 
-        const by1 = y + 3;
+        const by1 = y + (compact ? 2 : 3);
         const by2 = by1 + barH + 2;
         ctx.fillStyle = isStorm ? accent : "rgba(148,163,184,0.55)";
         ctx.fillRect(padL, by1, pW, barH);
         ctx.fillStyle = text;
-        ctx.font = "600 10px JetBrains Mono, Consolas, monospace";
-        ctx.fillText(`${Math.round(r.pack_mb_s || 0)} ${unit}`, padL + pW + 6, by1);
+        ctx.font = "600 9.5px JetBrains Mono, Consolas, monospace";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`${Math.round(r.pack_mb_s || 0)} ${unit}`, padL + pW + 6, by1 + barH / 2);
 
         ctx.fillStyle = isStorm ? "#10b981" : "rgba(56,189,248,0.50)";
         ctx.fillRect(padL, by2, uW, barH);
         ctx.fillStyle = muted;
-        ctx.fillText(`${Math.round(r.unpack_mb_s || 0)} ${unit}`, padL + uW + 6, by2);
+        ctx.fillText(`${Math.round(r.unpack_mb_s || 0)} ${unit}`, padL + uW + 6, by2 + barH / 2);
       });
       ctx.restore();
     },

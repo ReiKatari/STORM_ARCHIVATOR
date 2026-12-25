@@ -106,6 +106,9 @@ pub fn list_asar(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -317,6 +320,9 @@ pub fn list_vpk(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -433,6 +439,9 @@ pub fn list_pak(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -563,6 +572,9 @@ pub fn list_wad(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "ascii".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -735,6 +747,9 @@ pub fn list_bsa(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 
@@ -925,6 +940,9 @@ pub fn list_phar(path: &Path) -> Result<ArchiveInfo> {
         encoding_used: "utf-8".to_string(),
         entries,
         load_ms: 0.0,
+        detected_source_sites: Vec::new(),
+        auto_unlocked_label: String::new(),
+        auto_unlocked_site: String::new(),
     })
 }
 

@@ -6,17 +6,18 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>..\assets\AppIcon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <AssemblyName>STORM_ARCHIVATOR_1.2.1_Setup</AssemblyName>
+    <AssemblyName>STORM_ARCHIVATOR_1.3.0_Setup</AssemblyName>
     <AssemblyTitle>STORM ARCHIVATOR</AssemblyTitle>
     <Title>STORM ARCHIVATOR</Title>
     <RootNamespace>StormArchivator.Installer</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.2.1</Version>
-    <AssemblyVersion>1.2.1.0</AssemblyVersion>
-    <FileVersion>1.2.1.0</FileVersion>
+    <Version>1.3.0</Version>
+    <AssemblyVersion>1.3.0.0</AssemblyVersion>
+    <FileVersion>1.3.0.0</FileVersion>
     <Product>STORM ARCHIVATOR</Product>
     <Company>STORM TEAM</Company>
+    <Copyright>Copyright (c) 2026 STORM TEAM. All rights reserved.</Copyright>
     <Description>STORM ARCHIVATOR</Description>
     <NoWarn>$(NoWarn);WFO1000;SYSLIB0057</NoWarn>
     <StormCertFile Condition="'$(STORM_CERT_FILE)' != ''">$(STORM_CERT_FILE)</StormCertFile>
@@ -25,6 +26,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Payload.zip" Condition="Exists('Payload.zip')" />
+    <EmbeddedResource Include="..\assets\fonts\ttf\*.ttf" />
     <EmbeddedResource Include="..\assets\AppIcon.ico" Link="app.ico" Condition="Exists('..\assets\AppIcon.ico')" />
     <EmbeddedResource Include="..\assets\icon.png" Link="app_icon.png" Condition="Exists('..\assets\icon.png')" />
     <EmbeddedResource Include="$(StormCertFile)" Link="STORM_SERTIFICATE.cer" Condition="'$(StormCertFile)' != '' and Exists('$(StormCertFile)')" />

@@ -43,6 +43,12 @@ pub struct ArchiveInfo {
     pub encoding_used: String,
     pub entries: Vec<ArchiveEntry>,
     pub load_ms: f64,
+    #[serde(default)]
+    pub detected_source_sites: Vec<String>,
+    #[serde(default)]
+    pub auto_unlocked_label: String,
+    #[serde(default)]
+    pub auto_unlocked_site: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +214,14 @@ pub struct VaultEntry {
     pub label: String,
     pub secret_b64: String,
     pub created_at: String,
+    #[serde(default)]
+    pub sites: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_apply: bool,
+    #[serde(default)]
+    pub use_count: u64,
+    #[serde(default)]
+    pub last_used_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,10 +234,16 @@ pub struct AppSettings {
     pub font: String,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_scale")]
+    pub scale: String,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f64,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub font_default_v2_migrated: bool,
     #[serde(default = "default_zip_format")]
     pub default_format: String,
     #[serde(default = "default_level")]
@@ -273,8 +293,11 @@ impl Default for AppSettings {
             accent: default_accent(),
             font: default_font(),
             language: default_language(),
+            scale: default_scale(),
             ui_scale: default_ui_scale(),
             close_to_tray: true,
+            auto_check_updates: true,
+            font_default_v2_migrated: true,
             default_format: default_zip_format(),
             default_level: default_level(),
             resource_profile: ResourceProfile::Balanced,
@@ -300,17 +323,18 @@ impl Default for AppSettings {
 }
 
 fn default_theme() -> String { "midnight".to_string() }
-fn default_accent() -> String { "#8b5cf6".to_string() }
-fn default_font() -> String { "Inter".to_string() }
+fn default_accent() -> String { "#8B5CF6".to_string() }
+fn default_font() -> String { "Century Gothic".to_string() }
 fn default_language() -> String { "auto".to_string() }
+fn default_scale() -> String { "auto".to_string() }
 fn default_ui_scale() -> f64 { 1.0 }
 fn default_zip_format() -> String { "zip".to_string() }
 fn default_level() -> u32 { 3 }
 fn default_ram_mb() -> usize { 256 }
 fn default_max_jobs() -> usize { 2 }
 fn default_true() -> bool { true }
-fn default_settings_w() -> u32 { 900 }
-fn default_settings_h() -> u32 { 640 }
+fn default_settings_w() -> u32 { 980 }
+fn default_settings_h() -> u32 { 760 }
 fn default_threads() -> usize {
     std::thread::available_parallelism().map(|n| (n.get() / 2).max(2)).unwrap_or(4)
 }
@@ -372,84 +396,84 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
     let acc = hex_to_colorref(accent, 0x00F65C8B);
     match theme {
         "night" => TrayThemeColors {
-            bg: 0x000A0705,
+            bg: 0x00080504,
             border: acc,
-            hover: 0x0034221A,
-            sep: 0x00241A16,
+            hover: 0x003E281E,
+            sep: 0x0032211A,
             text: 0x00FAF2EE,
             muted: 0x00C2A79A,
             accent: acc,
         },
         "dark" => TrayThemeColors {
-            bg: 0x001C1816,
+            bg: 0x00181311,
             border: acc,
-            hover: 0x00342D2D,
-            sep: 0x002C2828,
+            hover: 0x003C302B,
+            sep: 0x00342A26,
             text: 0x00F6F4F4,
-            muted: 0x00AAA1A1,
+            muted: 0x00B3A7A1,
             accent: acc,
         },
         "day" => TrayThemeColors {
-            bg: 0x00FFFFFF,
+            bg: 0x00FBF6F4,
             border: acc,
-            hover: 0x00F5EBE6,
+            hover: 0x00F5E9E3,
             sep: 0x00E4D8D0,
-            text: 0x002B1E1A,
-            muted: 0x007A645A,
+            text: 0x00271811,
+            muted: 0x0065554B,
             accent: acc,
         },
         "fantasy" => TrayThemeColors {
-            bg: 0x002A1520,
+            bg: 0x0024130E,
             border: 0x0037AFD4,
-            hover: 0x0053283D,
-            sep: 0x003E2235,
-            text: 0x00FFF4FD,
-            muted: 0x00DEB4CD,
+            hover: 0x005C2935,
+            sep: 0x004E242D,
+            text: 0x00C3F9FE,
+            muted: 0x00DEB8CB,
             accent: acc,
         },
         "cyberpunk" => TrayThemeColors {
-            bg: 0x001A0A0E,
+            bg: 0x00100A0B,
             border: 0x0009EEFC,
             hover: 0x0047182A,
-            sep: 0x00341422,
+            sep: 0x003E1424,
             text: 0x00FCFAF8,
-            muted: 0x00FDC593,
+            muted: 0x00FCD37D,
             accent: acc,
         },
         "warhammer" => TrayThemeColors {
-            bg: 0x00141415,
+            bg: 0x00080A0C,
             border: 0x00048ACA,
-            hover: 0x002C2F36,
-            sep: 0x00242222,
-            text: 0x00DBEAF3,
-            muted: 0x0092A7B5,
+            hover: 0x00242C38,
+            sep: 0x00202730,
+            text: 0x00C7F3FE,
+            muted: 0x008CA9BD,
             accent: acc,
         },
         "elemental" => TrayThemeColors {
-            bg: 0x001C180D,
+            bg: 0x00181309,
             border: acc,
-            hover: 0x0044391D,
-            sep: 0x00302814,
+            hover: 0x0046381B,
+            sep: 0x003C3119,
             text: 0x00FDFAEF,
-            muted: 0x00CCC094,
+            muted: 0x00CFC18F,
             accent: acc,
         },
         "storm" => TrayThemeColors {
-            bg: 0x0029160F,
+            bg: 0x001A0B07,
             border: acc,
-            hover: 0x005E3322,
-            sep: 0x00402316,
+            hover: 0x0062311D,
+            sep: 0x00522A1A,
             text: 0x00FFF5F1,
-            muted: 0x00DBB09C,
+            muted: 0x00E4B49E,
             accent: acc,
         },
         _ => TrayThemeColors {
             // MIDNIGHT default
-            bg: 0x00261014,
+            bg: 0x00180B0D,
             border: acc,
             hover: 0x0052262E,
-            sep: 0x003E2028,
-            text: 0x00FFFFFF,
+            sep: 0x00502D32,
+            text: 0x00FCFAF8,
             muted: 0x00D8A9B5,
             accent: acc,
         },
