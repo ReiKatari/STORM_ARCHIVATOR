@@ -230,7 +230,14 @@ def main() -> None:
         stderr=subprocess.PIPE,
         creationflags=CREATE_NO_WINDOW,
     )
-    time.sleep(1.0)
+    import socket
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                break
+        except OSError:
+            time.sleep(0.2)
     audit_issues: list[str] = []
     try:
         with sync_playwright() as p:

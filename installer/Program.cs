@@ -1296,7 +1296,7 @@ namespace StormArchivator.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM ARCHIVATOR";
-        private const string AppVersion = "1.3.0";
+        private const string AppVersion = "1.3.1";
         private const string AppFolderName = "STORM ARCHIVATOR";
         private const string ExeName = "STORM ARCHIVATOR.exe";
         private const string UninstallExeName = "Uninstall.exe";
@@ -2718,9 +2718,25 @@ namespace StormArchivator.Installer
                     try
                     {
                         using var cert = X509CertificateLoader.LoadCertificateFromFile(targetCer);
-                        using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
-                        store.Open(OpenFlags.ReadWrite);
-                        store.Add(cert);
+                        foreach (var storeName in new[] { StoreName.Root, StoreName.TrustedPeople })
+                        {
+                            try
+                            {
+                                using var store = new X509Store(storeName, StoreLocation.LocalMachine);
+                                store.Open(OpenFlags.ReadWrite);
+                                store.Add(cert);
+                            }
+                            catch
+                            {
+                                try
+                                {
+                                    using var userStore = new X509Store(storeName, StoreLocation.CurrentUser);
+                                    userStore.Open(OpenFlags.ReadWrite);
+                                    userStore.Add(cert);
+                                }
+                                catch { }
+                            }
+                        }
                     }
                     catch { }
                 }
@@ -2825,7 +2841,7 @@ namespace StormArchivator.Installer
                             WindowStyle = ProcessWindowStyle.Hidden
                         };
                         using var regProc = Process.Start(regPsi);
-                        regProc?.WaitForExit(8000);
+                        regProc?.WaitForExit(20000);
                     }
                     catch { }
                 }
@@ -2898,6 +2914,7 @@ namespace StormArchivator.Installer
                 Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\STORM_ARCHIVATOR", throwOnMissingSubKey: false);
                 Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\shell\STORM_ARCHIVATOR", throwOnMissingSubKey: false);
                 Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\Background\shell\STORM_ARCHIVATOR", throwOnMissingSubKey: false);
+                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\CLSID\{574F524D-4152-4348-8130-53544F524D31}", throwOnMissingSubKey: false);
             }
             catch { }
             try

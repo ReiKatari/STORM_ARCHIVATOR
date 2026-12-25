@@ -67,8 +67,22 @@ fn reg_delete_tree(subkey: &str) {
 #[cfg(target_os = "windows")]
 pub fn notify_shell_changed() {
     use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    let param = to_wide("ShellState");
+    let mut res: usize = 0;
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null());
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            param.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            &mut res,
+        );
     }
 }
 
@@ -191,6 +205,24 @@ fn run_hidden_powershell(script: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+const SHELL_EXT_CLSID_KEY: &str = r"Software\Classes\CLSID\{574F524D-4152-4348-8130-53544F524D31}";
+
+#[cfg(target_os = "windows")]
+fn register_com_inproc_server() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let dll = dir.join("storm_shell_ext.dll");
+            if dll.exists() {
+                let inproc = format!(r"{SHELL_EXT_CLSID_KEY}\InprocServer32");
+                let _ = reg_set_sz(SHELL_EXT_CLSID_KEY, None, "STORM ARCHIVATOR");
+                let _ = reg_set_sz(&inproc, None, &dll.to_string_lossy());
+                let _ = reg_set_sz(&inproc, Some("ThreadingModel"), "Apartment");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn register_win11_sparse_package() -> Result<()> {
     let exe = std::env::current_exe()?;
     let Some(dir) = exe.parent() else {
@@ -200,10 +232,22 @@ fn register_win11_sparse_package() -> Result<()> {
     if !msix.exists() {
         return Ok(());
     }
+    register_com_inproc_server();
     let msix_esc = msix.to_string_lossy().replace('\'', "''");
     let dir_esc = dir.to_string_lossy().trim_end_matches('\\').replace('\'', "''");
     let script = format!(
-        "Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction Stop"
+        "[Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime] | Out-Null; \
+         $pm = New-Object Windows.Management.Deployment.PackageManager; \
+         $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
+         $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
+         $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
+         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.1.0')) {{ \
+           Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
+           $pkg = $null; \
+         }} \
+         if (-not $pkg) {{ \
+           Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction Stop \
+         }}"
     );
     let _ = run_hidden_powershell(&script);
     Ok(())
@@ -211,6 +255,7 @@ fn register_win11_sparse_package() -> Result<()> {
 
 #[cfg(target_os = "windows")]
 fn unregister_win11_sparse_package() {
+    reg_delete_tree(SHELL_EXT_CLSID_KEY);
     let _ = run_hidden_powershell(
         "Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue",
     );
@@ -228,11 +273,20 @@ pub fn ensure_win11_sparse_package(_lang: &str) -> Result<()> {
         if !msix.exists() {
             return Ok(());
         }
+        register_com_inproc_server();
         let dir_esc = dir.to_string_lossy().trim_end_matches('\\').replace('\'', "''");
         let msix_esc = msix.to_string_lossy().replace('\'', "''");
         let script = format!(
-            "$p = Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue; \
-             if (-not $p -or ($p.Version -ne '1.3.0.0')) {{ \
+            "[Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime] | Out-Null; \
+             $pm = New-Object Windows.Management.Deployment.PackageManager; \
+             $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
+             $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
+             $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
+             if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.1.0')) {{ \
+               Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
+               $pkg = $null; \
+             }} \
+             if (-not $pkg) {{ \
                Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction SilentlyContinue \
              }}"
         );

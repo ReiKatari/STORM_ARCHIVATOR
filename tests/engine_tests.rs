@@ -545,7 +545,27 @@ fn sevenz_multi_block_parallel_and_7z_interop() {
             let status = Command::new(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
             assert!(status.success(), "7z.exe rejected STORM multi-block 7Z (lvl {lvl})!");
         }
+        let winrar = Path::new(r"C:\Program Files\WinRAR\WinRAR.exe");
+        if winrar.exists() {
+            let status = Command::new(winrar).args(["t", "-ibck", "-y", arch.to_str().unwrap()]).status().unwrap();
+            assert!(status.success(), "WinRAR.exe rejected STORM multi-block 7Z (lvl {lvl})!");
+        }
     }
+    // Empty directory + Cyrillic filename check in native 7Z
+    let uni_src = base.join("uni_src");
+    fs::create_dir_all(uni_src.join("пустая_папка")).unwrap();
+    let uni_f = uni_src.join("привет_мир.txt");
+    fs::write(&uni_f, "Кириллица в 7Z ".repeat(50)).unwrap();
+    let uni_arch = base.join("uni.7z");
+    pack_archive(&default_pack(&uni_src, &uni_arch, "7z"), Arc::new(NoopProgress)).unwrap();
+    if sevenz.exists() {
+        let status = Command::new(sevenz).args(["t", uni_arch.to_str().unwrap()]).status().unwrap();
+        assert!(status.success(), "7z.exe rejected Unicode 7Z!");
+    }
+    let uni_ext = base.join("uni_ext");
+    extract_archive(&default_extract(&uni_arch, &uni_ext), Arc::new(NoopProgress)).unwrap();
+    assert_eq!(sha256_file(&uni_ext.join("привет_мир.txt")), sha256_file(&uni_f));
+    assert!(uni_ext.join("пустая_папка").is_dir());
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -558,6 +578,8 @@ fn rar5_parallel_extract_and_speed_verify() {
     let base = make_temp_dir("rar5_par");
     let src = base.join("src");
     fs::create_dir_all(src.join("data")).unwrap();
+    fs::create_dir_all(src.join("media")).unwrap();
+    fs::create_dir_all(src.join("пустая_папка")).unwrap();
     let mut expected = Vec::new();
     for i in 0..12 {
         let p = src.join(format!("data/part_{i:02}.txt"));
@@ -565,23 +587,64 @@ fn rar5_parallel_extract_and_speed_verify() {
         fs::write(&p, line.repeat(6000)).unwrap(); // ~420 KB each (~5 MB total)
         expected.push((format!("data/part_{i:02}.txt"), sha256_file(&p)));
     }
-    let arch = base.join("multi.rar");
-    let mut p = default_pack(&src, &arch, "rar");
-    p.level = 3;
-    p.solid = false;
-    pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+    // Large >= 5 MB file (exercises dedicated shard worker)
+    let big_p = src.join("data/large_trace.log");
+    {
+        let mut f = File::create(&big_p).unwrap();
+        let line = b"[2026] STORM RAR5 dedicated shard large file test line 0123456789ABCDEF\n";
+        let mut w = 0usize;
+        while w < 5 * 1024 * 1024 {
+            f.write_all(line).unwrap();
+            w += line.len();
+        }
+    }
+    expected.push(("data/large_trace.log".into(), sha256_file(&big_p)));
+    // Incompressible .mp4 (exercises native Rust Store writer + Mmap AVX2 CRC extractor)
+    let mp4_p = src.join("media/clip.mp4");
+    let mut st: u64 = 0xD00D_F00D_1234_5678;
+    let mut rnd = vec![0u8; 2 * 1024 * 1024];
+    for b in &mut rnd {
+        st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *b = (st >> 32) as u8;
+    }
+    fs::write(&mp4_p, &rnd).unwrap();
+    expected.push(("media/clip.mp4".into(), sha256_file(&mp4_p)));
+    // Cyrillic filename (exercises UTF-8 BOM -scfl listfile)
+    let cyr_p = src.join("data/тест_кириллицы.txt");
+    fs::write(&cyr_p, "Проверка кириллицы в RAR5 ".repeat(200)).unwrap();
+    expected.push(("data/тест_кириллицы.txt".into(), sha256_file(&cyr_p)));
 
-    let info = list_archive(&arch, None, "").unwrap();
-    assert_eq!(info.format, "rar");
-    assert_eq!(info.file_count, 12);
+    let unrar_exe = Path::new(r"C:\Program Files\WinRAR\UnRAR.exe");
+    let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+    for lvl in [1u32, 3u32] {
+        let arch = base.join(format!("multi_lvl{lvl}.rar"));
+        let mut p = default_pack(&src, &arch, "rar");
+        p.level = lvl;
+        p.solid = false;
+        pack_archive(&p, Arc::new(NoopProgress)).unwrap();
 
-    let (checked, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
-    assert!(errs.is_empty(), "RAR5 test errors: {errs:?}");
-    assert_eq!(checked, 12);
+        let info = list_archive(&arch, None, "").unwrap();
+        assert_eq!(info.format, "rar");
+        assert_eq!(info.file_count, 15, "Expected 15 files in RAR5 lvl {lvl}");
 
-    let ext = base.join("ext");
-    extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
-    verify_tree(&ext, &expected);
+        let (checked, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+        assert!(errs.is_empty(), "RAR5 test errors (lvl {lvl}): {errs:?}");
+        assert_eq!(checked, 15);
+
+        if unrar_exe.exists() {
+            let status = Command::new(unrar_exe).args(["t", "-inul", arch.to_str().unwrap()]).status().unwrap();
+            assert!(status.success(), "UnRAR.exe rejected STORM RAR5 (lvl {lvl})!");
+        }
+        if sevenz.exists() {
+            let status = Command::new(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
+            assert!(status.success(), "7z.exe rejected STORM RAR5 (lvl {lvl})!");
+        }
+
+        let ext = base.join(format!("ext_lvl{lvl}"));
+        extract_archive(&default_extract(&arch, &ext), Arc::new(NoopProgress)).unwrap();
+        verify_tree(&ext, &expected);
+        assert!(ext.join("пустая_папка").is_dir());
+    }
     let _ = fs::remove_dir_all(&base);
 }
 

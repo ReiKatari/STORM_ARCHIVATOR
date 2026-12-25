@@ -228,70 +228,72 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
         let _ = fs::remove_dir_all(&ed);
     }
 
-    // STORM RAR5 benchmark (MT Rar.exe pack + STORM native parallel UnRAR unpack)
+    // STORM RAR5 benchmarks (Turbo lvl 1 & Balanced lvl 3 - native Store + LPT shards + hybrid Mmap extract)
     if detect_external_winrar().is_some() {
-        let arch = out_dir.join("storm_rar5.rar");
-        let ed = ext_dir.join("storm_rar5");
-        let p_opts = PackOptions {
-            sources: vec![corpus.to_string_lossy().to_string()],
-            output_path: arch.to_string_lossy().to_string(),
-            format: "rar".to_string(),
-            level: 3,
-            method: String::new(),
-            profile: ResourceProfile::Turbo,
-            custom_threads: 0,
-            ram_limit_mb: 512,
-            smart_auto_store: true,
-            password: String::new(),
-            aes256: true,
-            encrypt_headers: false,
-            solid: false,
-            split_mb: 0,
-            comment: String::new(),
-            excludes: Vec::new(),
-            base_dir: corpus.to_string_lossy().to_string(),
-            delete_sources_after: false,
-            verify_after_pack: false,
-            sfx: false,
-            separate_archives: false,
-        };
-        let t0 = Instant::now();
-        let pack_res = pack_archive(&p_opts, Arc::new(NoopProgress));
-        let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if let Ok(out_sz) = pack_res {
-            if arch.exists() {
-                let e_opts = ExtractOptions {
-                    archive_path: arch.to_string_lossy().to_string(),
-                    dest_dir: ed.to_string_lossy().to_string(),
-                    smart_extract: false,
-                    selected_entries: Vec::new(),
-                    password: String::new(),
-                    encoding: "auto".to_string(),
-                    overwrite: true,
-                    profile: ResourceProfile::Turbo,
-                    custom_threads: 0,
-                    ram_limit_mb: 512,
-                    preserve_timestamps: false,
-                    delete_archive_after: false,
-                };
-                let t1 = Instant::now();
-                let u_ok = extract_archive(&e_opts, Arc::new(NoopProgress)).is_ok();
-                let unpack_ms = t1.elapsed().as_secs_f64() * 1000.0;
-                rows.push(BenchmarkRow {
-                    tool: "STORM ARCHIVATOR".to_string(),
-                    format: "RAR5".to_string(),
-                    profile: "Turbo MT".to_string(),
-                    corpus_mb,
-                    output_mb: out_sz as f64 / (1024.0 * 1024.0),
-                    ratio_pct: (out_sz as f64 / corpus_bytes as f64) * 100.0,
-                    pack_ms,
-                    pack_mb_s: corpus_mb / (pack_ms / 1000.0).max(0.001),
-                    unpack_ms,
-                    unpack_mb_s: corpus_mb / (unpack_ms / 1000.0).max(0.001),
-                    peak_ram_mb: 0.0,
-                    verified: u_ok,
-                });
-                let _ = fs::remove_dir_all(&ed);
+        for (lvl, prof_label) in [(1u32, "Turbo"), (3u32, "Balanced")] {
+            let arch = out_dir.join(format!("storm_rar5_{lvl}.rar"));
+            let ed = ext_dir.join(format!("storm_rar5_{lvl}"));
+            let p_opts = PackOptions {
+                sources: vec![corpus.to_string_lossy().to_string()],
+                output_path: arch.to_string_lossy().to_string(),
+                format: "rar".to_string(),
+                level: lvl,
+                method: String::new(),
+                profile: ResourceProfile::Turbo,
+                custom_threads: 0,
+                ram_limit_mb: 512,
+                smart_auto_store: true,
+                password: String::new(),
+                aes256: true,
+                encrypt_headers: false,
+                solid: false,
+                split_mb: 0,
+                comment: String::new(),
+                excludes: Vec::new(),
+                base_dir: corpus.to_string_lossy().to_string(),
+                delete_sources_after: false,
+                verify_after_pack: false,
+                sfx: false,
+                separate_archives: false,
+            };
+            let t0 = Instant::now();
+            let pack_res = pack_archive(&p_opts, Arc::new(NoopProgress));
+            let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if let Ok(out_sz) = pack_res {
+                if arch.exists() {
+                    let e_opts = ExtractOptions {
+                        archive_path: arch.to_string_lossy().to_string(),
+                        dest_dir: ed.to_string_lossy().to_string(),
+                        smart_extract: false,
+                        selected_entries: Vec::new(),
+                        password: String::new(),
+                        encoding: "auto".to_string(),
+                        overwrite: true,
+                        profile: ResourceProfile::Turbo,
+                        custom_threads: 0,
+                        ram_limit_mb: 512,
+                        preserve_timestamps: false,
+                        delete_archive_after: false,
+                    };
+                    let t1 = Instant::now();
+                    let u_ok = extract_archive(&e_opts, Arc::new(NoopProgress)).is_ok();
+                    let unpack_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                    rows.push(BenchmarkRow {
+                        tool: "STORM ARCHIVATOR".to_string(),
+                        format: "RAR5".to_string(),
+                        profile: prof_label.to_string(),
+                        corpus_mb,
+                        output_mb: out_sz as f64 / (1024.0 * 1024.0),
+                        ratio_pct: (out_sz as f64 / corpus_bytes as f64) * 100.0,
+                        pack_ms,
+                        pack_mb_s: corpus_mb / (pack_ms / 1000.0).max(0.001),
+                        unpack_ms,
+                        unpack_mb_s: corpus_mb / (unpack_ms / 1000.0).max(0.001),
+                        peak_ram_mb: 0.0,
+                        verified: u_ok,
+                    });
+                    let _ = fs::remove_dir_all(&ed);
+                }
             }
         }
     }

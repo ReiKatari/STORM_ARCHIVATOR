@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Version = "1.3.0"
+$Version = "1.3.1"
 $PropsPath = "F:\STORM ALL PROJECTS\.storm-secrets\storm_signing.properties"
 if (-not (Test-Path $PropsPath)) {
     throw "Signing properties not found at $PropsPath"
@@ -67,7 +67,12 @@ try {
     foreach ($spec in @(
         @{ Name = "StoreLogo.png"; Size = 50 },
         @{ Name = "Square150x150Logo.png"; Size = 150 },
-        @{ Name = "Square44x44Logo.png"; Size = 44 }
+        @{ Name = "Square44x44Logo.png"; Size = 44 },
+        @{ Name = "Square44x44Logo.altform-unplated_targetsize-16.png"; Size = 16 },
+        @{ Name = "Square44x44Logo.altform-unplated_targetsize-24.png"; Size = 24 },
+        @{ Name = "Square44x44Logo.altform-unplated_targetsize-32.png"; Size = 32 },
+        @{ Name = "Square44x44Logo.altform-unplated_targetsize-48.png"; Size = 48 },
+        @{ Name = "Square44x44Logo.altform-unplated_targetsize-256.png"; Size = 256 }
     )) {
         $bmp = New-Object System.Drawing.Bitmap($spec.Size, $spec.Size)
         $g = [System.Drawing.Graphics]::FromImage($bmp)

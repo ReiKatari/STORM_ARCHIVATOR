@@ -6,15 +6,18 @@ use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER,
-    HMODULE, S_FALSE, S_OK,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY,
+    E_POINTER, HMODULE, S_FALSE, S_OK,
 };
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::{
     CoTaskMemAlloc, CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl,
 };
+use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl};
 use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::System::Threading::{
@@ -22,16 +25,17 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{
     IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand, IExplorerCommand_Impl,
-    IShellItemArray, ECF_DEFAULT, ECF_HASSUBCOMMANDS, ECF_ISSEPARATOR, ECS_ENABLED, ECS_HIDDEN,
-    SIGDN_FILESYSPATH,
+    IShellItemArray, ECF_DEFAULT, ECF_HASSUBCOMMANDS,
+    ECF_ISSEPARATOR, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH,
 };
-use windows_core::{implement, BOOL, GUID, HRESULT, Interface, PWSTR, Ref, Result};
+use windows_core::{implement, BOOL, GUID, HRESULT, IUnknown, Interface, PWSTR, Ref, Result};
 
 // CLSID: {574f524d-4152-4348-8130-53544f524d31}
 const CLSID_STORM_ROOT: GUID = GUID::from_u128(0x574f524d_4152_4348_8130_53544f524d31);
 
 static DLL_HMODULE: AtomicIsize = AtomicIsize::new(0);
 static LIVE_OBJECTS: AtomicIsize = AtomicIsize::new(0);
+static LANG_CACHE: Mutex<Option<(Instant, &'static str)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CmdKind {
@@ -341,7 +345,7 @@ fn alloc_co_wstr(s: &str) -> Result<PWSTR> {
     Ok(PWSTR(ptr))
 }
 
-fn dll_dir() -> Option<PathBuf> {
+fn dll_path() -> Option<PathBuf> {
     let h = DLL_HMODULE.load(Ordering::Relaxed);
     if h == 0 {
         return None;
@@ -352,7 +356,18 @@ fn dll_dir() -> Option<PathBuf> {
         return None;
     }
     let s = String::from_utf16_lossy(&buf[..len]);
-    Path::new(&s).parent().map(|p| p.to_path_buf())
+    Some(PathBuf::from(s))
+}
+
+fn dll_dir() -> Option<PathBuf> {
+    dll_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+fn icon_location_string() -> Result<PWSTR> {
+    let path = dll_path()
+        .or_else(resolve_exe_path)
+        .ok_or_else(|| HRESULT(0x80070002u32 as i32))?;
+    alloc_co_wstr(&format!("{},0", path.to_string_lossy()))
 }
 
 fn resolve_exe_path() -> Option<PathBuf> {
@@ -433,6 +448,21 @@ fn parse_lang_from_settings(path: &Path) -> Option<&'static str> {
 }
 
 fn resolve_lang() -> &'static str {
+    if let Ok(guard) = LANG_CACHE.lock() {
+        if let Some((ts, code)) = *guard {
+            if ts.elapsed() < Duration::from_secs(5) {
+                return code;
+            }
+        }
+    }
+    let resolved = resolve_lang_uncached();
+    if let Ok(mut guard) = LANG_CACHE.lock() {
+        *guard = Some((Instant::now(), resolved));
+    }
+    resolved
+}
+
+fn resolve_lang_uncached() -> &'static str {
     if let Some(dir) = dll_dir() {
         let portable_cfg = dir.join("data").join("settings.json");
         if dir.join(".portable").exists() && portable_cfg.exists() {
@@ -641,7 +671,7 @@ impl Drop for StormChildCommand {
 impl IExplorerCommand_Impl for StormChildCommand_Impl {
     fn GetTitle(&self, psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
         if self.kind == CmdKind::Separator {
-            return alloc_co_wstr("");
+            return Ok(PWSTR::null());
         }
         let lbl = labels_for_lang(resolve_lang());
         let paths = extract_paths(psiitemarray);
@@ -692,14 +722,13 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
 
     fn GetIcon(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
         if self.kind == CmdKind::Separator {
-            return Err(E_NOINTERFACE.into());
+            return Err(E_NOTIMPL.into());
         }
-        let exe = resolve_exe_path().ok_or_else(|| HRESULT(0x80070002u32 as i32))?;
-        alloc_co_wstr(&format!("{},0", exe.to_string_lossy()))
+        icon_location_string()
     }
 
     fn GetToolTip(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
-        alloc_co_wstr("")
+        Err(E_NOTIMPL.into())
     }
 
     fn GetCanonicalName(&self) -> Result<GUID> {
@@ -709,7 +738,7 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
     fn GetState(&self, psiitemarray: Ref<IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
         let paths = extract_paths(psiitemarray);
         if paths.is_empty() {
-            return Ok(ECS_ENABLED.0 as u32);
+            return Ok(ECS_HIDDEN.0 as u32);
         }
         if self.kind.archive_only() {
             let has_archive = paths.iter().any(|p| is_archive_path(p));
@@ -830,13 +859,17 @@ impl IEnumExplorerCommand_Impl for StormEnumCommands_Impl {
     }
 }
 
-#[implement(IExplorerCommand)]
-struct StormRootCommand;
+#[implement(IExplorerCommand, IObjectWithSite)]
+struct StormRootCommand {
+    site: Mutex<Option<IUnknown>>,
+}
 
 impl StormRootCommand {
     fn new() -> Self {
         LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
-        Self
+        Self {
+            site: Mutex::new(None),
+        }
     }
 }
 
@@ -846,25 +879,51 @@ impl Drop for StormRootCommand {
     }
 }
 
+impl IObjectWithSite_Impl for StormRootCommand_Impl {
+    fn SetSite(&self, punksite: Ref<IUnknown>) -> Result<()> {
+        if let Ok(mut g) = self.site.lock() {
+            *g = punksite.cloned();
+        }
+        Ok(())
+    }
+
+    fn GetSite(&self, riid: *const GUID, ppvsite: *mut *mut c_void) -> Result<()> {
+        if ppvsite.is_null() {
+            return Err(E_POINTER.into());
+        }
+        unsafe { *ppvsite = core::ptr::null_mut() };
+        let site = self.site.lock().ok().and_then(|g| g.clone());
+        match site {
+            Some(unk) => unsafe { unk.query(riid, ppvsite).ok() },
+            None => Err(E_NOINTERFACE.into()),
+        }
+    }
+}
+
 impl IExplorerCommand_Impl for StormRootCommand_Impl {
-    fn GetTitle(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+    fn GetTitle(&self, psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
+        if extract_paths(psiitemarray).is_empty() {
+            return alloc_co_wstr("");
+        }
         alloc_co_wstr("STORM ARCHIVATOR")
     }
 
     fn GetIcon(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
-        let exe = resolve_exe_path().ok_or_else(|| HRESULT(0x80070002u32 as i32))?;
-        alloc_co_wstr(&format!("{},0", exe.to_string_lossy()))
+        icon_location_string()
     }
 
     fn GetToolTip(&self, _psiitemarray: Ref<IShellItemArray>) -> Result<PWSTR> {
-        alloc_co_wstr("STORM ARCHIVATOR")
+        Err(E_NOTIMPL.into())
     }
 
     fn GetCanonicalName(&self) -> Result<GUID> {
         Ok(CLSID_STORM_ROOT)
     }
 
-    fn GetState(&self, _psiitemarray: Ref<IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
+    fn GetState(&self, psiitemarray: Ref<IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
+        if extract_paths(psiitemarray).is_empty() {
+            return Ok(ECS_HIDDEN.0 as u32);
+        }
         Ok(ECS_ENABLED.0 as u32)
     }
 

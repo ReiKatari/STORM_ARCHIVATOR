@@ -241,7 +241,7 @@ pub fn pack_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Resu
         "pak" => containers::pack_pak(&opts.sources, &out_path, &opts.base_dir, &opts.excludes),
         "wim" => pack_wim_via_7z(opts),
         "sfx" => crate::engine::sfx::create_sfx_archive(opts, progress),
-        "rar" => pack_rar_via_winrar(opts),
+        "rar" => crate::engine::rar5_fast::pack_rar5_fast(opts, progress),
         other => Err(anyhow!("Packing format '{other}' is read-only or unsupported")),
     }
 }
@@ -912,6 +912,10 @@ impl Read for SevenzEntrySource {
 }
 
 fn pack_7z(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
+    let method_lower = opts.method.to_ascii_lowercase();
+    if opts.password.is_empty() && matches!(method_lower.as_str(), "" | "lzma2" | "store") {
+        return crate::engine::sevenz_fast::pack_7z_parallel(opts, progress);
+    }
     let out_path = Path::new(&opts.output_path);
     let (items, total_bytes) = collect_sources(&opts.sources, &opts.base_dir, &opts.excludes)?;
     let files_total = items.iter().filter(|i| !i.is_dir).count();
@@ -1195,6 +1199,9 @@ fn list_rar(path: &Path, password: &str) -> Result<ArchiveInfo> {
 }
 
 fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
+    if let Some(res) = crate::engine::rar5_fast::extract_rar5_fast(opts, progress.clone())? {
+        return Ok(res);
+    }
     let arch_path = Path::new(&opts.archive_path);
     let file_size = fs::metadata(arch_path)?.len();
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
@@ -1464,6 +1471,7 @@ fn test_rar(path: &Path, password: &str) -> Result<(usize, Vec<String>)> {
     Ok((count, errors))
 }
 
+#[allow(dead_code)]
 fn pack_rar_via_winrar(opts: &PackOptions) -> Result<u64> {
     let Some(rar_exe) = detect_external_winrar() else {
         return Err(anyhow!("Packing .rar requires WinRAR installed on the system (RARLAB proprietary format). Use .zip, .7z, or .tar.zst for built-in ultra-fast packing!"));
