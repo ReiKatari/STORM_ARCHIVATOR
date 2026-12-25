@@ -1,0 +1,48 @@
+# Build outputs and caches
+target/
+installer/bin/
+installer/obj/
+installer/Payload.zip
+*.rs.bk
+
+# Packaged binaries & releases (Clean Git Standard)
+Files/
+*.exe
+*.dll
+*.msi
+*.zip
+*.7z
+*.rar
+*.pdb
+*.lib
+*.exp
+
+# Scratch, logs, benchmarks & temporary artifacts
+WORK/
+work/
+scratch/
+*.log
+*.tmp
+*.bak
+test_*
+temp_*
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Secrets, certificates & signing keys (NEVER commit)
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*.env
+*SERTIFICATE*
+*SIGNATURE*
+*signing.properties
+local.properties
+.storm-secrets/

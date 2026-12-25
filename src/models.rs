@@ -1,0 +1,497 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use crate::engine::entropy::RECOMMENDED_EXTENSIONS;
+use crate::engine::scheduler::ResourceProfile;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveEntry {
+    pub index: usize,
+    pub path: String,
+    pub raw_name_b64: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub packed_size: u64,
+    pub ratio: f64,
+    pub method: String,
+    pub modified: String,
+    pub crc32: u32,
+    pub encrypted: bool,
+    pub comment: String,
+    pub attributes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveInfo {
+    pub path: String,
+    pub file_name: String,
+    pub format: String,
+    pub format_display: String,
+    pub file_size: u64,
+    pub total_uncompressed: u64,
+    pub total_packed: u64,
+    pub ratio: f64,
+    pub entry_count: usize,
+    pub file_count: usize,
+    pub dir_count: usize,
+    pub comment: String,
+    pub is_encrypted: bool,
+    pub is_split: bool,
+    pub volume_count: usize,
+    pub supports_write: bool,
+    pub encoding_used: String,
+    pub entries: Vec<ArchiveEntry>,
+    pub load_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackOptions {
+    pub sources: Vec<String>,
+    pub output_path: String,
+    #[serde(default = "default_zip_format")]
+    pub format: String,
+    #[serde(default = "default_level")]
+    pub level: u32,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub profile: ResourceProfile,
+    #[serde(default)]
+    pub custom_threads: usize,
+    #[serde(default = "default_ram_mb")]
+    pub ram_limit_mb: usize,
+    #[serde(default = "default_true")]
+    pub smart_auto_store: bool,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_true")]
+    pub aes256: bool,
+    #[serde(default)]
+    pub encrypt_headers: bool,
+    #[serde(default)]
+    pub solid: bool,
+    #[serde(default)]
+    pub split_mb: u64,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub excludes: Vec<String>,
+    #[serde(default)]
+    pub base_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractOptions {
+    pub archive_path: String,
+    pub dest_dir: String,
+    #[serde(default)]
+    pub smart_extract: bool,
+    #[serde(default)]
+    pub selected_entries: Vec<String>,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub encoding: String,
+    #[serde(default = "default_true")]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub profile: ResourceProfile,
+    #[serde(default)]
+    pub custom_threads: usize,
+    #[serde(default = "default_ram_mb")]
+    pub ram_limit_mb: usize,
+    #[serde(default)]
+    pub preserve_timestamps: bool,
+    #[serde(default)]
+    pub delete_archive_after: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: String,
+    pub ext: String,
+    pub is_archive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeedSample {
+    pub ts_ms: u64,
+    pub mb_s: f64,
+    pub cpu_pct: f32,
+    pub ram_mb: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobSnapshot {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub source: String,
+    pub target: String,
+    pub format: String,
+    pub status: JobStatus,
+    pub progress_pct: f64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub current_file: String,
+    pub speed_mb_s: f64,
+    pub avg_speed_mb_s: f64,
+    pub ratio_pct: f64,
+    pub elapsed_ms: u64,
+    pub eta_ms: u64,
+    pub output_size: u64,
+    pub error: String,
+    pub warnings: Vec<String>,
+    pub speed_history: Vec<SpeedSample>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HashReport {
+    pub path: String,
+    pub size: u64,
+    pub crc32: String,
+    pub md5: String,
+    pub sha1: String,
+    pub sha256: String,
+    pub sha512: String,
+    pub blake3: String,
+    pub elapsed_ms: f64,
+    pub speed_mb_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkRow {
+    pub tool: String,
+    pub format: String,
+    pub profile: String,
+    pub corpus_mb: f64,
+    pub output_mb: f64,
+    pub ratio_pct: f64,
+    pub pack_ms: f64,
+    pub pack_mb_s: f64,
+    pub unpack_ms: f64,
+    pub unpack_mb_s: f64,
+    pub peak_ram_mb: f64,
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultEntry {
+    pub id: String,
+    pub label: String,
+    pub secret_b64: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    #[serde(default = "default_font")]
+    pub font: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f64,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default = "default_zip_format")]
+    pub default_format: String,
+    #[serde(default = "default_level")]
+    pub default_level: u32,
+    #[serde(default)]
+    pub resource_profile: ResourceProfile,
+    #[serde(default = "default_threads")]
+    pub custom_threads: usize,
+    #[serde(default = "default_ram_mb")]
+    pub ram_limit_mb: usize,
+    #[serde(default = "default_true")]
+    pub smart_auto_store: bool,
+    #[serde(default = "default_true")]
+    pub smart_extract: bool,
+    #[serde(default = "default_max_jobs")]
+    pub max_concurrent_jobs: usize,
+    #[serde(default = "default_true")]
+    pub aes256_default: bool,
+    #[serde(default = "default_true")]
+    pub verify_after_pack: bool,
+    #[serde(default)]
+    pub context_menu_enabled: bool,
+    #[serde(default = "default_assoc_exts")]
+    pub associated_extensions: Vec<String>,
+    #[serde(default)]
+    pub recent_archives: Vec<String>,
+    #[serde(default = "default_settings_w")]
+    pub settings_modal_w: u32,
+    #[serde(default = "default_settings_h")]
+    pub settings_modal_h: u32,
+    #[serde(default)]
+    pub skipped_version: String,
+    #[serde(default)]
+    pub last_dir: String,
+    #[serde(default)]
+    pub password_vault: Vec<VaultEntry>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: default_theme(),
+            accent: default_accent(),
+            font: default_font(),
+            language: default_language(),
+            ui_scale: default_ui_scale(),
+            close_to_tray: true,
+            default_format: default_zip_format(),
+            default_level: default_level(),
+            resource_profile: ResourceProfile::Balanced,
+            custom_threads: default_threads(),
+            ram_limit_mb: default_ram_mb(),
+            smart_auto_store: true,
+            smart_extract: true,
+            max_concurrent_jobs: default_max_jobs(),
+            aes256_default: true,
+            verify_after_pack: true,
+            context_menu_enabled: false,
+            associated_extensions: default_assoc_exts(),
+            recent_archives: Vec::new(),
+            settings_modal_w: default_settings_w(),
+            settings_modal_h: default_settings_h(),
+            skipped_version: String::new(),
+            last_dir: String::new(),
+            password_vault: Vec::new(),
+        }
+    }
+}
+
+fn default_theme() -> String { "midnight".to_string() }
+fn default_accent() -> String { "#8b5cf6".to_string() }
+fn default_font() -> String { "Inter".to_string() }
+fn default_language() -> String { "auto".to_string() }
+fn default_ui_scale() -> f64 { 1.0 }
+fn default_zip_format() -> String { "zip".to_string() }
+fn default_level() -> u32 { 3 }
+fn default_ram_mb() -> usize { 256 }
+fn default_max_jobs() -> usize { 2 }
+fn default_true() -> bool { true }
+fn default_settings_w() -> u32 { 900 }
+fn default_settings_h() -> u32 { 640 }
+fn default_threads() -> usize {
+    std::thread::available_parallelism().map(|n| (n.get() / 2).max(2)).unwrap_or(4)
+}
+fn default_assoc_exts() -> Vec<String> {
+    RECOMMENDED_EXTENSIONS.iter().map(|s| s.to_string()).collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub title: String,
+    pub notes: String,
+    pub download_url: String,
+    pub source: String,
+    pub asset_name: String,
+    pub checked_at: String,
+    pub published_at: String,
+    pub asset_size: u64,
+    pub release_url: String,
+    pub sgw_download_url: String,
+    pub sgw_asset_name: String,
+    pub sgw_asset_size: u64,
+    pub sgw_release_url: String,
+    pub github_download_url: String,
+    pub github_asset_name: String,
+    pub github_asset_size: u64,
+    pub github_release_url: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrayThemeColors {
+    pub bg: u32,
+    pub border: u32,
+    pub hover: u32,
+    pub sep: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub accent: u32,
+}
+
+fn hex_to_colorref(hex: &str, fallback: u32) -> u32 {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return fallback;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok();
+    let g = u8::from_str_radix(&h[2..4], 16).ok();
+    let b = u8::from_str_radix(&h[4..6], 16).ok();
+    match (r, g, b) {
+        (Some(r), Some(g), Some(b)) => (r as u32) | ((g as u32) << 8) | ((b as u32) << 16),
+        _ => fallback,
+    }
+}
+
+pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
+    let acc = hex_to_colorref(accent, 0x00F65C8B);
+    match theme {
+        "night" => TrayThemeColors {
+            bg: 0x000A0705,
+            border: acc,
+            hover: 0x0034221A,
+            sep: 0x00241A16,
+            text: 0x00FAF2EE,
+            muted: 0x00C2A79A,
+            accent: acc,
+        },
+        "dark" => TrayThemeColors {
+            bg: 0x001C1816,
+            border: acc,
+            hover: 0x00342D2D,
+            sep: 0x002C2828,
+            text: 0x00F6F4F4,
+            muted: 0x00AAA1A1,
+            accent: acc,
+        },
+        "day" => TrayThemeColors {
+            bg: 0x00FFFFFF,
+            border: acc,
+            hover: 0x00F5EBE6,
+            sep: 0x00E4D8D0,
+            text: 0x002B1E1A,
+            muted: 0x007A645A,
+            accent: acc,
+        },
+        "fantasy" => TrayThemeColors {
+            bg: 0x002A1520,
+            border: 0x0037AFD4,
+            hover: 0x0053283D,
+            sep: 0x003E2235,
+            text: 0x00FFF4FD,
+            muted: 0x00DEB4CD,
+            accent: acc,
+        },
+        "cyberpunk" => TrayThemeColors {
+            bg: 0x001A0A0E,
+            border: 0x0009EEFC,
+            hover: 0x0047182A,
+            sep: 0x00341422,
+            text: 0x00FCFAF8,
+            muted: 0x00FDC593,
+            accent: acc,
+        },
+        "warhammer" => TrayThemeColors {
+            bg: 0x00141415,
+            border: 0x00048ACA,
+            hover: 0x002C2F36,
+            sep: 0x00242222,
+            text: 0x00DBEAF3,
+            muted: 0x0092A7B5,
+            accent: acc,
+        },
+        "elemental" => TrayThemeColors {
+            bg: 0x001C180D,
+            border: acc,
+            hover: 0x0044391D,
+            sep: 0x00302814,
+            text: 0x00FDFAEF,
+            muted: 0x00CCC094,
+            accent: acc,
+        },
+        "storm" => TrayThemeColors {
+            bg: 0x0029160F,
+            border: acc,
+            hover: 0x005E3322,
+            sep: 0x00402316,
+            text: 0x00FFF5F1,
+            muted: 0x00DBB09C,
+            accent: acc,
+        },
+        _ => TrayThemeColors {
+            // MIDNIGHT default
+            bg: 0x00261014,
+            border: acc,
+            hover: 0x0052262E,
+            sep: 0x003E2028,
+            text: 0x00FFFFFF,
+            muted: 0x00D8A9B5,
+            accent: acc,
+        },
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum UserEvent {
+    ShowWindow,
+    HideToTray,
+    MinimizeWindow,
+    ToggleMaximize,
+    DragWindow,
+    DragResizeWindow(String),
+    ExitApp,
+    TrayThemeChanged(String, String),
+    TrayLangChanged(String),
+    TrayTooltip(String),
+    TaskbarProgress(u64, u64),
+    EvalJs(String),
+    CliAction(String, Vec<String>),
+    FilesDropped(Vec<String>),
+    PickArchive,
+    PickFilesToPack,
+    PickFolderToPack,
+    PickExtractDir(String),
+    PickOutputArchive(String, String),
+    LaunchUpdate(String),
+    CheckUpdateNow,
+    ShowInExplorer(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewPayload {
+    pub entry_path: String,
+    pub file_name: String,
+    pub size: u64,
+    pub kind: String, // "text" | "image" | "hex" | "binary"
+    pub mime: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemInfo {
+    pub version: String,
+    pub cpu_brand: String,
+    pub logical_cores: usize,
+    pub physical_cores: usize,
+    pub total_ram_mb: u64,
+    pub portable: bool,
+    pub data_dir: String,
+    pub exe_path: String,
+    pub detected_winrar: Option<String>,
+    pub detected_7zip: Option<String>,
+    pub os_language: String,
+    pub formats_count: usize,
+    pub extra: HashMap<String, String>,
+}

@@ -1,0 +1,495 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use chrono::Utc;
+use sysinfo::System;
+use tokio::sync::broadcast;
+
+use crate::engine::codecs::{extract_archive, pack_archive, test_archive};
+use crate::engine::zip_fast::ProgressSink;
+use crate::models::{ExtractOptions, JobSnapshot, JobStatus, PackOptions, SpeedSample};
+
+struct JobControl {
+    cancelled: AtomicBool,
+    paused: Mutex<bool>,
+    cond: Condvar,
+}
+
+impl JobControl {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            paused: Mutex::new(false),
+            cond: Condvar::new(),
+        }
+    }
+
+    fn set_paused(&self, p: bool) {
+        if let Ok(mut g) = self.paused.lock() {
+            *g = p;
+            if !p {
+                self.cond.notify_all();
+            }
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.set_paused(false);
+    }
+
+    fn wait_and_check(&self) -> bool {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return false;
+        }
+        if let Ok(mut g) = self.paused.lock() {
+            while *g && !self.cancelled.load(Ordering::Relaxed) {
+                g = self.cond.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        !self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+struct SinkAdapter {
+    id: String,
+    manager: JobManager,
+    ctrl: Arc<JobControl>,
+    start: Instant,
+    last_emit: Mutex<Instant>,
+    last_bytes: Mutex<u64>,
+    output_bytes: Mutex<u64>,
+}
+
+impl ProgressSink for SinkAdapter {
+    fn on_output_bytes(&self, out_bytes: u64) {
+        if let Ok(mut g) = self.output_bytes.lock() {
+            *g = out_bytes;
+        }
+    }
+
+    fn check_control(&self) -> bool {
+        let ok = self.ctrl.wait_and_check();
+        if !ok {
+            self.manager.update_status(&self.id, JobStatus::Cancelled, "Cancelled");
+        }
+        ok
+    }
+
+    fn on_progress(&self, bytes_done: u64, bytes_total: u64, files_done: usize, files_total: usize, current: &str) {
+        let now = Instant::now();
+        let should_emit = self
+            .last_emit
+            .lock()
+            .map(|le| now.duration_since(*le).as_millis() >= 65 || (bytes_total > 0 && bytes_done >= bytes_total))
+            .unwrap_or(true);
+        if !should_emit {
+            return;
+        }
+        let dt_s = self
+            .last_emit
+            .lock()
+            .map(|mut le| {
+                let d = now.duration_since(*le).as_secs_f64().max(0.001);
+                *le = now;
+                d
+            })
+            .unwrap_or(0.1);
+        let prev_b = self
+            .last_bytes
+            .lock()
+            .map(|mut lb| {
+                let p = *lb;
+                *lb = bytes_done;
+                p
+            })
+            .unwrap_or(0);
+        let inst_mb_s = ((bytes_done.saturating_sub(prev_b)) as f64 / (1024.0 * 1024.0)) / dt_s;
+        let elapsed_s = self.start.elapsed().as_secs_f64().max(0.001);
+        let avg_mb_s = (bytes_done as f64 / (1024.0 * 1024.0)) / elapsed_s;
+        let out_b = self.output_bytes.lock().map(|g| *g).unwrap_or(0);
+        let pct = if bytes_total > 0 {
+            (bytes_done as f64 / bytes_total as f64 * 100.0).clamp(0.0, 100.0)
+        } else if files_total > 0 {
+            (files_done as f64 / files_total as f64 * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let eta_ms = if avg_mb_s > 0.05 && bytes_total > bytes_done {
+            let rem_mb = (bytes_total - bytes_done) as f64 / (1024.0 * 1024.0);
+            ((rem_mb / avg_mb_s) * 1000.0) as u64
+        } else {
+            0
+        };
+
+        let (cpu_pct, ram_mb) = self.manager.sample_sys();
+        self.manager.update_progress(
+            &self.id,
+            bytes_done,
+            bytes_total,
+            files_done,
+            files_total,
+            current,
+            pct,
+            inst_mb_s,
+            avg_mb_s,
+            out_b,
+            self.start.elapsed().as_millis() as u64,
+            eta_ms,
+            cpu_pct,
+            ram_mb,
+        );
+    }
+}
+
+#[derive(Clone)]
+pub struct JobManager {
+    jobs: Arc<Mutex<Vec<JobSnapshot>>>,
+    controls: Arc<Mutex<HashMap<String, Arc<JobControl>>>>,
+    sys: Arc<Mutex<System>>,
+    events_tx: broadcast::Sender<String>,
+}
+
+impl JobManager {
+    pub fn new(events_tx: broadcast::Sender<String>) -> Self {
+        Self {
+            jobs: Arc::new(Mutex::new(Vec::new())),
+            controls: Arc::new(Mutex::new(HashMap::new())),
+            sys: Arc::new(Mutex::new(System::new_all())),
+            events_tx,
+        }
+    }
+
+    pub fn sample_sys(&self) -> (f32, f64) {
+        if let Ok(mut s) = self.sys.lock() {
+            s.refresh_cpu_usage();
+            s.refresh_memory();
+            let cpu = s.global_cpu_usage();
+            let pid = sysinfo::get_current_pid().ok();
+            let ram_mb = pid
+                .and_then(|p| s.process(p))
+                .map(|pr| pr.memory() as f64 / (1024.0 * 1024.0))
+                .unwrap_or(0.0);
+            return (cpu, ram_mb);
+        }
+        (0.0, 0.0)
+    }
+
+    pub fn snapshot(&self) -> Vec<JobSnapshot> {
+        self.jobs.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    fn emit(&self) {
+        let snap = self.snapshot();
+        if let Ok(payload) = serde_json::to_string(&serde_json::json!({
+            "type": "jobs",
+            "jobs": snap,
+        })) {
+            let _ = self.events_tx.send(payload);
+        }
+    }
+
+    fn register_job(&self, kind: &str, title: String, source: String, target: String, format: String) -> (String, Arc<JobControl>) {
+        let id = format!("job_{}_{}", Utc::now().timestamp_millis(), rand::random::<u16>());
+        let ctrl = Arc::new(JobControl::new());
+        let job = JobSnapshot {
+            id: id.clone(),
+            kind: kind.to_string(),
+            title,
+            source,
+            target,
+            format,
+            status: JobStatus::Running,
+            progress_pct: 0.0,
+            bytes_done: 0,
+            bytes_total: 0,
+            files_done: 0,
+            files_total: 0,
+            current_file: String::new(),
+            speed_mb_s: 0.0,
+            avg_speed_mb_s: 0.0,
+            ratio_pct: 0.0,
+            elapsed_ms: 0,
+            eta_ms: 0,
+            output_size: 0,
+            error: String::new(),
+            warnings: Vec::new(),
+            speed_history: Vec::new(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        if let Ok(mut list) = self.jobs.lock() {
+            list.insert(0, job);
+            if list.len() > 50 {
+                list.truncate(50);
+            }
+        }
+        if let Ok(mut ctrls) = self.controls.lock() {
+            ctrls.insert(id.clone(), ctrl.clone());
+        }
+        self.emit();
+        (id, ctrl)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_progress(
+        &self,
+        id: &str,
+        bytes_done: u64,
+        bytes_total: u64,
+        files_done: usize,
+        files_total: usize,
+        current: &str,
+        pct: f64,
+        speed_mb_s: f64,
+        avg_mb_s: f64,
+        output_size: u64,
+        elapsed_ms: u64,
+        eta_ms: u64,
+        cpu_pct: f32,
+        ram_mb: f64,
+    ) {
+        if let Ok(mut list) = self.jobs.lock() {
+            if let Some(j) = list.iter_mut().find(|x| x.id == id) {
+                j.bytes_done = bytes_done;
+                j.bytes_total = bytes_total;
+                j.files_done = files_done;
+                j.files_total = files_total;
+                j.current_file = current.to_string();
+                j.progress_pct = pct;
+                j.speed_mb_s = speed_mb_s;
+                j.avg_speed_mb_s = avg_mb_s;
+                j.output_size = output_size;
+                j.ratio_pct = if bytes_done > 0 && output_size > 0 {
+                    (output_size as f64 / bytes_done as f64) * 100.0
+                } else {
+                    0.0
+                };
+                j.elapsed_ms = elapsed_ms;
+                j.eta_ms = eta_ms;
+                j.speed_history.push(SpeedSample {
+                    ts_ms: elapsed_ms,
+                    mb_s: speed_mb_s.max(avg_mb_s * 0.25),
+                    cpu_pct,
+                    ram_mb,
+                });
+                if j.speed_history.len() > 120 {
+                    j.speed_history.remove(0);
+                }
+            }
+        }
+        self.emit();
+    }
+
+    fn update_status(&self, id: &str, status: JobStatus, err: &str) {
+        if let Ok(mut list) = self.jobs.lock() {
+            if let Some(j) = list.iter_mut().find(|x| x.id == id) {
+                j.status = status;
+                if status == JobStatus::Completed {
+                    j.progress_pct = 100.0;
+                    j.eta_ms = 0;
+                }
+                if !err.is_empty() {
+                    j.error = err.to_string();
+                }
+            }
+        }
+        self.emit();
+    }
+
+    fn finalize_job(&self, id: &str, status: JobStatus, out_size: u64, elapsed_ms: u64, err: String) {
+        if let Ok(mut list) = self.jobs.lock() {
+            if let Some(j) = list.iter_mut().find(|x| x.id == id) {
+                j.status = status;
+                j.elapsed_ms = elapsed_ms;
+                if out_size > 0 {
+                    j.output_size = out_size;
+                    if j.bytes_total > 0 {
+                        j.ratio_pct = out_size as f64 / j.bytes_total as f64 * 100.0;
+                    }
+                }
+                if status == JobStatus::Completed {
+                    j.progress_pct = 100.0;
+                    j.eta_ms = 0;
+                    let total_mb = j.bytes_total.max(out_size) as f64 / (1024.0 * 1024.0);
+                    let secs = (elapsed_ms as f64 / 1000.0).max(0.001);
+                    j.avg_speed_mb_s = total_mb / secs;
+                }
+                j.error = err;
+            }
+        }
+        if let Ok(mut ctrls) = self.controls.lock() {
+            ctrls.remove(id);
+        }
+        self.emit();
+    }
+
+    pub fn spawn_pack(&self, opts: PackOptions) -> String {
+        let out_name = std::path::Path::new(&opts.output_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive")
+            .to_string();
+        let src_label = if opts.sources.len() == 1 {
+            opts.sources[0].clone()
+        } else {
+            format!("{} items", opts.sources.len())
+        };
+        let (id, ctrl) = self.register_job("pack", out_name, src_label, opts.output_path.clone(), opts.format.clone());
+        let mgr = self.clone();
+        let job_id = id.clone();
+
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let sink = Arc::new(SinkAdapter {
+                id: job_id.clone(),
+                manager: mgr.clone(),
+                ctrl: ctrl.clone(),
+                start,
+                last_emit: Mutex::new(Instant::now()),
+                last_bytes: Mutex::new(0),
+                output_bytes: Mutex::new(0),
+            });
+            match pack_archive(&opts, sink) {
+                Ok(out_sz) => mgr.finalize_job(&job_id, JobStatus::Completed, out_sz, start.elapsed().as_millis() as u64, String::new()),
+                Err(e) => {
+                    let st = if e.to_string().contains("Cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
+                    mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
+                }
+            }
+        });
+        id
+    }
+
+    pub fn spawn_extract(&self, opts: ExtractOptions) -> String {
+        let name = std::path::Path::new(&opts.archive_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive")
+            .to_string();
+        let (id, ctrl) = self.register_job("extract", name, opts.archive_path.clone(), opts.dest_dir.clone(), "extract".to_string());
+        let mgr = self.clone();
+        let job_id = id.clone();
+
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let sink = Arc::new(SinkAdapter {
+                id: job_id.clone(),
+                manager: mgr.clone(),
+                ctrl: ctrl.clone(),
+                start,
+                last_emit: Mutex::new(Instant::now()),
+                last_bytes: Mutex::new(0),
+                output_bytes: Mutex::new(0),
+            });
+            match extract_archive(&opts, sink) {
+                Ok((_fc, bytes)) => mgr.finalize_job(&job_id, JobStatus::Completed, bytes, start.elapsed().as_millis() as u64, String::new()),
+                Err(e) => {
+                    let st = if e.to_string().contains("Cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
+                    mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
+                }
+            }
+        });
+        id
+    }
+
+    pub fn spawn_test(&self, archive_path: String, password: String, profile: crate::engine::scheduler::ResourceProfile) -> String {
+        let name = std::path::Path::new(&archive_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive")
+            .to_string();
+        let (id, ctrl) = self.register_job("test", name, archive_path.clone(), "CRC32".to_string(), "test".to_string());
+        let mgr = self.clone();
+        let job_id = id.clone();
+
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let sink = Arc::new(SinkAdapter {
+                id: job_id.clone(),
+                manager: mgr.clone(),
+                ctrl,
+                start,
+                last_emit: Mutex::new(Instant::now()),
+                last_bytes: Mutex::new(0),
+                output_bytes: Mutex::new(0),
+            });
+            match test_archive(std::path::Path::new(&archive_path), &password, profile, sink) {
+                Ok((_count, errs)) if errs.is_empty() => {
+                    mgr.finalize_job(&job_id, JobStatus::Completed, 0, start.elapsed().as_millis() as u64, String::new());
+                }
+                Ok((_count, errs)) => {
+                    mgr.finalize_job(&job_id, JobStatus::Failed, 0, start.elapsed().as_millis() as u64, errs.join("; "));
+                }
+                Err(e) => {
+                    mgr.finalize_job(&job_id, JobStatus::Failed, 0, start.elapsed().as_millis() as u64, e.to_string());
+                }
+            }
+        });
+        id
+    }
+
+    pub fn pause_job(&self, id: &str) {
+        if let Ok(ctrls) = self.controls.lock() {
+            if let Some(c) = ctrls.get(id) {
+                c.set_paused(true);
+                self.update_status(id, JobStatus::Paused, "");
+            }
+        }
+    }
+
+    pub fn resume_job(&self, id: &str) {
+        if let Ok(ctrls) = self.controls.lock() {
+            if let Some(c) = ctrls.get(id) {
+                c.set_paused(false);
+                self.update_status(id, JobStatus::Running, "");
+            }
+        }
+    }
+
+    pub fn cancel_job(&self, id: &str) {
+        if let Ok(ctrls) = self.controls.lock() {
+            if let Some(c) = ctrls.get(id) {
+                c.cancel();
+            }
+        }
+    }
+
+    pub fn pause_all(&self) {
+        let ids: Vec<String> = self.controls.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        for id in ids {
+            self.pause_job(&id);
+        }
+    }
+
+    pub fn resume_all(&self) {
+        let ids: Vec<String> = self.controls.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        for id in ids {
+            self.resume_job(&id);
+        }
+    }
+
+    pub fn clear_finished(&self) {
+        if let Ok(mut list) = self.jobs.lock() {
+            list.retain(|j| matches!(j.status, JobStatus::Running | JobStatus::Paused | JobStatus::Queued));
+        }
+        self.emit();
+    }
+
+    pub fn overall_progress(&self) -> (u64, u64) {
+        if let Ok(list) = self.jobs.lock() {
+            let active: Vec<&JobSnapshot> = list
+                .iter()
+                .filter(|j| matches!(j.status, JobStatus::Running | JobStatus::Paused))
+                .collect();
+            if active.is_empty() {
+                return (0, 0);
+            }
+            let sum_pct: f64 = active.iter().map(|j| j.progress_pct).sum();
+            let avg = (sum_pct / active.len() as f64).round() as u64;
+            return (avg.min(100), 100);
+        }
+        (0, 0)
+    }
+}

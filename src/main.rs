@@ -1,0 +1,721 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::json;
+use storm_archivator_core::engine::codecs::{extract_archive, list_archive, pack_archive, test_archive};
+use storm_archivator_core::engine::jobs::JobManager;
+use storm_archivator_core::engine::scheduler::ResourceProfile;
+use storm_archivator_core::engine::security::strip_archive_extensions;
+use storm_archivator_core::engine::tools::run_live_benchmark;
+use storm_archivator_core::engine::zip_fast::NoopProgress;
+use storm_archivator_core::models::{ExtractOptions, PackOptions, UserEvent};
+use storm_archivator_core::{storage, taskbar, tray, updater, web};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::windows::WindowExtWindows;
+use tao::window::{Icon, ResizeDirection, WindowBuilder};
+use tokio::sync::broadcast;
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ChangeWindowMessageFilterEx, EnumWindows, GetWindowTextW, IsIconic, SetForegroundWindow,
+    ShowWindow, MSGFLT_ALLOW, SW_RESTORE, SW_SHOW,
+};
+use wry::{DragDropEvent, WebContext, WebViewBuilder};
+
+const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon_128.png");
+const WM_COPYGLOBALDATA_MSG: u32 = 0x0049;
+const WM_COPYDATA_MSG: u32 = 0x004A;
+const WM_DROPFILES_MSG: u32 = 0x0233;
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn load_window_icon() -> Option<Icon> {
+    let img = image::load_from_memory(ICON_PNG_BYTES).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
+fn parse_resize_dir(s: &str) -> Option<ResizeDirection> {
+    match s {
+        "n" => Some(ResizeDirection::North),
+        "s" => Some(ResizeDirection::South),
+        "e" => Some(ResizeDirection::East),
+        "w" => Some(ResizeDirection::West),
+        "ne" => Some(ResizeDirection::NorthEast),
+        "nw" => Some(ResizeDirection::NorthWest),
+        "se" => Some(ResizeDirection::SouthEast),
+        "sw" => Some(ResizeDirection::SouthWest),
+        _ => None,
+    }
+}
+
+fn js_escape_json(v: &serde_json::Value) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "null".to_string())
+}
+
+/// Handle pure headless CLI commands (used by benchmarks, tests, and shell scripts).
+fn maybe_run_cli(args: &[String]) -> Option<i32> {
+    if args.is_empty() {
+        return None;
+    }
+    let cmd = args[0].as_str();
+    match cmd {
+        "--version" => {
+            println!("{}", storm_archivator_core::version());
+            Some(0)
+        }
+        "--register-shell" => {
+            let mut s = storage::load_settings();
+            let lang = storage::resolve_language(&s.language);
+            let exts: Vec<String> = storm_archivator_core::engine::entropy::RECOMMENDED_EXTENSIONS
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+            let ctx_ok = storm_archivator_core::win_shell::set_context_menu(true, &lang).is_ok();
+            let assoc_ok = storm_archivator_core::win_shell::apply_file_associations(&exts).is_ok();
+            if ctx_ok {
+                s.context_menu_enabled = true;
+            }
+            if assoc_ok {
+                s.associated_extensions = exts;
+            }
+            let _ = storage::save_settings(&s);
+            Some(if ctx_ok && assoc_ok { 0 } else { 1 })
+        }
+        "--unregister-shell" => {
+            let mut s = storage::load_settings();
+            let all_exts: Vec<String> = storm_archivator_core::engine::entropy::ALL_ASSOCIATED_EXTENSIONS
+                .iter()
+                .map(|x| x.to_string())
+                .collect();
+            let _ = storm_archivator_core::win_shell::set_context_menu(false, "en");
+            let _ = storm_archivator_core::win_shell::clear_file_associations(&all_exts);
+            s.context_menu_enabled = false;
+            s.associated_extensions.clear();
+            let _ = storage::save_settings(&s);
+            Some(0)
+        }
+        "--cli-pack" => {
+            // --cli-pack <format> <profile> <level> <output> <src1> [src2...]
+            if args.len() < 6 {
+                eprintln!("Usage: --cli-pack <fmt> <turbo|balanced|eco> <level> <output> <sources...>");
+                return Some(2);
+            }
+            let fmt = args[1].clone();
+            let prof = match args[2].to_ascii_lowercase().as_str() {
+                "turbo" => ResourceProfile::Turbo,
+                "eco" => ResourceProfile::Eco,
+                _ => ResourceProfile::Balanced,
+            };
+            let level: u32 = args[3].parse().unwrap_or(3);
+            let output_path = args[4].clone();
+            let sources = args[5..].to_vec();
+            let base_dir = if sources.len() == 1 && Path::new(&sources[0]).is_dir() {
+                sources[0].clone()
+            } else {
+                String::new()
+            };
+            let opts = PackOptions {
+                sources,
+                output_path,
+                format: fmt,
+                level,
+                method: String::new(),
+                profile: prof,
+                custom_threads: 0,
+                ram_limit_mb: 512,
+                smart_auto_store: true,
+                password: String::new(),
+                aes256: true,
+                encrypt_headers: false,
+                solid: false,
+                split_mb: 0,
+                comment: String::new(),
+                excludes: Vec::new(),
+                base_dir,
+            };
+            let t0 = std::time::Instant::now();
+            match pack_archive(&opts, Arc::new(NoopProgress)) {
+                Ok(sz) => {
+                    println!(
+                        "{{\"ok\":true,\"size\":{sz},\"ms\":{:.2}}}",
+                        t0.elapsed().as_secs_f64() * 1000.0
+                    );
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("PACK_ERR: {e}");
+                    Some(1)
+                }
+            }
+        }
+        "--cli-extract" => {
+            // --cli-extract <profile> <archive> <dest>
+            if args.len() < 4 {
+                eprintln!("Usage: --cli-extract <turbo|balanced|eco> <archive> <dest>");
+                return Some(2);
+            }
+            let prof = match args[1].to_ascii_lowercase().as_str() {
+                "turbo" => ResourceProfile::Turbo,
+                "eco" => ResourceProfile::Eco,
+                _ => ResourceProfile::Balanced,
+            };
+            let opts = ExtractOptions {
+                archive_path: args[2].clone(),
+                dest_dir: args[3].clone(),
+                smart_extract: false,
+                selected_entries: Vec::new(),
+                password: String::new(),
+                encoding: "auto".to_string(),
+                overwrite: true,
+                profile: prof,
+                custom_threads: 0,
+                ram_limit_mb: 512,
+                preserve_timestamps: false,
+                delete_archive_after: false,
+            };
+            let t0 = std::time::Instant::now();
+            match extract_archive(&opts, Arc::new(NoopProgress)) {
+                Ok((files, bytes)) => {
+                    println!(
+                        "{{\"ok\":true,\"files\":{files},\"bytes\":{bytes},\"ms\":{:.2}}}",
+                        t0.elapsed().as_secs_f64() * 1000.0
+                    );
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("EXTRACT_ERR: {e}");
+                    Some(1)
+                }
+            }
+        }
+        "--cli-list" => {
+            if args.len() < 2 {
+                return Some(2);
+            }
+            match list_archive(Path::new(&args[1]), None, "") {
+                Ok(info) => {
+                    println!("{}", serde_json::to_string(&info).unwrap_or_default());
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("LIST_ERR: {e}");
+                    Some(1)
+                }
+            }
+        }
+        "--cli-test" => {
+            if args.len() < 2 {
+                return Some(2);
+            }
+            match test_archive(Path::new(&args[1]), "", ResourceProfile::Turbo, Arc::new(NoopProgress)) {
+                Ok((count, errs)) => {
+                    println!("{}", json!({ "ok": errs.is_empty(), "checked": count, "errors": errs }));
+                    Some(if errs.is_empty() { 0 } else { 1 })
+                }
+                Err(e) => {
+                    eprintln!("TEST_ERR: {e}");
+                    Some(1)
+                }
+            }
+        }
+        "--cli-bench" => {
+            let include_ext = !args.iter().any(|a| a == "--no-external");
+            match run_live_benchmark(include_ext) {
+                Ok(rows) => {
+                    println!("{}", serde_json::to_string_pretty(&rows).unwrap_or_default());
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("BENCH_ERR: {e}");
+                    Some(1)
+                }
+            }
+        }
+        "--headless-server" => {
+            let port: u16 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(18765);
+            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            rt.block_on(async move {
+                let settings = Arc::new(Mutex::new(storage::load_settings()));
+                let (events_tx, _) = broadcast::channel::<String>(64);
+                let jobs = JobManager::new(events_tx.clone());
+                let http_client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().unwrap();
+                let state = web::AppState {
+                    settings,
+                    jobs,
+                    events_tx,
+                    token: "headless".to_string(),
+                    on_event: None,
+                    http_client,
+                    last_update: Arc::new(Mutex::new(None)),
+                    headless: true,
+                };
+                let addr = web::start_server(state, port).await.expect("bind server");
+                println!("HEADLESS_URL=http://{addr}/");
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+            });
+            Some(0)
+        }
+        _ => None,
+    }
+}
+
+fn parse_cli_action(args: &[String]) -> Option<(String, Vec<String>)> {
+    if args.is_empty() {
+        return None;
+    }
+    match args[0].as_str() {
+        "--extract-here" | "--extract-smart" | "--extract-prompt" | "--test"
+        | "--pack-zip" | "--pack-7z" | "--pack-zst" => {
+            Some((args[0].clone(), args[1..].to_vec()))
+        }
+        other if Path::new(other).exists() => Some(("--open".to_string(), args.to_vec())),
+        _ => None,
+    }
+}
+
+fn forward_to_existing_instance(action: Option<&(String, Vec<String>)>) -> bool {
+    unsafe {
+        let name = to_wide("Local\\STORM_ARCHIVATOR_SINGLE_INSTANCE_V1");
+        let _mutex = CreateMutexW(ptr::null(), 1, name.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Some((port, tok)) = storage::read_runtime_endpoint() {
+                if let Some((act, paths)) = action {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                        if let Ok(c) = reqwest::Client::builder().timeout(Duration::from_secs(2)).build() {
+                            let url = format!("http://127.0.0.1:{port}/api/cli-action");
+                            let _ = rt.block_on(async {
+                                c.post(&url)
+                                    .header("X-Storm-Token", &tok)
+                                    .json(&json!({ "action": act, "paths": paths }))
+                                    .send()
+                                    .await
+                            });
+                        }
+                    }
+                }
+            }
+            unsafe extern "system" fn enum_proc(hwnd: HWND, _lp: LPARAM) -> BOOL {
+                let mut buf = [0u16; 128];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&buf[..len as usize]);
+                    if title.starts_with("STORM ARCHIVATOR")
+                        && !title.ends_with("Tray")
+                        && !title.ends_with("Menu")
+                    {
+                        if IsIconic(hwnd) != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        } else {
+                            ShowWindow(hwnd, SW_SHOW);
+                        }
+                        SetForegroundWindow(hwnd);
+                        return 0;
+                    }
+                }
+                1
+            }
+            EnumWindows(Some(enum_proc), 0);
+            return true;
+        }
+    }
+    false
+}
+
+fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, settings: &Arc<Mutex<storm_archivator_core::models::AppSettings>>, eval_tx: impl Fn(String)) {
+    if paths.is_empty() {
+        return;
+    }
+    let first = PathBuf::from(&paths[0]);
+    let parent = first.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let stem = strip_archive_extensions(first.file_name().and_then(|n| n.to_str()).unwrap_or("archive"));
+    let profile = settings.lock().map(|s| s.resource_profile).unwrap_or(ResourceProfile::Balanced);
+
+    match action {
+        "--open" => {
+            eval_tx(format!("window.__stormOpenArchive && window.__stormOpenArchive({})", js_escape_json(&json!(paths[0]))));
+        }
+        "--extract-smart" | "--extract-here" => {
+            let smart = action == "--extract-smart";
+            jobs.spawn_extract(ExtractOptions {
+                archive_path: paths[0].clone(),
+                dest_dir: parent.to_string_lossy().to_string(),
+                smart_extract: smart,
+                selected_entries: Vec::new(),
+                password: String::new(),
+                encoding: "auto".to_string(),
+                overwrite: true,
+                profile,
+                custom_threads: 0,
+                ram_limit_mb: 256,
+                preserve_timestamps: false,
+                delete_archive_after: false,
+            });
+            eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
+        }
+        "--extract-prompt" => {
+            eval_tx(format!("window.__stormOpenArchive && window.__stormOpenArchive({})", js_escape_json(&json!(paths[0]))));
+        }
+        "--test" => {
+            jobs.spawn_test(paths[0].clone(), String::new(), profile);
+            eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
+        }
+        "--pack-zip" | "--pack-7z" | "--pack-zst" => {
+            let fmt = match action {
+                "--pack-7z" => "7z",
+                "--pack-zst" => "tar.zst",
+                _ => "zip",
+            };
+            let out_p = parent.join(format!("{stem}.{fmt}"));
+            jobs.spawn_pack(PackOptions {
+                sources: paths.to_vec(),
+                output_path: out_p.to_string_lossy().to_string(),
+                format: fmt.to_string(),
+                level: 2,
+                method: String::new(),
+                profile: ResourceProfile::Turbo,
+                custom_threads: 0,
+                ram_limit_mb: 256,
+                smart_auto_store: true,
+                password: String::new(),
+                aes256: true,
+                encrypt_headers: false,
+                solid: false,
+                split_mb: 0,
+                comment: String::new(),
+                excludes: Vec::new(),
+                base_dir: parent.to_string_lossy().to_string(),
+            });
+            eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = maybe_run_cli(&args) {
+        std::process::exit(code);
+    }
+
+    let init_action = parse_cli_action(&args);
+    if forward_to_existing_instance(init_action.as_ref()) {
+        return;
+    }
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let aumid = to_wide("STORM.ARCHIVATOR");
+        let _ = SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
+    }
+
+    let settings = Arc::new(Mutex::new(storage::load_settings()));
+    let (events_tx, _) = broadcast::channel::<String>(128);
+    let jobs = JobManager::new(events_tx.clone());
+    let token = web::generate_token();
+    let http_client = reqwest::Client::builder().timeout(Duration::from_secs(15)).build().unwrap();
+    let last_update = Arc::new(Mutex::new(None));
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let cb_proxy = proxy.clone();
+    let state = web::AppState {
+        settings: settings.clone(),
+        jobs: jobs.clone(),
+        events_tx: events_tx.clone(),
+        token: token.clone(),
+        on_event: Some(Arc::new(move |ev| {
+            let _ = cb_proxy.send_event(ev);
+        })),
+        http_client: http_client.clone(),
+        last_update: last_update.clone(),
+        headless: false,
+    };
+
+    let bound_port = rt
+        .block_on(async { web::start_server(state.clone(), 0).await })
+        .expect("Failed to start local UI server")
+        .port();
+    storage::write_runtime_endpoint(bound_port, &token);
+
+    let title = format!("STORM ARCHIVATOR {}", env!("CARGO_PKG_VERSION"));
+    let window = WindowBuilder::new()
+        .with_title(&title)
+        .with_decorations(false)
+        .with_inner_size(tao::dpi::LogicalSize::new(1400.0, 860.0))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(1140.0, 680.0))
+        .with_window_icon(load_window_icon())
+        .build(&event_loop)
+        .expect("Failed to create window");
+
+    let hwnd = window.hwnd() as HWND;
+    unsafe {
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
+        // Bypass UIPI so Explorer Drag-and-Drop always works even when elevated
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES_MSG, MSGFLT_ALLOW, ptr::null_mut());
+    }
+
+    let wv_data = storage::data_dir().join("webview2");
+    let mut web_ctx = WebContext::new(Some(wv_data));
+    let url = format!("http://127.0.0.1:{bound_port}/");
+    let dd_proxy = proxy.clone();
+    let webview = WebViewBuilder::new_with_web_context(&mut web_ctx)
+        .with_url(&url)
+        .with_drag_drop_handler(move |ev| {
+            if let DragDropEvent::Drop { paths, .. } = ev {
+                let list: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+                if !list.is_empty() {
+                    let _ = dd_proxy.send_event(UserEvent::FilesDropped(list));
+                }
+            }
+            true
+        })
+        .build(&window)
+        .expect("Failed to create WebView2");
+
+    let (init_theme, init_accent, init_lang) = settings
+        .lock()
+        .map(|s| (s.theme.clone(), s.accent.clone(), storage::resolve_language(&s.language)))
+        .unwrap_or_else(|_| ("midnight".to_string(), "#8b5cf6".to_string(), "en".to_string()));
+
+    let tray_proxy = proxy.clone();
+    let tray = tray::spawn_tray(&init_theme, &init_accent, &init_lang, move |act| match act {
+        tray::TrayAction::ShowWindow => { let _ = tray_proxy.send_event(UserEvent::ShowWindow); }
+        tray::TrayAction::NewArchive => {
+            let _ = tray_proxy.send_event(UserEvent::ShowWindow);
+            let _ = tray_proxy.send_event(UserEvent::EvalJs("window.__stormSwitchView && window.__stormSwitchView('pack')".to_string()));
+        }
+        tray::TrayAction::ExtractArchive => {
+            let _ = tray_proxy.send_event(UserEvent::ShowWindow);
+            let _ = tray_proxy.send_event(UserEvent::PickArchive);
+        }
+        tray::TrayAction::PauseAll => {
+            let _ = tray_proxy.send_event(UserEvent::EvalJs("fetch('/api/jobs/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'pause_all'})})".to_string()));
+        }
+        tray::TrayAction::ResumeAll => {
+            let _ = tray_proxy.send_event(UserEvent::EvalJs("fetch('/api/jobs/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'resume_all'})})".to_string()));
+        }
+        tray::TrayAction::SystemShutdown | tray::TrayAction::Exit => {
+            let _ = tray_proxy.send_event(UserEvent::ExitApp);
+        }
+    });
+
+    let taskbar_ctrl = taskbar::TaskbarController::new();
+
+    // Background silent update check on startup
+    {
+        let client_u = http_client.clone();
+        let last_u = last_update.clone();
+        let up_proxy = proxy.clone();
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let info = updater::check_for_updates(&client_u).await;
+            if info.has_update {
+                if let Ok(mut g) = last_u.lock() {
+                    *g = Some(info.clone());
+                }
+                let _ = up_proxy.send_event(UserEvent::EvalJs(format!(
+                    "window.__stormOnUpdateAvailable && window.__stormOnUpdateAvailable({})",
+                    js_escape_json(&serde_json::to_value(&info).unwrap_or_default())
+                )));
+            }
+        });
+    }
+
+    // Periodic taskbar progress + tray tooltip mirror
+    {
+        let jobs_m = jobs.clone();
+        let tb_proxy = proxy.clone();
+        rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let (done, total) = jobs_m.overall_progress();
+                let _ = tb_proxy.send_event(UserEvent::TaskbarProgress(done, total));
+                if total > 0 {
+                    let _ = tb_proxy.send_event(UserEvent::TrayTooltip(format!("STORM ARCHIVATOR - {done}%")));
+                } else {
+                    let _ = tb_proxy.send_event(UserEvent::TrayTooltip("STORM ARCHIVATOR".to_string()));
+                }
+            }
+        });
+    }
+
+    // Execute initial CLI / Explorer double-click action after short UI load delay
+    if let Some((act, paths)) = init_action {
+        let p_act = proxy.clone();
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            let _ = p_act.send_event(UserEvent::CliAction(act, paths));
+        });
+    }
+
+    let hwnd_raw = hwnd as isize;
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                let to_tray = settings.lock().map(|s| s.close_to_tray).unwrap_or(true);
+                if to_tray {
+                    window.set_visible(false);
+                } else {
+                    tray.destroy();
+                    storage::clear_runtime_endpoint();
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(ev) => match ev {
+                UserEvent::ShowWindow => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                    unsafe { SetForegroundWindow(hwnd_raw as HWND); }
+                }
+                UserEvent::HideToTray => window.set_visible(false),
+                UserEvent::MinimizeWindow => window.set_minimized(true),
+                UserEvent::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                UserEvent::DragWindow => { let _ = window.drag_window(); }
+                UserEvent::DragResizeWindow(dir_s) => {
+                    if let Some(d) = parse_resize_dir(&dir_s) {
+                        let _ = window.drag_resize_window(d);
+                    }
+                }
+                UserEvent::ExitApp => {
+                    tray.destroy();
+                    storage::clear_runtime_endpoint();
+                    *control_flow = ControlFlow::Exit;
+                }
+                UserEvent::TrayThemeChanged(t, a) => tray.update_theme(&t, &a),
+                UserEvent::TrayLangChanged(l) => tray.update_language(&l),
+                UserEvent::TrayTooltip(tip) => tray.update_tooltip(&tip),
+                UserEvent::TaskbarProgress(d, t) => taskbar_ctrl.set_progress(hwnd_raw, d, t),
+                UserEvent::EvalJs(js) => { let _ = webview.evaluate_script(&js); }
+                UserEvent::FilesDropped(paths) => {
+                    let js = format!("window.__stormOnFilesDropped && window.__stormOnFilesDropped({})", js_escape_json(&json!(paths)));
+                    let _ = webview.evaluate_script(&js);
+                }
+                UserEvent::CliAction(act, paths) => {
+                    let eval_p = proxy.clone();
+                    dispatch_shell_action(&act, &paths, &jobs, &settings, move |js| {
+                        let _ = eval_p.send_event(UserEvent::EvalJs(js));
+                    });
+                }
+                UserEvent::PickArchive => {
+                    let p2 = proxy.clone();
+                    std::thread::spawn(move || {
+                        if let Some(f) = rfd::FileDialog::new()
+                            .add_filter("Archives", &["zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "zst", "tzst", "lz4", "br", "cab", "iso", "ar", "deb", "rpm", "cpio", "lzh", "lha", "arj", "xar", "msi", "wim", "chm", "dmg", "001"])
+                            .add_filter("All files", &["*"])
+                            .pick_file()
+                        {
+                            let s = f.to_string_lossy().to_string();
+                            let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                "window.__stormOpenArchive && window.__stormOpenArchive({})",
+                                js_escape_json(&json!(s))
+                            )));
+                        }
+                    });
+                }
+                UserEvent::PickFilesToPack => {
+                    let p2 = proxy.clone();
+                    std::thread::spawn(move || {
+                        if let Some(files) = rfd::FileDialog::new().pick_files() {
+                            let list: Vec<String> = files.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
+                            let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                "window.__stormAddPackSources && window.__stormAddPackSources({})",
+                                js_escape_json(&json!(list))
+                            )));
+                        }
+                    });
+                }
+                UserEvent::PickFolderToPack => {
+                    let p2 = proxy.clone();
+                    std::thread::spawn(move || {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            let s = folder.to_string_lossy().to_string();
+                            let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                "window.__stormAddPackSources && window.__stormAddPackSources({})",
+                                js_escape_json(&json!([s]))
+                            )));
+                        }
+                    });
+                }
+                UserEvent::PickExtractDir(arch_path) => {
+                    let p2 = proxy.clone();
+                    std::thread::spawn(move || {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            let dest = folder.to_string_lossy().to_string();
+                            let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                "window.__stormOnExtractDirPicked && window.__stormOnExtractDirPicked({}, {})",
+                                js_escape_json(&json!(arch_path)),
+                                js_escape_json(&json!(dest))
+                            )));
+                        }
+                    });
+                }
+                UserEvent::PickOutputArchive(default_name, ext) => {
+                    let p2 = proxy.clone();
+                    std::thread::spawn(move || {
+                        let e = ext.trim_start_matches('.').to_string();
+                        if let Some(file) = rfd::FileDialog::new()
+                            .set_file_name(&default_name)
+                            .add_filter(&e.to_uppercase(), &[&e])
+                            .save_file()
+                        {
+                            let s = file.to_string_lossy().to_string();
+                            let _ = p2.send_event(UserEvent::EvalJs(format!(
+                                "window.__stormOnOutputPicked && window.__stormOnOutputPicked({})",
+                                js_escape_json(&json!(s))
+                            )));
+                        }
+                    });
+                }
+                UserEvent::ShowInExplorer(p) => {
+                    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{p}")).spawn();
+                }
+                UserEvent::LaunchUpdate(installer_path) => {
+                    let _ = open::that(&installer_path);
+                    tray.destroy();
+                    storage::clear_runtime_endpoint();
+                    *control_flow = ControlFlow::Exit;
+                }
+                UserEvent::CheckUpdateNow => {
+                    let c = http_client.clone();
+                    let lu = last_update.clone();
+                    let p2 = proxy.clone();
+                    rt.spawn(async move {
+                        let info = updater::check_for_updates(&c).await;
+                        if let Ok(mut g) = lu.lock() { *g = Some(info.clone()); }
+                        let _ = p2.send_event(UserEvent::EvalJs(format!(
+                            "window.__stormOnUpdateResult && window.__stormOnUpdateResult({})",
+                            js_escape_json(&serde_json::to_value(&info).unwrap_or_default())
+                        )));
+                    });
+                }
+            },
+            _ => {}
+        }
+    });
+}

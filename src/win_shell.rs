@@ -1,0 +1,264 @@
+use anyhow::Result;
+
+#[cfg(target_os = "windows")]
+use std::ffi::OsStr;
+#[cfg(target_os = "windows")]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(target_os = "windows")]
+use std::ptr;
+
+#[cfg(target_os = "windows")]
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<()> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+    let sk = to_wide(subkey);
+    let mut hkey: HKEY = ptr::null_mut();
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sk.as_ptr(),
+            0,
+            ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            ptr::null(),
+            &mut hkey,
+            ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        anyhow::bail!("RegCreateKeyExW failed for {subkey}: {status}");
+    }
+    let val_name = name.map(to_wide);
+    let val_data = to_wide(value);
+    let st2 = unsafe {
+        RegSetValueExW(
+            hkey,
+            val_name.as_ref().map(|v| v.as_ptr()).unwrap_or(ptr::null()),
+            0,
+            REG_SZ,
+            val_data.as_ptr() as *const u8,
+            (val_data.len() * 2) as u32,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if st2 != 0 {
+        anyhow::bail!("RegSetValueExW failed for {subkey}: {st2}");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn reg_delete_tree(subkey: &str) {
+    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+    let sk = to_wide(subkey);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, sk.as_ptr());
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn notify_shell_changed() {
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, ptr::null(), ptr::null());
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn notify_shell_changed() {}
+
+fn ctx_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+    match lang {
+        "ru" => (
+            "Открыть в STORM ARCHIVATOR",
+            "Распаковать здесь",
+            "Умная распаковка",
+            "Распаковать в папку...",
+            "Упаковать в .zip (Turbo)",
+            "Упаковать в .7z",
+            "Упаковать в .tar.zst",
+            "Проверить целостность",
+        ),
+        "uk" => (
+            "Відкрити в STORM ARCHIVATOR",
+            "Розпакувати тут",
+            "Розумне розпакування",
+            "Розпакувати в папку...",
+            "Упакувати в .zip (Turbo)",
+            "Упакувати в .7z",
+            "Упакувати в .tar.zst",
+            "Перевірити цілісність",
+        ),
+        "be" => (
+            "Адкрыць у STORM ARCHIVATOR",
+            "Распакаваць тут",
+            "Разумная распакоўка",
+            "Распакаваць у папку...",
+            "Упакаваць у .zip (Turbo)",
+            "Упакаваць у .7z",
+            "Упакаваць у .tar.zst",
+            "Праверыць цэласнасць",
+        ),
+        "de" => (
+            "In STORM ARCHIVATOR öffnen",
+            "Hier entpacken",
+            "Smart entpacken",
+            "Entpacken nach...",
+            "In .zip packen (Turbo)",
+            "In .7z packen",
+            "In .tar.zst packen",
+            "Integrität testen",
+        ),
+        _ => (
+            "Open in STORM ARCHIVATOR",
+            "Extract here",
+            "Smart Extract",
+            "Extract to...",
+            "Compress to .zip (Turbo)",
+            "Compress to .7z",
+            "Compress to .tar.zst",
+            "Test archive integrity",
+        ),
+    }
+}
+
+/// Register cascading Windows Explorer context menu under HKCU (no admin required!).
+pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let roots = [
+            r"Software\Classes\*\shell\STORM_ARCHIVATOR",
+            r"Software\Classes\Directory\shell\STORM_ARCHIVATOR",
+            r"Software\Classes\Directory\Background\shell\STORM_ARCHIVATOR",
+            r"Software\Classes\STORM.ARCHIVATOR.Archive\shell\STORM_ARCHIVATOR",
+        ];
+        if !enabled {
+            for r in roots {
+                reg_delete_tree(r);
+            }
+            notify_shell_changed();
+            return Ok(());
+        }
+
+        let exe = std::env::current_exe()?.to_string_lossy().to_string();
+        let (lbl_open, lbl_here, lbl_smart, lbl_to, lbl_zip, lbl_7z, lbl_zst, lbl_test) = ctx_labels(lang);
+
+        let install_menu = |base: &str, arg_token: &str, include_archive_ops: bool| -> Result<()> {
+            reg_delete_tree(base);
+            reg_set_sz(base, Some("MUIVerb"), "STORM ARCHIVATOR")?;
+            reg_set_sz(base, Some("Icon"), &format!("{exe},0"))?;
+            reg_set_sz(base, Some("SubCommands"), "")?;
+
+            let mut idx = 0usize;
+            let mut add = |label: &str, cmd_args: String| -> Result<()> {
+                let k = format!(r"{base}\shell\{idx:02}_item");
+                reg_set_sz(&k, Some("MUIVerb"), label)?;
+                reg_set_sz(&k, Some("Icon"), &format!("{exe},0"))?;
+                reg_set_sz(&format!(r"{k}\command"), None, &format!("\"{exe}\" {cmd_args}"))?;
+                idx += 1;
+                Ok(())
+            };
+
+            if include_archive_ops {
+                add(lbl_open, format!("\"{arg_token}\""))?;
+                add(lbl_smart, format!("--extract-smart \"{arg_token}\""))?;
+                add(lbl_here, format!("--extract-here \"{arg_token}\""))?;
+                add(lbl_to, format!("--extract-prompt \"{arg_token}\""))?;
+                add(lbl_test, format!("--test \"{arg_token}\""))?;
+            }
+            add(lbl_zip, format!("--pack-zip \"{arg_token}\""))?;
+            add(lbl_7z, format!("--pack-7z \"{arg_token}\""))?;
+            add(lbl_zst, format!("--pack-zst \"{arg_token}\""))?;
+            Ok(())
+        };
+
+        install_menu(roots[0], "%1", true)?;
+        install_menu(roots[1], "%1", false)?;
+        install_menu(roots[3], "%1", true)?;
+
+        // Background menu only opens app
+        reg_delete_tree(roots[2]);
+        reg_set_sz(roots[2], Some("MUIVerb"), "STORM ARCHIVATOR")?;
+        reg_set_sz(roots[2], Some("Icon"), &format!("{exe},0"))?;
+        reg_set_sz(&format!(r"{}\command", roots[2]), None, &format!("\"{exe}\""))?;
+
+        notify_shell_changed();
+    }
+    Ok(())
+}
+
+/// Associate selected archive extensions with `STORM.ARCHIVATOR.Archive` ProgID under HKCU.
+pub fn apply_file_associations(extensions: &[String]) -> Result<usize> {
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe()?.to_string_lossy().to_string();
+        let prog_id = "STORM.ARCHIVATOR.Archive";
+        let prog_root = format!(r"Software\Classes\{prog_id}");
+        reg_set_sz(&prog_root, None, "STORM ARCHIVATOR Archive")?;
+        reg_set_sz(&format!(r"{prog_root}\DefaultIcon"), None, &format!("\"{exe}\",0"))?;
+        reg_set_sz(
+            &format!(r"{prog_root}\shell\open\command"),
+            None,
+            &format!("\"{exe}\" \"%1\""),
+        )?;
+
+        let app_caps = r"Software\STORM ARCHIVATOR\Capabilities";
+        reg_set_sz(app_caps, Some("ApplicationName"), "STORM ARCHIVATOR")?;
+        reg_set_sz(app_caps, Some("ApplicationDescription"), "Ultra-fast multi-threaded archiver")?;
+        reg_set_sz(
+            r"Software\RegisteredApplications",
+            Some("STORM ARCHIVATOR"),
+            app_caps,
+        )?;
+
+        let mut count = 0usize;
+        for raw in extensions {
+            let ext = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if ext.is_empty() { continue; }
+            let dot_ext = format!(".{ext}");
+            reg_set_sz(&format!(r"Software\Classes\{dot_ext}"), None, prog_id)?;
+            reg_set_sz(&format!(r"Software\Classes\{dot_ext}\OpenWithProgids"), Some(prog_id), "")?;
+            reg_set_sz(&format!(r"{app_caps}\FileAssociations"), Some(&dot_ext), prog_id)?;
+            count += 1;
+        }
+        notify_shell_changed();
+        return Ok(count);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = extensions;
+        Ok(0)
+    }
+}
+
+pub fn clear_file_associations(extensions: &[String]) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        };
+        for raw in extensions {
+            let ext = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if ext.is_empty() { continue; }
+            let k = to_wide(&format!(r"Software\Classes\.{ext}\OpenWithProgids"));
+            let vn = to_wide("STORM.ARCHIVATOR.Archive");
+            let mut hk: HKEY = ptr::null_mut();
+            if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, k.as_ptr(), 0, KEY_SET_VALUE, &mut hk) } == 0 {
+                unsafe {
+                    let _ = RegDeleteValueW(hk, vn.as_ptr());
+                    RegCloseKey(hk);
+                }
+            }
+        }
+        notify_shell_changed();
+    }
+    Ok(())
+}
