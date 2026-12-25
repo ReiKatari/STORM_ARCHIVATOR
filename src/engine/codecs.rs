@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use flate2::read::GzDecoder;
 use rayon::prelude::*;
 
 use crate::engine::entropy::{detect_format, should_auto_store_file, ArchiveFormat};
@@ -177,9 +177,14 @@ pub fn pack_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Resu
             pack_tar_zst(opts, lvl, sched.threads, progress)
         }
         "tar.gz" | "tgz" => {
-            let lvl = Compression::new(opts.level.clamp(0, 9));
+            let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
             let f = File::create(&out_path)?;
-            let enc = GzEncoder::new(BufWriter::with_capacity(BUF_SZ, f), lvl);
+            let enc = crate::engine::gzip_fast::ParallelGzipWriter::new(
+                BufWriter::with_capacity(BUF_SZ, f),
+                opts.level.clamp(0, 9),
+                sched,
+                opts.smart_auto_store,
+            )?;
             let res = write_tar_into(opts, enc, progress)?;
             let mut inner = res.finish()?;
             inner.flush()?;
@@ -197,7 +202,8 @@ pub fn pack_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Resu
         }
         "tar.lz4" | "tlz4" => {
             let f = File::create(&out_path)?;
-            let enc = lz4_flex::frame::FrameEncoder::new(BufWriter::with_capacity(BUF_SZ, f));
+            let info = lz4_flex::frame::FrameInfo::new().block_size(lz4_flex::frame::BlockSize::Max4MB);
+            let enc = lz4_flex::frame::FrameEncoder::with_frame_info(info, BufWriter::with_capacity(BUF_SZ, f));
             let res = write_tar_into(opts, enc, progress)?;
             let mut inner = res.finish()?;
             inner.flush()?;
@@ -1049,20 +1055,27 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
         .map(|s| normalize_archive_name(s).to_ascii_lowercase())
         .collect();
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+    let num_workers = sched.threads.clamp(1, 16);
     let pool = sched.build_pool()?;
-    let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>)>((sched.threads * 4).clamp(16, 128));
+    let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>)>((num_workers * 4).clamp(16, 128));
     let mut created_dirs = HashSet::<PathBuf>::new();
+    let mut copy_buf = vec![0u8; 1024 * 1024];
 
-    let mut ar = tar::Archive::new(reader);
+    let mut ar = tar::Archive::new(BufReader::with_capacity(4 * 1024 * 1024, reader));
     let mut files = 0usize;
     let mut bytes = 0u64;
 
     let pipe_res = std::thread::scope(|scope| -> Result<()> {
         let writer_h = scope.spawn(move || {
-            pool.install(|| {
-                rx.into_iter().par_bridge().for_each(|(target, data)| {
-                    let _ = fs::write(&target, &data);
-                });
+            pool.scope(|s| {
+                for _ in 0..num_workers {
+                    let rx_c = rx.clone();
+                    s.spawn(move |_| {
+                        while let Ok((target, data)) = rx_c.recv() {
+                            let _ = fs::write(&target, &data);
+                        }
+                    });
+                }
             });
         });
 
@@ -1100,11 +1113,16 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
                     bytes += n;
                 } else {
                     let out_f = File::create(&target)?;
-                    let _ = out_f.set_len(sz);
                     let mut out = BufWriter::with_capacity(4 * 1024 * 1024, out_f);
-                    let n = std::io::copy(&mut entry, &mut out)?;
+                    let mut n_total = 0u64;
+                    loop {
+                        let n = entry.read(&mut copy_buf)?;
+                        if n == 0 { break; }
+                        out.write_all(&copy_buf[..n])?;
+                        n_total += n as u64;
+                    }
                     out.flush()?;
-                    bytes += n;
+                    bytes += n_total;
                 }
                 files += 1;
                 progress.on_progress(bytes, bytes, files, files, &norm);
@@ -1121,24 +1139,106 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
 fn write_tar_into<W: Write>(opts: &PackOptions, out: W, progress: Arc<dyn ProgressSink>) -> Result<W> {
     let (items, total_bytes) = collect_sources(&opts.sources, &opts.base_dir, &opts.excludes)?;
     let files_total = items.iter().filter(|i| !i.is_dir).count();
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+    let pool = sched.build_pool()?;
     let mut tb = tar::Builder::new(out);
+    tb.mode(tar::HeaderMode::Deterministic);
     let mut bd = 0u64;
     let mut fd = 0usize;
 
-    for item in items {
+    for item in items.iter().filter(|i| i.is_dir) {
         if !progress.check_control() {
             return Err(anyhow!("Cancelled"));
         }
-        if item.is_dir {
-            let _ = tb.append_dir(&item.archive_name, &item.full_path);
-        } else {
-            let mut f = open_seq_read(&item.full_path)?;
-            tb.append_file(&item.archive_name, &mut f)?;
-            bd += item.size;
-            fd += 1;
-            progress.on_progress(bd, total_bytes, fd, files_total, &item.archive_name);
+        let _ = tb.append_dir(&item.archive_name, &item.full_path);
+    }
+
+    let (mut small_files, large_files): (Vec<_>, Vec<_>) = items
+        .iter()
+        .filter(|i| !i.is_dir)
+        .partition(|i| i.size <= 4 * 1024 * 1024);
+    small_files.sort_unstable_by(|a, b| a.full_path.cmp(&b.full_path));
+
+    if !small_files.is_empty() {
+        let cap = (sched.threads * 4).clamp(16, 96);
+        let (tx, rx) = crossbeam_channel::bounded::<(String, u64, Vec<u8>)>(cap);
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_p = cancelled.clone();
+        let prog_p = progress.clone();
+
+        let pipe_res = std::thread::scope(|scope| -> Result<()> {
+            let prod = scope.spawn(|| {
+                pool.install(|| {
+                    small_files.par_iter().for_each(|item| {
+                        if cancel_p.load(std::sync::atomic::Ordering::Relaxed) {
+                            return;
+                        }
+                        if !prog_p.check_control() {
+                            cancel_p.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return;
+                        }
+                        let Ok(mut f) = open_seq_read(&item.full_path) else { return };
+                        let mtime = f
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let mut buf = Vec::with_capacity(item.size as usize);
+                        if f.read_to_end(&mut buf).is_ok() {
+                            let _ = tx.send((item.archive_name.clone(), mtime, buf));
+                        }
+                    });
+                });
+                drop(tx);
+            });
+
+            for (name, mtime, buf) in rx.iter() {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_entry_type(tar::EntryType::Regular);
+                hdr.set_size(buf.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_mtime(mtime);
+                hdr.set_cksum();
+                tb.append_data(&mut hdr, &name, &buf[..])?;
+                bd += buf.len() as u64;
+                fd += 1;
+                progress.on_progress(bd, total_bytes, fd, files_total, &name);
+            }
+            let _ = prod.join();
+            Ok(())
+        });
+        pipe_res?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(anyhow!("Cancelled"));
         }
     }
+
+    for item in large_files {
+        if !progress.check_control() {
+            return Err(anyhow!("Cancelled"));
+        }
+        let f = open_seq_read(&item.full_path)?;
+        let mtime = f
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_entry_type(tar::EntryType::Regular);
+        hdr.set_size(item.size);
+        hdr.set_mode(0o644);
+        hdr.set_mtime(mtime);
+        hdr.set_cksum();
+        tb.append_data(&mut hdr, &item.archive_name, BufReader::with_capacity(2 * 1024 * 1024, f))?;
+        bd += item.size;
+        fd += 1;
+        progress.on_progress(bd, total_bytes, fd, files_total, &item.archive_name);
+    }
+
     tb.into_inner().map_err(|e| anyhow!("TAR finalize error: {e}"))
 }
 
@@ -1334,9 +1434,16 @@ fn pack_single_stream(opts: &PackOptions, fmt: &str, progress: Arc<dyn ProgressS
             enc.finish()?.flush()?;
         }
         "gz" => {
-            let mut enc = GzEncoder::new(f, Compression::new(opts.level.clamp(0, 9)));
-            std::io::copy(&mut src, &mut enc)?;
-            enc.finish()?.flush()?;
+            drop(src);
+            drop(f);
+            return crate::engine::gzip_fast::compress_file_gzip_parallel(
+                src_path,
+                out_path,
+                opts.level.clamp(0, 9),
+                sched,
+                opts.smart_auto_store,
+                progress,
+            );
         }
         "xz" => {
             let stream = xz2::stream::MtStreamBuilder::new()
@@ -1353,7 +1460,8 @@ fn pack_single_stream(opts: &PackOptions, fmt: &str, progress: Arc<dyn ProgressS
             enc.finish()?.flush()?;
         }
         "lz4" => {
-            let mut enc = lz4_flex::frame::FrameEncoder::new(f);
+            let info = lz4_flex::frame::FrameInfo::new().block_size(lz4_flex::frame::BlockSize::Max4MB);
+            let mut enc = lz4_flex::frame::FrameEncoder::with_frame_info(info, f);
             std::io::copy(&mut src, &mut enc)?;
             enc.finish()?.flush()?;
         }

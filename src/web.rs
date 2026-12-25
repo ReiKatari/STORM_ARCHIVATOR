@@ -24,7 +24,7 @@ use crate::engine::codecs::{list_archive, preview_entry};
 use crate::engine::entropy::{detect_format, format_catalog, ArchiveFormat, ALL_ASSOCIATED_EXTENSIONS, RECOMMENDED_EXTENSIONS};
 use crate::engine::jobs::JobManager;
 use crate::engine::scheduler::ResourceProfile;
-use crate::engine::tools::{analyze_archive, compare_archives, compute_hashes, run_live_benchmark, scan_archive_defender};
+use crate::engine::tools::{analyze_archive, compare_archives, compute_hashes, run_live_benchmark, scan_archive_defender, search_archive_content};
 use crate::engine::zip_fast::{
     add_files_to_zip, delete_zip_entries, join_split_volumes, rename_zip_entry, repair_zip,
     set_zip_comment, split_file_into_volumes,
@@ -405,6 +405,108 @@ async fn api_archive_unlock_vault(State(state): State<AppState>, Json(req): Json
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
+}
+
+#[derive(Deserialize)]
+struct ArchiveSearchReq {
+    path: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    search_content: bool,
+    #[serde(default)]
+    ext_filter: String,
+    #[serde(default)]
+    min_size: u64,
+    #[serde(default)]
+    max_size: u64,
+    #[serde(default)]
+    password: String,
+    #[serde(default = "default_search_limit")]
+    max_hits: usize,
+}
+fn default_search_limit() -> usize { 200 }
+
+async fn api_archive_search(Json(req): Json<ArchiveSearchReq>) -> impl IntoResponse {
+    let res = tokio::task::spawn_blocking(move || {
+        search_archive_content(
+            Path::new(&req.path),
+            &req.query,
+            req.case_sensitive,
+            req.search_content,
+            &req.ext_filter,
+            req.min_size,
+            req.max_size,
+            &req.password,
+            req.max_hits,
+        )
+    }).await;
+    match res {
+        Ok(Ok(rep)) => (StatusCode::OK, Json(json!(rep))),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct BatchExtractReq {
+    archives: Vec<String>,
+    dest_dir: String,
+    #[serde(default = "default_true")]
+    smart_extract: bool,
+    #[serde(default)]
+    delete_after: bool,
+    #[serde(default = "default_true")]
+    auto_vault: bool,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    profile: ResourceProfile,
+}
+
+async fn api_batch_extract(State(state): State<AppState>, Json(req): Json<BatchExtractReq>) -> impl IntoResponse {
+    let vault = if req.auto_vault && req.password.is_empty() {
+        state.settings.lock().map(|s| s.password_vault.clone()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut ids = Vec::new();
+    for arch in req.archives {
+        let mut pw = req.password.clone();
+        if pw.is_empty() && !vault.is_empty() {
+            let p = PathBuf::from(&arch);
+            if let Ok(info) = list_archive(&p, None, "") {
+                if info.is_encrypted {
+                    for v in &vault {
+                        if let Some(cand) = storage::dpapi_unprotect(&v.secret_b64) {
+                            if list_archive(&p, None, &cand).is_ok() {
+                                pw = cand;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let e_opts = ExtractOptions {
+            archive_path: arch,
+            dest_dir: req.dest_dir.clone(),
+            smart_extract: req.smart_extract,
+            selected_entries: Vec::new(),
+            password: pw,
+            encoding: "auto".to_string(),
+            overwrite: true,
+            profile: req.profile,
+            custom_threads: 0,
+            ram_limit_mb: 256,
+            preserve_timestamps: true,
+            delete_archive_after: req.delete_after,
+        };
+        ids.push(state.jobs.spawn_extract(e_opts));
+    }
+    Json(json!({ "started": ids.len(), "job_ids": ids }))
 }
 
 async fn api_telemetry(State(state): State<AppState>) -> impl IntoResponse {
@@ -893,11 +995,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/archive/analyze", post(api_archive_analyze))
         .route("/api/archive/scan", post(api_archive_scan))
         .route("/api/archive/unlock-vault", post(api_archive_unlock_vault))
+        .route("/api/archive/search", post(api_archive_search))
         .route("/api/telemetry", get(api_telemetry))
         .route("/api/pack", post(api_pack))
         .route("/api/extract", post(api_extract))
         .route("/api/test", post(api_test))
         .route("/api/batch/convert", post(api_batch_convert))
+        .route("/api/batch/extract", post(api_batch_extract))
         .route("/api/repair", post(api_repair))
         .route("/api/split", post(api_split))
         .route("/api/join", post(api_join))

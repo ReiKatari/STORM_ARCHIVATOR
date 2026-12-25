@@ -1480,7 +1480,7 @@ pub fn list_zip(path: &Path, encoding_override: Option<&str>) -> Result<ArchiveI
             ArchiveEntry {
                 index: idx,
                 path: norm,
-                raw_name_b64: b64.encode(&e.raw_name),
+                raw_name_b64: if e.raw_name.is_ascii() { String::new() } else { b64.encode(&e.raw_name) },
                 name: short,
                 is_dir: e.is_dir,
                 size: e.uncomp_size,
@@ -1646,7 +1646,8 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                             }
                         }
                         METHOD_DEFLATE => {
-                            if entry.uncomp_size <= 32 * 1024 * 1024 {
+                            let fast_deflate_cap = ((sched.ram_limit_mb as u64).saturating_mul(1024 * 1024) / 2).clamp(32 * 1024 * 1024, 128 * 1024 * 1024);
+                            if entry.uncomp_size <= fast_deflate_cap {
                                 let target_len = entry.uncomp_size as usize;
                                 if scratch.len() < target_len {
                                     scratch.resize(target_len, 0);
@@ -1915,7 +1916,7 @@ pub fn test_zip(path: &Path, password: &str, profile: ResourceProfile, progress:
                 let crc_res: Result<u32> = match e.method {
                     METHOD_STORED => Ok(crc32_fast(payload)),
                     METHOD_DEFLATE => (|| -> Result<u32> {
-                        if e.uncomp_size <= 32 * 1024 * 1024 {
+                        if e.uncomp_size <= 128 * 1024 * 1024 {
                             let target_len = e.uncomp_size as usize;
                             if scratch.len() < target_len { scratch.resize(target_len, 0); }
                             TL_DECOMPRESSOR.with(|d| {
@@ -2289,3 +2290,130 @@ pub fn join_split_volumes(first_part: &Path, output_path: &Path) -> Result<u64> 
 }
 
 pub use crate::engine::scheduler::ResourceProfile;
+
+/// Fast single-mmap parallel filename & full-text content search inside an unencrypted ZIP.
+#[allow(clippy::too_many_arguments)]
+pub fn search_zip_content(
+    path: &Path,
+    query: &str,
+    case_sensitive: bool,
+    search_content: bool,
+    ext_filter: &str,
+    min_size: u64,
+    max_size: u64,
+    max_hits: usize,
+) -> Result<crate::models::ArchiveSearchReport> {
+    use std::sync::atomic::AtomicBool;
+    let t0 = Instant::now();
+    let f = File::open(path)?;
+    let mmap = unsafe { Mmap::map(&f)? };
+    let (entries, _) = parse_zip_cd(&mmap, None)?;
+    if entries.iter().any(|e| e.encrypted) {
+        return Err(anyhow!("Encrypted ZIP requires password fallback"));
+    }
+    let needle = if case_sensitive { query.to_string() } else { query.to_lowercase() };
+    let ext_want = ext_filter.trim().trim_start_matches('.').to_ascii_lowercase();
+    let limit = max_hits.clamp(1, 500);
+    let hits_mutex = std::sync::Mutex::new(Vec::<crate::models::ArchiveSearchHit>::new());
+    let truncated = AtomicBool::new(false);
+    let scanned = AtomicUsize::new(0);
+    const MAX_TEXT_SCAN: u64 = 8 * 1024 * 1024;
+
+    entries.par_iter().for_each_init(
+        || Vec::<u8>::with_capacity(64 * 1024),
+        |scratch, e| {
+            if e.is_dir || truncated.load(Ordering::Relaxed) {
+                return;
+            }
+            if e.uncomp_size < min_size || (max_size > 0 && e.uncomp_size > max_size) {
+                return;
+            }
+            let norm = normalize_archive_name(&e.name);
+            if !ext_want.is_empty() {
+                let fe = Path::new(&norm).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                if fe != ext_want {
+                    return;
+                }
+            }
+            scanned.fetch_add(1, Ordering::Relaxed);
+            let name_cmp = if case_sensitive { norm.clone() } else { norm.to_lowercase() };
+            let mut matched_name = false;
+            if !needle.is_empty() && name_cmp.contains(&needle) {
+                matched_name = true;
+                if let Ok(mut g) = hits_mutex.lock() {
+                    if g.len() < limit {
+                        g.push(crate::models::ArchiveSearchHit {
+                            path: norm.clone(),
+                            match_kind: "name".to_string(),
+                            size: e.uncomp_size,
+                            line: 0,
+                            snippet: String::new(),
+                        });
+                    } else {
+                        truncated.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            }
+            if !search_content || needle.is_empty() || matched_name || e.uncomp_size == 0 || e.uncomp_size > MAX_TEXT_SCAN {
+                return;
+            }
+            let Some(payload) = locate_payload(&mmap, e.local_offset, e.comp_size) else { return };
+            let slice: &[u8] = match e.method {
+                METHOD_STORED => payload,
+                METHOD_DEFLATE => {
+                    let tlen = e.uncomp_size as usize;
+                    if scratch.len() < tlen { scratch.resize(tlen, 0); }
+                    let ok = TL_DECOMPRESSOR.with(|d| d.borrow_mut().deflate_decompress(payload, &mut scratch[..tlen])).is_ok();
+                    if !ok { return; }
+                    &scratch[..tlen]
+                }
+                METHOD_ZSTD => {
+                    if let Ok(dec) = zstd::bulk::decompress(payload, e.uncomp_size as usize) {
+                        scratch.clear();
+                        scratch.extend_from_slice(&dec);
+                        &scratch[..]
+                    } else {
+                        return;
+                    }
+                }
+                _ => return,
+            };
+            let probe = &slice[..slice.len().min(1024)];
+            if probe.contains(&0) {
+                return;
+            }
+            let text = String::from_utf8_lossy(slice);
+            for (li, line) in text.lines().enumerate() {
+                let hay = if case_sensitive { std::borrow::Cow::Borrowed(line) } else { std::borrow::Cow::Owned(line.to_lowercase()) };
+                if hay.contains(&needle) {
+                    let snippet: String = line.trim().chars().take(160).collect();
+                    if let Ok(mut g) = hits_mutex.lock() {
+                        if g.len() < limit {
+                            g.push(crate::models::ArchiveSearchHit {
+                                path: norm.clone(),
+                                match_kind: "content".to_string(),
+                                size: e.uncomp_size,
+                                line: li + 1,
+                                snippet,
+                            });
+                        } else {
+                            truncated.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    break;
+                }
+            }
+        },
+    );
+
+    let mut hits = hits_mutex.into_inner().unwrap_or_default();
+    hits.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(crate::models::ArchiveSearchReport {
+        query: query.to_string(),
+        scanned_files: scanned.load(Ordering::Relaxed),
+        hits,
+        truncated: truncated.load(Ordering::Relaxed),
+        elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+    })
+}

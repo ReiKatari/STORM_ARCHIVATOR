@@ -420,3 +420,74 @@ fn formats_asar_pak_iso_compare_analyze() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn parallel_gzip_tar_gz_and_7z_interop() {
+    use storm_archivator_core::engine::gzip_fast::compress_file_gzip_parallel;
+    use storm_archivator_core::engine::scheduler::{ResourceProfile, SchedulerConfig};
+    use std::io::Read;
+
+    let base = make_temp_dir("pgzip");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    let big = src.join("stream_6mb.log");
+    let line = b"[2026-12-25] STORM ARCHIVATOR parallel RFC-1952 GZIP verification line 0123456789ABCDEF\n";
+    let mut payload = Vec::with_capacity(6 * 1024 * 1024 + 256);
+    while payload.len() < 6 * 1024 * 1024 {
+        payload.extend_from_slice(line);
+    }
+    fs::write(&big, &payload).unwrap();
+    let exp_sha = sha256_file(&big);
+
+    // 1. Standalone .gz parallel compression -> flate2 GzDecoder + 7z t
+    let gz_out = base.join("stream.gz");
+    let sched = SchedulerConfig::from_profile(ResourceProfile::Turbo, 0, 256);
+    compress_file_gzip_parallel(&big, &gz_out, 2, sched, true, Arc::new(NoopProgress)).unwrap();
+    let mut dec = flate2::read::GzDecoder::new(fs::File::open(&gz_out).unwrap());
+    let mut restored = Vec::new();
+    dec.read_to_end(&mut restored).unwrap();
+    assert_eq!(restored, payload);
+    let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+    if sevenz.exists() {
+        let st = Command::new(sevenz).args(["t", gz_out.to_str().unwrap()]).status().unwrap();
+        assert!(st.success(), "7z t failed on parallel .gz");
+    }
+
+    // 2. Parallel .tar.gz pack + optimized TAR extract roundtrip
+    let tgz = base.join("bundle.tar.gz");
+    pack_archive(&default_pack(&src, &tgz, "tar.gz"), Arc::new(NoopProgress)).unwrap();
+    if sevenz.exists() {
+        let st = Command::new(sevenz).args(["t", tgz.to_str().unwrap()]).status().unwrap();
+        assert!(st.success(), "7z t failed on parallel .tar.gz");
+    }
+    let ext = base.join("ext");
+    extract_archive(&default_extract(&tgz, &ext), Arc::new(NoopProgress)).unwrap();
+    assert_eq!(sha256_file(&ext.join("stream_6mb.log")), exp_sha);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn archive_content_search_and_tar_extract() {
+    use storm_archivator_core::engine::tools::search_archive_content;
+
+    let base = make_temp_dir("search_zip");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("nested")).unwrap();
+    fs::write(src.join("nested/alpha.txt"), "hello world\nUNIQUE_STORM_TOKEN_987\nbye").unwrap();
+    fs::write(src.join("nested/beta.bin"), vec![0u8, 1, 2, 0, 3, 4]).unwrap();
+
+    let z = base.join("docs.zip");
+    pack_archive(&default_pack(&src, &z, "zip"), Arc::new(NoopProgress)).unwrap();
+
+    let rep = search_archive_content(&z, "unique_storm_token_987", false, true, "", 0, 0, "", 50).unwrap();
+    assert_eq!(rep.hits.len(), 1);
+    assert_eq!(rep.hits[0].match_kind, "content");
+    assert_eq!(rep.hits[0].line, 2);
+    assert!(rep.hits[0].path.ends_with("alpha.txt"));
+
+    let name_rep = search_archive_content(&z, "beta", false, false, "bin", 0, 0, "", 50).unwrap();
+    assert_eq!(name_rep.hits.len(), 1);
+    assert_eq!(name_rep.hits[0].match_kind, "name");
+
+    let _ = fs::remove_dir_all(&base);
+}

@@ -46,6 +46,9 @@
         <button class="tb-icon-btn" id="btnTopFormats" type="button" data-i18n-title="btn_formats_matrix" data-i18n-aria="btn_formats_matrix">
           <svg viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
         </button>
+        <button class="tb-icon-btn" id="btnOpenGuide" type="button" data-i18n-title="tip_guide" data-i18n-aria="tip_guide">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </button>
         <button class="tb-icon-btn" id="btnTopSettings" type="button" data-i18n-title="settings_title" data-i18n-aria="settings_title">
           <svg viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.1H21a2 2 0 1 1 0 4h-.09c-.65.08-1.16.5-1.51 1.1z"/></svg>
         </button>
@@ -102,8 +105,8 @@
           <span data-i18n="nav_bench">Speed Benchmark</span>
         </button>
         <button class="nav-pill" data-view="guide" type="button">
-          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
-          <span data-i18n="nav_guide">Guide</span>
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>
+          <span data-i18n="nav_guide">Инструкция</span>
         </button>
 
         <!-- Canonical Sidebar Telemetry Card (Law 58) -->
@@ -132,6 +135,8 @@
               <button class="btn-3d sm hidden" id="btnTestArch" type="button" data-i18n="btn_test">Test CRC</button>
               <button class="btn-3d sm hidden" id="btnAnalyzeArch" type="button" data-i18n="btn_analyze">Analyze</button>
               <button class="btn-3d sm hidden" id="btnScanArch" type="button" data-i18n="btn_scan_av">Scan AV</button>
+              <button class="btn-3d sm hidden" id="btnSearchArch" type="button" data-i18n="btn_search_arch">Search</button>
+              <button class="btn-3d sm hidden" id="btnExportList" type="button" data-i18n="btn_export_list">Export</button>
               <button class="btn-3d sm hidden" id="btnCommentArch" type="button" data-i18n="btn_comment">Comment</button>
               <button class="btn-3d sm hidden" id="btnRenameEntry" type="button" data-i18n="btn_rename">Rename</button>
               <button class="btn-3d sm hidden" id="btnAddEntry" type="button" data-i18n="btn_add_files">Add Files</button>
@@ -161,7 +166,8 @@
 
             <div class="toolbar" style="justify-content:space-between;">
               <div class="toolbar">
-                <input class="storm-input" id="expSearch" style="width:240px;" data-i18n-ph="ph_filter" />
+                <input class="storm-input" id="expSearch" style="width:210px;" data-i18n-ph="ph_filter" />
+                <button class="btn-3d sm" id="btnToggleTree" type="button" data-i18n="btn_tree_view">Tree</button>
                 <div class="breadcrumbs" id="expCrumbs"></div>
               </div>
               <div class="toolbar">
@@ -176,13 +182,13 @@
                 <table class="storm-table">
                   <thead>
                     <tr>
-                      <th data-i18n="col_name">NAME</th>
-                      <th data-i18n="col_size">SIZE</th>
-                      <th data-i18n="col_packed">PACKED</th>
-                      <th data-i18n="col_ratio">RATIO</th>
-                      <th data-i18n="col_method">METHOD</th>
-                      <th data-i18n="col_mod">MODIFIED</th>
-                      <th data-i18n="col_crc">CRC32</th>
+                      <th data-sort="name" data-i18n="col_name">NAME</th>
+                      <th data-sort="size" data-i18n="col_size">SIZE</th>
+                      <th data-sort="packed" data-i18n="col_packed">PACKED</th>
+                      <th data-sort="ratio" data-i18n="col_ratio">RATIO</th>
+                      <th data-sort="method" data-i18n="col_method">METHOD</th>
+                      <th data-sort="modified" data-i18n="col_mod">MODIFIED</th>
+                      <th data-sort="crc32" data-i18n="col_crc">CRC32</th>
                     </tr>
                   </thead>
                   <tbody id="expTableBody"></tbody>
@@ -376,7 +382,8 @@
                 <button class="btn-3d primary sm" id="btnCalcHash" type="button" data-i18n="btn_calc_hash">Compute</button>
                 <button class="btn-3d sm" id="btnCopyHash" type="button" data-i18n="btn_copy">Copy</button>
               </div>
-              <div class="preview-body mono" id="hashOutput" style="min-height:138px;">-</div>
+              <div id="hashVerifyStatus" style="min-height:20px;"></div>
+              <div class="preview-body mono" id="hashOutput" style="min-height:118px;">-</div>
             </div>
             <div class="card" style="display:flex;flex-direction:column;gap:9px;">
               <strong data-i18n="repair_title">ZIP Recovery and Repair</strong>
@@ -395,6 +402,23 @@
               <div style="display:flex;gap:6px;">
                 <button class="btn-3d sm" id="btnSplitNow" type="button" data-i18n="btn_split">Split</button>
                 <button class="btn-3d sm" id="btnJoinNow" type="button" data-i18n="btn_join">Join</button>
+              </div>
+            </div>
+
+            <!-- Batch Multi-Archive Extractor -->
+            <div class="card" style="grid-column:1 / -1;display:flex;flex-direction:column;gap:9px;">
+              <strong data-i18n="batch_ext_title">Batch Multi-Archive Extractor</strong>
+              <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;">
+                <textarea class="storm-input mono" id="batchExtPaths" style="flex:1;min-width:260px;height:66px;padding:8px;" data-i18n-ph="ph_batch_ext_paths"></textarea>
+                <button class="btn-3d sm" id="btnPickBatchExt" type="button">...</button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input class="storm-input mono" id="batchExtOutDir" style="flex:1;min-width:220px;" data-i18n-ph="ph_out_dir" />
+                <button class="btn-3d sm" id="btnPickBatchExtOut" type="button">...</button>
+                <label class="storm-check"><input type="checkbox" id="chkBatchSmart" checked /><span class="box"></span><span data-i18n="btn_smart_extract">Smart Extract</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkBatchVault" checked /><span class="box"></span><span data-i18n="opt_auto_vault">Auto-Vault</span></label>
+                <label class="storm-check"><input type="checkbox" id="chkBatchDel" /><span class="box"></span><span data-i18n="opt_del_src">Delete after</span></label>
+                <button class="btn-3d emerald sm" id="btnStartBatchExt" type="button" data-i18n="btn_batch_ext_go">Extract All</button>
               </div>
             </div>
 
@@ -465,15 +489,9 @@
           </div>
         </section>
 
-        <!-- 7. Guide -->
+        <!-- 7. Canonical Interactive Guide (Laws 46 & 59) -->
         <section class="view-pane hidden" id="view-guide">
-          <div class="view-header">
-            <div>
-              <div class="view-title" data-i18n="guide_title">Interactive Guide</div>
-              <div class="view-sub" data-i18n="guide_sub">Master STORM ARCHIVATOR in seconds</div>
-            </div>
-          </div>
-          <div class="guide-grid" id="guideGrid"></div>
+          <div id="guideViewRoot" style="height:100%;min-height:0;"></div>
         </section>
       </main>
     </div>
@@ -616,7 +634,7 @@
             <img src="/icon.png" style="width:64px;height:64px;border-radius:14px;flex-shrink:0;" alt="STORM ARCHIVATOR" />
             <div style="flex:1;min-width:0;">
               <div style="font-size:20px;font-weight:900;"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
-              <div class="tabular" style="font-size:12px;color:var(--muted);margin-top:2px;" id="aboutVersion">1.1.0</div>
+              <div class="tabular" style="font-size:12px;color:var(--muted);margin-top:2px;" id="aboutVersion">1.2.0</div>
               <p style="font-size:12.5px;color:var(--muted);margin-top:4px;" data-i18n="about_desc"></p>
             </div>
             <button class="btn-3d primary" id="btnCheckUpdates" type="button" data-i18n="btn_check_upd">Check Updates</button>
@@ -659,7 +677,7 @@
         <div class="storm-upd-ver-card">
           <div class="storm-upd-ver-col">
             <span class="storm-upd-kicker" data-i18n="upd_current">CURRENT</span>
-            <strong class="storm-upd-ver tabular" id="updCurVer">1.1.0</strong>
+            <strong class="storm-upd-ver tabular" id="updCurVer">1.2.0</strong>
           </div>
           <div class="storm-upd-arrow">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
@@ -742,6 +760,55 @@
       <div class="modal-foot">
         <button class="btn-3d primary" id="btnRenameSave" type="button" data-i18n="btn_save">Save</button>
         <button class="btn-3d" id="btnRenameClose" type="button" data-i18n="btn_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Search Inside Archive Modal -->
+  <div class="modal-backdrop hidden" id="searchBackdrop">
+    <div class="modal-card" style="width:760px;height:560px;">
+      <div class="modal-head"><h3 data-i18n="search_arch_title">Search Inside Archive</h3></div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input class="storm-input" id="archSrchQuery" style="flex:1;min-width:200px;" data-i18n-ph="ph_search_query" />
+          <input class="storm-input mono" id="archSrchExt" style="width:90px;" data-i18n-ph="ph_ext_filter" />
+          <button class="btn-3d primary sm" id="btnRunArchSearch" type="button" data-i18n="btn_search_arch">Search</button>
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+          <label class="storm-check"><input type="checkbox" id="chkSrchContent" checked /><span class="box"></span><span data-i18n="opt_search_content">Full-text content</span></label>
+          <label class="storm-check"><input type="checkbox" id="chkSrchCase" /><span class="box"></span><span data-i18n="opt_case_sens">Case sensitive</span></label>
+          <span class="mono" id="archSrchMeta" style="font-size:11.5px;color:var(--muted);"></span>
+        </div>
+        <div class="table-wrap" style="flex:1;min-height:0;">
+          <table class="storm-table">
+            <thead>
+              <tr>
+                <th data-i18n="col_match">TYPE</th>
+                <th data-i18n="col_name">NAME</th>
+                <th data-i18n="col_snippet">MATCH</th>
+              </tr>
+            </thead>
+            <tbody id="archSrchBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-3d primary" id="btnSearchClose" type="button" data-i18n="btn_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export File List Modal -->
+  <div class="modal-backdrop hidden" id="exportBackdrop">
+    <div class="modal-card" style="width:420px;">
+      <div class="modal-head"><h3 data-i18n="export_list_title">Export File List</h3></div>
+      <div class="modal-body" style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+        <button class="btn-3d primary" id="btnExpCsv" type="button">CSV</button>
+        <button class="btn-3d primary" id="btnExpJson" type="button">JSON</button>
+        <button class="btn-3d primary" id="btnExpTxt" type="button">TXT</button>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-3d" id="btnExportClose" type="button" data-i18n="btn_close">Close</button>
       </div>
     </div>
   </div>

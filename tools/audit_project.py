@@ -91,7 +91,7 @@ def check_i18n() -> list[str]:
         guide = (ROOT / "ui" / "guide.js").read_text(encoding="utf-8")
         used = set(re.findall(r'data-i18n(?:-(?:ph|title|aria))?="([^"]+)"', html))
         used |= set(re.findall(r'\bt\("([a-z0-9_]+)"\)', app + "\n" + charts))
-        used |= set(re.findall(r'(?:titleKey|descKey):\s*"([^"]+)"', guide))
+        used |= set(re.findall(r'(?:titleKey|descKey|jumpKey|tKey|dKey):\s*"([^"]+)"', guide))
         en_raw = subprocess.run(
             ["node", "-e",
              "const fs=require('fs'),vm=require('vm');const code=fs.readFileSync(process.argv[1],'utf8');"
@@ -133,17 +133,53 @@ def check_version_parity() -> list[str]:
     return issues
 
 
+
+
+def check_canonical_ui_rules() -> list[str]:
+    issues = []
+    app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+    for th in ("MIDNIGHT", "NIGHT", "DARK", "DAY", "FANTASY", "CYBERPUNK", "WARHAMMER 40K", "ELEMENTAL", "STORM"):
+        if f'name: "{th}"' not in app_js:
+            issues.append(f"ui/app.js missing canonical English theme name: {th}")
+    if "t(th.labelKey)" in app_js:
+        issues.append("ui/app.js must NOT translate theme names via t(th.labelKey) (Law 59)")
+
+    guide_js = (ROOT / "ui" / "guide.js").read_text(encoding="utf-8")
+    for marker in ("guide-shell", "guide-pin", "guide-box", "guide-step-card", "guide-tabs"):
+        if marker not in guide_js:
+            issues.append(f"ui/guide.js missing canonical interactive marker: {marker} (Law 46)")
+
+    i18n_js = (ROOT / "ui" / "i18n.js").read_text(encoding="utf-8")
+    import json, subprocess
+    res = subprocess.run(
+        ["node", "-e",
+         "const fs=require('fs'),vm=require('vm');const code=fs.readFileSync(process.argv[1],'utf8');"
+         "const ctx={window:{},document:{documentElement:{},querySelectorAll:()=>[]}};"
+         "vm.runInNewContext(code.replace('const PACKS = {', 'const PACKS = window.__PACKS = {'),ctx);"
+         "console.log(JSON.stringify({ru_nav:ctx.window.__PACKS.ru.nav_guide,ru_title:ctx.window.__PACKS.ru.guide_title}));",
+         str(ROOT / "ui" / "i18n.js")],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        d = json.loads(res.stdout)
+        if d.get("ru_nav") != "Инструкция":
+            issues.append(f"Russian nav_guide must be 'Инструкция', got {d.get('ru_nav')!r} (Law 46)")
+        if "Руководств" in str(d.get("ru_title", "")):
+            issues.append(f"Russian guide_title must not use 'Руководство': {d.get('ru_title')!r}")
+    return issues
+
 def main() -> None:
     issues = []
     issues.extend(check_dashes())
     issues.extend(check_readme())
     issues.extend(check_i18n())
     issues.extend(check_version_parity())
+    issues.extend(check_canonical_ui_rules())
     if issues:
         for i in issues:
             print("[FAIL]", i)
         sys.exit(1)
-    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK.")
+    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK, EN themes & canonical Guide OK.")
 
 
 if __name__ == "__main__":

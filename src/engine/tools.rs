@@ -504,3 +504,89 @@ pub fn scan_archive_defender(path: &Path) -> serde_json::Value {
         Err(e) => serde_json::json!({ "status": "unavailable", "details": e.to_string() }),
     }
 }
+
+/// Search filenames and optionally full text content inside any supported archive.
+#[allow(clippy::too_many_arguments)]
+pub fn search_archive_content(
+    path: &Path,
+    query: &str,
+    case_sensitive: bool,
+    search_content: bool,
+    ext_filter: &str,
+    min_size: u64,
+    max_size: u64,
+    password: &str,
+    max_hits: usize,
+) -> Result<crate::models::ArchiveSearchReport> {
+    use crate::engine::codecs::{list_archive, preview_entry};
+    use crate::engine::entropy::{detect_format, ArchiveFormat};
+    use crate::engine::zip_fast::search_zip_content;
+
+    if password.is_empty() && detect_format(path) == ArchiveFormat::Zip {
+        if let Ok(rep) = search_zip_content(path, query, case_sensitive, search_content, ext_filter, min_size, max_size, max_hits) {
+            return Ok(rep);
+        }
+    }
+
+    let t0 = Instant::now();
+    let info = list_archive(path, None, password)?;
+    let needle = if case_sensitive { query.to_string() } else { query.to_lowercase() };
+    let ext_want = ext_filter.trim().trim_start_matches('.').to_ascii_lowercase();
+    let limit = max_hits.clamp(1, 500);
+    let mut hits = Vec::new();
+    let mut scanned = 0usize;
+    let mut truncated = false;
+
+    for e in info.entries {
+        if e.is_dir { continue; }
+        if e.size < min_size || (max_size > 0 && e.size > max_size) { continue; }
+        if !ext_want.is_empty() {
+            let fe = Path::new(&e.path).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            if fe != ext_want { continue; }
+        }
+        scanned += 1;
+        let cmp = if case_sensitive { e.path.clone() } else { e.path.to_lowercase() };
+        let mut hit_name = false;
+        if !needle.is_empty() && cmp.contains(&needle) {
+            hit_name = true;
+            hits.push(crate::models::ArchiveSearchHit {
+                path: e.path.clone(),
+                match_kind: "name".to_string(),
+                size: e.size,
+                line: 0,
+                snippet: String::new(),
+            });
+            if hits.len() >= limit { truncated = true; break; }
+        }
+        if search_content && !needle.is_empty() && !hit_name && e.size > 0 && e.size <= 2 * 1024 * 1024 {
+            if let Ok(prev) = preview_entry(path, &e.path, password, None) {
+                if prev.kind == "text" {
+                    for (li, line) in prev.content.lines().enumerate() {
+                        let hay = if case_sensitive { std::borrow::Cow::Borrowed(line) } else { std::borrow::Cow::Owned(line.to_lowercase()) };
+                        if hay.contains(&needle) {
+                            let snippet: String = line.trim().chars().take(160).collect();
+                            hits.push(crate::models::ArchiveSearchHit {
+                                path: e.path.clone(),
+                                match_kind: "content".to_string(),
+                                size: e.size,
+                                line: li + 1,
+                                snippet,
+                            });
+                            if hits.len() >= limit { truncated = true; }
+                            break;
+                        }
+                    }
+                    if truncated { break; }
+                }
+            }
+        }
+    }
+
+    Ok(crate::models::ArchiveSearchReport {
+        query: query.to_string(),
+        scanned_files: scanned,
+        hits,
+        truncated,
+        elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+    })
+}

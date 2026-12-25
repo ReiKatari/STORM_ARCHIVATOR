@@ -3,15 +3,15 @@
   "use strict";
 
   const THEMES = [
-    { id: "midnight", swatch: "#141026", labelKey: "theme_midnight" },
-    { id: "night", swatch: "#000000", labelKey: "theme_night" },
-    { id: "dark", swatch: "#1a1e26", labelKey: "theme_dark" },
-    { id: "day", swatch: "#f1f5f9", labelKey: "theme_day" },
-    { id: "fantasy", swatch: "#3d2853", labelKey: "theme_fantasy" },
-    { id: "cyberpunk", swatch: "#fcee09", labelKey: "theme_cyberpunk" },
-    { id: "warhammer", swatch: "#ca8a04", labelKey: "theme_warhammer" },
-    { id: "elemental", swatch: "#0ea5e9", labelKey: "theme_elemental" },
-    { id: "storm", swatch: "#8b5cf6", labelKey: "theme_storm" },
+    { id: "midnight",  name: "MIDNIGHT",      swatch: "#141026" },
+    { id: "night",     name: "NIGHT",         swatch: "#000000" },
+    { id: "dark",      name: "DARK",          swatch: "#141416" },
+    { id: "day",       name: "DAY",           swatch: "#F5F7FB" },
+    { id: "fantasy",   name: "FANTASY",       swatch: "#281936" },
+    { id: "cyberpunk", name: "CYBERPUNK",     swatch: "#171029" },
+    { id: "warhammer", name: "WARHAMMER 40K", swatch: "#211E1D" },
+    { id: "elemental", name: "ELEMENTAL",     swatch: "#14242B" },
+    { id: "storm",     name: "STORM",         swatch: "#182342" },
   ];
 
   const ACCENTS = [
@@ -43,6 +43,9 @@
     formatCatalog: [],
     assocSelected: new Set(),
     archive: null,
+    treeMode: true,
+    sortCol: "name",
+    sortDir: 1,
     archiveDir: "",
     selectedEntries: new Set(),
     packSources: [],
@@ -366,6 +369,8 @@
       renderJobs();
     } else if (name === "benchmark") {
       window.StormCharts.drawBenchmarkBars($("benchChart"), state.benchRows);
+    } else if (name === "guide") {
+      renderGuide();
     }
   }
   window.__stormSwitchView = switchView;
@@ -404,7 +409,7 @@
       $("expLoaded").style.display = "flex";
       renderArchiveHeaderStats();
 
-      ["btnExtractSmart", "btnExtractTo", "btnTestArch", "btnAnalyzeArch", "btnScanArch"].forEach((id) => $(id).classList.remove("hidden"));
+      ["btnExtractSmart", "btnExtractTo", "btnTestArch", "btnAnalyzeArch", "btnScanArch", "btnSearchArch", "btnExportList"].forEach((id) => $(id).classList.remove("hidden"));
       ["btnCommentArch", "btnRenameEntry", "btnAddEntry", "btnDelEntry"].forEach((id) => $(id).classList.toggle("hidden", !info.supports_write || info.format !== "zip"));
       renderArchiveEntries();
       renderFooter();
@@ -447,16 +452,87 @@
     if (!body) return;
     body.innerHTML = "";
     if (!state.archive) return;
+
+    // Update sort header indicators
+    document.querySelectorAll("#view-explorer th[data-sort]").forEach((th) => {
+      const key = th.dataset.sort;
+      const base = t(th.dataset.i18n || "") || key.toUpperCase();
+      th.textContent = state.sortCol === key ? `${base} ${state.sortDir === 1 ? "▲" : "▼"}` : base;
+    });
+    const tb = $("btnToggleTree");
+    if (tb) tb.textContent = t(state.treeMode ? "btn_flat_view" : "btn_tree_view");
+
     const q = ($("expSearch").value || "").trim().toLowerCase();
     const prefix = state.archiveDir ? state.archiveDir + "/" : "";
-    const filtered = state.archive.entries
-      .filter((e) => {
+    let rows = [];
+
+    if (!q && state.treeMode) {
+      const dirsSeen = new Set();
+      state.archive.entries.forEach((e) => {
+        if (prefix && !e.path.startsWith(prefix)) return;
+        const rest = (prefix ? e.path.slice(prefix.length) : e.path).replace(/^\/+/, "");
+        if (!rest) return;
+        const slash = rest.indexOf("/");
+        if (slash >= 0) {
+          const dName = rest.slice(0, slash);
+          const dPath = prefix + dName;
+          if (!dirsSeen.has(dPath)) {
+            dirsSeen.add(dPath);
+            rows.push({ is_dir: true, name: dName, path: dPath, size: 0, packed_size: 0, ratio: 0, method: "DIR", modified: "-", crc32: 0, encrypted: false, virtualDir: true });
+          }
+        } else if (e.is_dir) {
+          const dName = rest.replace(/\/+$/, "");
+          const dPath = prefix + dName;
+          if (dName && !dirsSeen.has(dPath)) {
+            dirsSeen.add(dPath);
+            rows.push(Object.assign({}, e, { name: dName, path: dPath }));
+          }
+        } else {
+          rows.push(e);
+        }
+      });
+    } else {
+      rows = state.archive.entries.filter((e) => {
         if (q) return e.path.toLowerCase().includes(q);
         if (!prefix) return true;
         return e.path.startsWith(prefix);
-      })
-      .slice(0, 1500);
+      });
+    }
 
+    const col = state.sortCol || "name";
+    const dir = state.sortDir || 1;
+    rows.sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let cmp = 0;
+      if (col === "size") cmp = (a.size || 0) - (b.size || 0);
+      else if (col === "packed") cmp = (a.packed_size || 0) - (b.packed_size || 0);
+      else if (col === "ratio") cmp = (a.ratio || 0) - (b.ratio || 0);
+      else if (col === "crc32") cmp = (a.crc32 || 0) - (b.crc32 || 0);
+      else if (col === "method") cmp = String(a.method || "").localeCompare(String(b.method || ""));
+      else if (col === "modified") cmp = String(a.modified || "").localeCompare(String(b.modified || ""));
+      else cmp = String(a.name || a.path || "").localeCompare(String(b.name || b.path || ""));
+      return cmp * dir;
+    });
+
+    if (!q && state.treeMode && state.archiveDir) {
+      const upTr = document.createElement("tr");
+      upTr.innerHTML = `<td colspan="7"><span class="cell-name"><strong>..</strong></span></td>`;
+      upTr.addEventListener("dblclick", () => {
+        const parts = state.archiveDir.split("/").filter(Boolean);
+        parts.pop();
+        state.archiveDir = parts.join("/");
+        renderArchiveEntries();
+      });
+      upTr.addEventListener("click", () => {
+        const parts = state.archiveDir.split("/").filter(Boolean);
+        parts.pop();
+        state.archiveDir = parts.join("/");
+        renderArchiveEntries();
+      });
+      body.appendChild(upTr);
+    }
+
+    const filtered = rows.slice(0, 1500);
     filtered.forEach((e) => {
       const tr = document.createElement("tr");
       if (state.selectedEntries.has(e.path)) tr.classList.add("selected");
@@ -465,7 +541,7 @@
         : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
       const lock = e.encrypted ? ` [${t("tag_encrypted")}]` : "";
       tr.innerHTML = `
-        <td><span class="cell-name">${iconSvg}<span>${escapeHtml(e.path)}${escapeHtml(lock)}</span></span></td>
+        <td><span class="cell-name">${iconSvg}<span>${escapeHtml((!q && state.treeMode) ? (e.name || e.path) : e.path)}${escapeHtml(lock)}</span></span></td>
         <td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td>
         <td class="mono">${e.is_dir ? "-" : fmtBytes(e.packed_size)}</td>
         <td class="mono">${e.is_dir || !e.size ? "-" : e.ratio.toFixed(1) + "%"}</td>
@@ -743,7 +819,7 @@
       const b = document.createElement("button");
       b.type = "button";
       b.className = `theme-chip${state.settings.theme === th.id ? " active" : ""}`;
-      b.innerHTML = `<span class="theme-swatch" style="background:${th.swatch};"></span>${escapeHtml(t(th.labelKey))}`;
+      b.innerHTML = `<span class="theme-swatch" style="background:${th.swatch};"></span>${escapeHtml(th.name)}`;
       b.addEventListener("click", () => {
         saveSettingsPatch({ theme: th.id });
         applyAppearance();
@@ -851,15 +927,9 @@
   }
 
   function renderGuide() {
-    const grid = $("guideGrid");
-    if (!grid || !window.STORM_GUIDE_CARDS) return;
-    grid.innerHTML = "";
-    window.STORM_GUIDE_CARDS.forEach((c) => {
-      const card = document.createElement("div");
-      card.className = "guide-card";
-      card.innerHTML = `<img src="${c.img}" alt="" onerror="this.style.display='none'" /><div class="g-body"><strong>${escapeHtml(t(c.titleKey))}</strong><p style="font-size:12px;color:var(--muted);line-height:1.5;">${escapeHtml(t(c.descKey))}</p></div>`;
-      grid.appendChild(card);
-    });
+    const root = $("guideViewRoot");
+    if (!root || !window.STORM_GUIDE) return;
+    window.STORM_GUIDE.render(root, { t, esc: escapeHtml, switchView, openSettings });
   }
 
   function renderUpdateNotesHtml(raw) {
@@ -929,7 +999,7 @@
   }
 
   function closeTopModal() {
-    const order = ["renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
+    const order = ["exportBackdrop", "searchBackdrop", "renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
     for (const id of order) {
       const el = $(id);
       if (el && !el.classList.contains("hidden")) {
@@ -1068,19 +1138,110 @@
     $("fmtMatrixSearch").oninput = renderFormatsMatrix;
     $("assocSearch").oninput = renderAssocGrid;
     $("btnTopSettings").onclick = openSettings;
+    $("btnOpenGuide").onclick = () => switchView("guide");
+    $("btnToggleTree").onclick = () => { state.treeMode = !state.treeMode; state.archiveDir = ""; renderArchiveEntries(); };
+    document.querySelectorAll("#view-explorer th[data-sort]").forEach((th) => {
+      th.onclick = () => {
+        const key = th.dataset.sort;
+        if (state.sortCol === key) state.sortDir *= -1;
+        else { state.sortCol = key; state.sortDir = 1; }
+        renderArchiveEntries();
+      };
+    });
+    $("btnSearchArch").onclick = () => {
+      if (!state.archive) return;
+      $("archSrchBody").innerHTML = "";
+      $("archSrchMeta").textContent = "";
+      $("searchBackdrop").classList.remove("hidden");
+      setTimeout(() => $("archSrchQuery").focus(), 50);
+    };
+    $("btnSearchClose").onclick = () => $("searchBackdrop").classList.add("hidden");
+    const runArchSearch = async () => {
+      if (!state.archive) return;
+      const q = $("archSrchQuery").value.trim();
+      if (!q) return;
+      $("archSrchMeta").textContent = t("preview_loading");
+      try {
+        const rep = await api("/api/archive/search", {
+          method: "POST",
+          body: JSON.stringify({
+            path: state.archive.path,
+            query: q,
+            case_sensitive: $("chkSrchCase").checked,
+            search_content: $("chkSrchContent").checked,
+            ext_filter: $("archSrchExt").value.trim(),
+            password: $("expPassword").value || "",
+            max_hits: 200,
+          }),
+        });
+        $("archSrchMeta").textContent = `${rep.hits.length} / ${rep.scanned_files} (${rep.elapsed_ms.toFixed(1)} ${t("unit_ms")})`;
+        const tb = $("archSrchBody");
+        tb.innerHTML = "";
+        rep.hits.forEach((h) => {
+          const tr = document.createElement("tr");
+          const badge = h.match_kind === "content" ? `<span class="pill-tag ok">L${h.line}</span>` : `<span class="pill-tag">${escapeHtml(t("srch_name"))}</span>`;
+          tr.innerHTML = `<td>${badge}</td><td class="mono">${escapeHtml(h.path)}</td><td class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(h.snippet || fmtBytes(h.size))}</td>`;
+          tr.style.cursor = "pointer";
+          tr.onclick = () => {
+            $("searchBackdrop").classList.add("hidden");
+            state.selectedEntries.clear();
+            state.selectedEntries.add(h.path);
+            renderArchiveEntries();
+            loadPreview(h.path);
+          };
+          tb.appendChild(tr);
+        });
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("btnRunArchSearch").onclick = runArchSearch;
+    $("archSrchQuery").onkeydown = (e) => { if (e.key === "Enter") runArchSearch(); };
+
+    const downloadBlob = (filename, mime, content) => {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url; link.download = filename;
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    $("btnExportList").onclick = () => state.archive && $("exportBackdrop").classList.remove("hidden");
+    $("btnExportClose").onclick = () => $("exportBackdrop").classList.add("hidden");
+    $("btnExpCsv").onclick = () => {
+      if (!state.archive) return;
+      const escCsv = (s) => '"' + String(s ?? "").replace(/"/g, '""') + '"';
+      const lines = ["path,size,packed_size,ratio,method,modified,crc32"];
+      state.archive.entries.forEach((e) => lines.push([escCsv(e.path), e.size, e.packed_size, e.ratio.toFixed(2), escCsv(e.method), escCsv(e.modified), e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : ""].join(",")));
+      downloadBlob(`${state.archive.file_name}.csv`, "text/csv;charset=utf-8", lines.join("\n"));
+      $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
+    };
+    $("btnExpJson").onclick = () => {
+      if (!state.archive) return;
+      downloadBlob(`${state.archive.file_name}.json`, "application/json;charset=utf-8", JSON.stringify(state.archive.entries, null, 2));
+      $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
+    };
+    $("btnExpTxt").onclick = () => {
+      if (!state.archive) return;
+      const lines = state.archive.entries.map((e) => `${e.is_dir ? "[DIR]" : fmtBytes(e.size).padStart(10)}  ${e.path}`);
+      downloadBlob(`${state.archive.file_name}.txt`, "text/plain;charset=utf-8", lines.join("\n"));
+      $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
+    };
     $("btnUpdatePill").onclick = () => { if (state.updateInfo) showUpdateModal(state.updateInfo); };
     $("btnSettingsClose").onclick = () => { persistSettingsModalSize(); $("settingsBackdrop").classList.add("hidden"); };
 
-    ["settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop"].forEach((id) => {
+    ["settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop", "searchBackdrop", "exportBackdrop"].forEach((id) => {
       $(id).addEventListener("pointerdown", (e) => {
         if (e.target === $(id)) closeTopModal();
       });
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") closeTopModal();
+      else if (e.key === "F1") { e.preventDefault(); switchView("guide"); }
       else if (e.ctrlKey && e.key.toLowerCase() === "b") { e.preventDefault(); toggleSidebar(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "f" && state.curView === "explorer" && state.archive) { e.preventDefault(); $("btnSearchArch").click(); }
       else if (e.key === "F2" && state.curView === "explorer" && state.archive && state.selectedEntries.size === 1) {
         $("btnRenameEntry").click();
+      } else if (state.curView === "guide" && window.STORM_GUIDE && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        window.STORM_GUIDE.step(e.key === "ArrowRight" ? 1 : -1, { t, esc: escapeHtml, switchView, openSettings });
       }
     });
 
@@ -1265,6 +1426,26 @@
     bindPick("btnPickSplit", "splitSrcPath");
     bindPick("btnPickCmpA", "cmpPathA");
     bindPick("btnPickCmpB", "cmpPathB");
+    bindPick("btnPickBatchExt", "batchExtPaths");
+    bindPick("btnPickBatchExtOut", "batchExtOutDir");
+    $("btnStartBatchExt").onclick = async () => {
+      const archives = ($("batchExtPaths").value || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const destDir = ($("batchExtOutDir").value || "").trim();
+      if (!archives.length || !destDir) return toast(t("msg_conv_need"), "err");
+      await api("/api/batch/extract", {
+        method: "POST",
+        body: JSON.stringify({
+          archives,
+          dest_dir: destDir,
+          smart_extract: $("chkBatchSmart").checked,
+          auto_vault: $("chkBatchVault").checked,
+          delete_after: $("chkBatchDel").checked,
+          profile: state.settings.resource_profile || "balanced",
+        }),
+      });
+      switchView("tasks");
+      toast(`${t("msg_batch_ext_queued")}: ${archives.length}`);
+    };
 
     $("btnPauseAll").onclick = () => api("/api/jobs/control", { method: "POST", body: JSON.stringify({ action: "pause_all" }) });
     $("btnResumeAll").onclick = () => api("/api/jobs/control", { method: "POST", body: JSON.stringify({ action: "resume_all" }) });
@@ -1285,10 +1466,13 @@
         const txt = `${t("col_size")}: ${fmtBytes(rep.size)} (${rep.speed_mb_s.toFixed(0)} ${t("unit_mbs")})\nCRC32:   ${rep.crc32}\nMD5:     ${rep.md5}\nSHA-1:   ${rep.sha1}\nSHA-256: ${rep.sha256}\nSHA-512: ${rep.sha512}\nBLAKE3:  ${rep.blake3}`;
         $("hashOutput").textContent = txt;
         const verify = ($("hashVerifyVal").value || "").trim().toLowerCase();
+        const badgeBox = $("hashVerifyStatus");
         if (verify) {
-          const hit = [rep.crc32, rep.md5, rep.sha1, rep.sha256, rep.sha512, rep.blake3].some((h) => h.toLowerCase() === verify);
-          toast(hit ? t("msg_hash_match") : t("msg_hash_mismatch"), hit ? "ok" : "err");
-        }
+          const pairs = [["CRC32", rep.crc32], ["MD5", rep.md5], ["SHA-1", rep.sha1], ["SHA-256", rep.sha256], ["SHA-512", rep.sha512], ["BLAKE3", rep.blake3]];
+          const matched = pairs.find(([, h]) => h.toLowerCase() === verify);
+          if (badgeBox) badgeBox.innerHTML = matched ? `<span class="hash-badge ok">${escapeHtml(t("msg_hash_match"))} (${matched[0]})</span>` : `<span class="hash-badge err">${escapeHtml(t("msg_hash_mismatch"))}</span>`;
+          toast(matched ? `${t("msg_hash_match")} (${matched[0]})` : t("msg_hash_mismatch"), matched ? "ok" : "err");
+        } else if (badgeBox) { badgeBox.innerHTML = ""; }
       } catch (e) { toast(e.message, "err"); }
     };
     $("btnCopyHash").onclick = () => {

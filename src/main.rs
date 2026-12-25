@@ -665,7 +665,7 @@ fn main() {
                 UserEvent::PickFileForInput(target_id) => {
                     let p2 = proxy.clone();
                     std::thread::spawn(move || {
-                        if target_id == "convOutDir" {
+                        if target_id == "convOutDir" || target_id == "batchExtOutDir" {
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 let s = folder.to_string_lossy().to_string();
                                 let _ = p2.send_event(UserEvent::EvalJs(format!(
@@ -674,7 +674,7 @@ fn main() {
                                     js_escape_json(&json!(s))
                                 )));
                             }
-                        } else if target_id == "convPaths" {
+                        } else if target_id == "convPaths" || target_id == "batchExtPaths" {
                             if let Some(files) = rfd::FileDialog::new().pick_files() {
                                 let list: Vec<String> = files.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
                                 let _ = p2.send_event(UserEvent::EvalJs(format!(

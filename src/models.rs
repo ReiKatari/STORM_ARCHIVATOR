@@ -511,3 +511,21 @@ pub struct SystemInfo {
     pub formats_count: usize,
     pub extra: HashMap<String, String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveSearchHit {
+    pub path: String,
+    pub match_kind: String, // "name" | "content"
+    pub size: u64,
+    pub line: usize,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveSearchReport {
+    pub query: String,
+    pub scanned_files: usize,
+    pub hits: Vec<ArchiveSearchHit>,
+    pub truncated: bool,
+    pub elapsed_ms: f64,
+}

@@ -1,6 +1,7 @@
 pub mod codecs;
 pub mod crc_combine;
 pub mod entropy;
+pub mod gzip_fast;
 pub mod jobs;
 pub mod scheduler;
 pub mod security;

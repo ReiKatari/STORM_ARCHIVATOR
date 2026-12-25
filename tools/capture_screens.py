@@ -130,6 +130,20 @@ def main() -> None:
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "settings.png"))
 
+            # Sync fresh base screenshots into assets/guide/ BEFORE capturing guide.png!
+            shutil.copy2(SHOTS / "main_explorer.png", GUIDE / "explorer.png")
+            shutil.copy2(SHOTS / "pack_tasks.png", GUIDE / "pack.png")
+            shutil.copy2(SHOTS / "benchmark.png", GUIDE / "tools.png")
+            shutil.copy2(SHOTS / "settings.png", GUIDE / "settings.png")
+
+            # Close Settings and capture canonical interactive Instructions view (guide.png)
+            page.evaluate("document.getElementById('btnSettingsClose').click()")
+            page.wait_for_timeout(250)
+            page.evaluate("window.__stormSwitchView('guide')")
+            page.wait_for_timeout(500)
+            page.evaluate("document.getElementById('toast-box').innerHTML = '';")
+            page.screenshot(path=str(SHOTS / "guide.png"))
+
             browser.close()
 
         shutil.copy2(SHOTS / "main_explorer.png", GUIDE / "explorer.png")
