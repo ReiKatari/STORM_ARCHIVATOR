@@ -452,7 +452,7 @@
     const stText = busy ? t("status_busy") : t("status_ready");
     $("liveStatusText").textContent = stText;
     $("footState").textContent = stText;
-    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.1"}`;
+    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.2"}`;
 
     let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
     if (active.length > 0) {
@@ -474,7 +474,7 @@
   }
 
   function renderAboutAndSystem() {
-    const ver = state.system.version || "1.3.1";
+    const ver = state.system.version || "1.3.2";
     const modeLbl = state.system.portable ? t("foot_portable") : t("foot_installed");
     const dataDir = state.system.data_dir || "";
     const pathLine = $("sysDataDirLine");
@@ -565,8 +565,8 @@
     const lang = getActiveLang();
     window.STORM_I18N.setLang(lang);
 
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.1"}`;
-    $("aboutVersion").textContent = state.system.version || "1.3.1";
+    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.2"}`;
+    $("aboutVersion").textContent = state.system.version || "1.3.2";
     $("statCores").textContent = String(state.system.logical_cores || "-");
     $("statFormats").textContent = `${state.allExts.length}+`;
     $("statProfile").textContent = profileLabel(s.resource_profile || "balanced");

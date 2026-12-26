@@ -48,6 +48,7 @@ enum CmdKind {
     Separator,
     PackDialog,
     PackZip,
+    PackRar,
     Pack7z,
     PackZst,
 }
@@ -66,6 +67,7 @@ impl CmdKind {
             CmdKind::PackZip => 0x09,
             CmdKind::Pack7z => 0x0A,
             CmdKind::PackZst => 0x0B,
+            CmdKind::PackRar => 0x0C,
         };
         GUID::from_u128(0x574f524d_4152_4348_8130_53544f524e00 | low)
     }
@@ -93,6 +95,7 @@ struct Labels {
     test: &'static str,
     pack_dialog: &'static str,
     pack_zip: &'static str,
+    pack_rar: &'static str,
     pack_7z: &'static str,
     pack_zst: &'static str,
     pack_to_prefix: &'static str,
@@ -110,6 +113,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Проверить архив",
             pack_dialog: "Добавить в архив...",
             pack_zip: "Упаковать в .zip (Turbo)",
+            pack_rar: "Упаковать в .rar",
             pack_7z: "Упаковать в .7z",
             pack_zst: "Упаковать в .tar.zst",
             pack_to_prefix: "Упаковать в",
@@ -124,6 +128,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Перевірити архів",
             pack_dialog: "Додати в архів...",
             pack_zip: "Упакувати в .zip (Turbo)",
+            pack_rar: "Упакувати в .rar",
             pack_7z: "Упакувати в .7z",
             pack_zst: "Упакувати в .tar.zst",
             pack_to_prefix: "Упакувати в",
@@ -138,6 +143,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Праверыць архіў",
             pack_dialog: "Дадаць у архіў...",
             pack_zip: "Упакаваць у .zip (Turbo)",
+            pack_rar: "Упакаваць у .rar",
             pack_7z: "Упакаваць у .7z",
             pack_zst: "Упакаваць у .tar.zst",
             pack_to_prefix: "Упакаваць у",
@@ -152,6 +158,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Archiv testen",
             pack_dialog: "Zu Archiv hinzufuegen...",
             pack_zip: "In .zip packen (Turbo)",
+            pack_rar: "In .rar packen",
             pack_7z: "In .7z packen",
             pack_zst: "In .tar.zst packen",
             pack_to_prefix: "Packen in",
@@ -166,6 +173,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Tester l'archive",
             pack_dialog: "Ajouter a l'archive...",
             pack_zip: "Compresser en .zip (Turbo)",
+            pack_rar: "Compresser en .rar",
             pack_7z: "Compresser en .7z",
             pack_zst: "Compresser en .tar.zst",
             pack_to_prefix: "Compresser en",
@@ -180,6 +188,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Comprobar archivo",
             pack_dialog: "Anadir al archivo...",
             pack_zip: "Comprimir en .zip (Turbo)",
+            pack_rar: "Comprimir en .rar",
             pack_7z: "Comprimir en .7z",
             pack_zst: "Comprimir en .tar.zst",
             pack_to_prefix: "Comprimir en",
@@ -194,6 +203,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Verifica archivio",
             pack_dialog: "Aggiungi all'archivio...",
             pack_zip: "Comprimi in .zip (Turbo)",
+            pack_rar: "Comprimi in .rar",
             pack_7z: "Comprimi in .7z",
             pack_zst: "Comprimi in .tar.zst",
             pack_to_prefix: "Comprimi in",
@@ -208,6 +218,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Testar arquivo",
             pack_dialog: "Adicionar ao arquivo...",
             pack_zip: "Compactar em .zip (Turbo)",
+            pack_rar: "Compactar em .rar",
             pack_7z: "Compactar em .7z",
             pack_zst: "Compactar em .tar.zst",
             pack_to_prefix: "Compactar em",
@@ -222,6 +233,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Kiem tra tep nen",
             pack_dialog: "Them vao tep nen...",
             pack_zip: "Nen thanh .zip (Turbo)",
+            pack_rar: "Nen thanh .rar",
             pack_7z: "Nen thanh .7z",
             pack_zst: "Nen thanh .tar.zst",
             pack_to_prefix: "Nen thanh",
@@ -236,6 +248,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "فحص الأرشيف",
             pack_dialog: "إضافة إلى أرشيف...",
             pack_zip: "ضغط إلى .zip (Turbo)",
+            pack_rar: "ضغط إلى .rar",
             pack_7z: "ضغط إلى .7z",
             pack_zst: "ضغط إلى .tar.zst",
             pack_to_prefix: "ضغط إلى",
@@ -250,6 +263,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "آرکائیو جانچیں",
             pack_dialog: "آرکائیو میں شامل کریں...",
             pack_zip: ".zip میں پیک کریں (Turbo)",
+            pack_rar: ".rar میں پیک کریں",
             pack_7z: ".7z میں پیک کریں",
             pack_zst: ".tar.zst میں پیک کریں",
             pack_to_prefix: "پیک کریں",
@@ -264,6 +278,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "आर्काइव जांचें",
             pack_dialog: "आर्काइव में जोड़ें...",
             pack_zip: ".zip में पैक करें (Turbo)",
+            pack_rar: ".rar में पैक करें",
             pack_7z: ".7z में पैक करें",
             pack_zst: ".tar.zst में पैक करें",
             pack_to_prefix: "पैक करें",
@@ -278,6 +293,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "আর্কাইভ পরীক্ষা",
             pack_dialog: "আর্কাইভে যোগ করুন...",
             pack_zip: ".zip-এ প্যাক করুন (Turbo)",
+            pack_rar: ".rar-এ প্যাক করুন",
             pack_7z: ".7z-এ প্যাক করুন",
             pack_zst: ".tar.zst-এ প্যাক করুন",
             pack_to_prefix: "প্যাক করুন",
@@ -292,6 +308,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "アーカイブをテスト",
             pack_dialog: "アーカイブに追加...",
             pack_zip: ".zip に圧縮 (Turbo)",
+            pack_rar: ".rar に圧縮",
             pack_7z: ".7z に圧縮",
             pack_zst: ".tar.zst に圧縮",
             pack_to_prefix: "圧縮先",
@@ -306,6 +323,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "测试压缩包",
             pack_dialog: "添加到压缩包...",
             pack_zip: "压缩为 .zip (Turbo)",
+            pack_rar: "压缩为 .rar",
             pack_7z: "压缩为 .7z",
             pack_zst: "压缩为 .tar.zst",
             pack_to_prefix: "压缩为",
@@ -320,6 +338,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             test: "Test archive",
             pack_dialog: "Add to archive...",
             pack_zip: "Compress to .zip (Turbo)",
+            pack_rar: "Compress to .rar",
             pack_7z: "Compress to .7z",
             pack_zst: "Compress to .tar.zst",
             pack_to_prefix: "Add to",
@@ -701,6 +720,13 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
                     lbl.pack_zip.to_string()
                 }
             }
+            CmdKind::PackRar => {
+                if let Some(stem) = single_stem {
+                    format!("{} \"{}.rar\"", lbl.pack_to_prefix, stem)
+                } else {
+                    lbl.pack_rar.to_string()
+                }
+            }
             CmdKind::Pack7z => {
                 if let Some(stem) = single_stem {
                     format!("{} \"{}.7z\"", lbl.pack_to_prefix, stem)
@@ -758,6 +784,7 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
             CmdKind::Test => Some("--test"),
             CmdKind::PackDialog => Some("--pack-dialog"),
             CmdKind::PackZip => Some("--pack-zip"),
+            CmdKind::PackRar => Some("--pack-rar"),
             CmdKind::Pack7z => Some("--pack-7z"),
             CmdKind::PackZst => Some("--pack-zst"),
             CmdKind::Separator => return Ok(()),
@@ -797,6 +824,7 @@ impl StormEnumCommands {
             CmdKind::Separator,
             CmdKind::PackDialog,
             CmdKind::PackZip,
+            CmdKind::PackRar,
             CmdKind::Pack7z,
             CmdKind::PackZst,
         ];

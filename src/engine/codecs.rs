@@ -1188,7 +1188,7 @@ fn list_rar(path: &Path, password: &str) -> Result<ArchiveInfo> {
         is_encrypted: any_enc,
         is_split: path.to_string_lossy().to_ascii_lowercase().contains(".part"),
         volume_count: 1,
-        supports_write: detect_external_winrar().is_some(),
+        supports_write: true,
         encoding_used: "utf-16".to_string(),
         entries,
         load_ms: 0.0,

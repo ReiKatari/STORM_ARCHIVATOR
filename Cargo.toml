@@ -1,6 +1,6 @@
 [package]
 name = "storm_archivator"
-version = "1.3.1"
+version = "1.3.2"
 edition = "2021"
 description = "STORM ARCHIVATOR - Ultra-fast multi-threaded archiver with STORM AURORA FLUID interface"
 

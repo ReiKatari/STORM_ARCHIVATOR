@@ -453,16 +453,57 @@ fn determine_common_anchor(opts: &PackOptions) -> Option<PathBuf> {
     None
 }
 
+fn pack_rar5_native_store(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
+    if !opts.password.is_empty() || opts.split_mb > 0 {
+        return Err(anyhow!(
+            "Encrypted or split .rar creation requires WinRAR (Rar.exe) installed on the system."
+        ));
+    }
+    let (items, total_bytes) = collect_sources(&opts.sources, &opts.base_dir, &opts.excludes)?;
+    let files_total = items.iter().filter(|i| !i.is_dir).count();
+    let abs_out = if Path::new(&opts.output_path).is_absolute() {
+        PathBuf::from(&opts.output_path)
+    } else {
+        std::env::current_dir()?.join(&opts.output_path)
+    };
+    if let Some(parent) = abs_out.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut bw = BufWriter::with_capacity(STREAM_BUF_SIZE, File::create(&abs_out)?);
+    bw.write_all(RAR5_MAGIC)?;
+    bw.write_all(&build_rar5_main_header())?;
+
+    let mut done_files = 0usize;
+    let mut done_bytes = 0u64;
+    for item in &items {
+        if !progress.check_control() {
+            return Err(anyhow!("Cancelled"));
+        }
+        if item.is_dir {
+            write_rar5_dir_block(&mut bw, &item.archive_name)?;
+        } else {
+            write_rar5_store_block(&mut bw, item)?;
+            done_files += 1;
+            done_bytes += item.size;
+            progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
+        }
+    }
+
+    bw.write_all(&build_rar5_end_header())?;
+    bw.flush()?;
+    drop(bw);
+    let sz = fs::metadata(&abs_out).map(|m| m.len()).unwrap_or(0);
+    progress.on_output_bytes(sz);
+    Ok(sz)
+}
+
 /// High-speed parallel RAR5 packer:
-/// - Parallel Rayon Smart Auto-Store classification
-/// - Native Rust RAR5 Store writer (zero Rar.exe overhead for incompressible media/archives & dirs)
-/// - LPT byte-balanced parallel Rar.exe shards (-scfl UTF-8 BOM) with tuned dictionaries
-/// - Native Rust block-level stream merger into single compliant RAR5 archive
+/// - When WinRAR (Rar.exe) is installed: parallel Rayon Smart Auto-Store + LPT byte-balanced Rar.exe shards + native Rust RAR5 block merger
+/// - When WinRAR is absent: native pure-Rust RAR5 Store writer (100% compliant RAR5 archive with CRC32, readable by WinRAR/unrar/7-Zip)
 pub fn pack_rar5_fast(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let Some(rar_exe_str) = detect_external_winrar() else {
-        return Err(anyhow!(
-            "Packing .rar requires WinRAR installed on the system (RARLAB proprietary format). Use .zip, .7z, or .tar.zst for built-in ultra-fast packing!"
-        ));
+        return pack_rar5_native_store(opts, progress);
     };
     let rar_exe = PathBuf::from(rar_exe_str);
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
@@ -1014,4 +1055,61 @@ pub fn extract_rar5_fast(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>)
         files_done.load(Ordering::Relaxed),
         bytes_done.load(Ordering::Relaxed),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::zip_fast::NoopProgress;
+
+    #[test]
+    fn native_rar5_pack_and_unrar_roundtrip() {
+        let base = std::env::temp_dir().join(format!("storm_rar5_test_{}", rand::random::<u32>()));
+        let src_dir = base.join("sample_folder");
+        let sub_dir = src_dir.join("nested");
+        fs::create_dir_all(&sub_dir).expect("create sample dirs");
+        fs::write(src_dir.join("hello.txt"), b"STORM ARCHIVATOR native RAR5 test payload!").expect("write hello");
+        fs::write(sub_dir.join("data.bin"), vec![0x5Au8; 8192]).expect("write bin");
+
+        let out_rar = base.join("sample_folder.rar");
+        let opts = PackOptions {
+            sources: vec![src_dir.to_string_lossy().to_string()],
+            output_path: out_rar.to_string_lossy().to_string(),
+            format: "rar".to_string(),
+            level: 2,
+            method: String::new(),
+            profile: crate::engine::scheduler::ResourceProfile::Balanced,
+            custom_threads: 2,
+            ram_limit_mb: 256,
+            smart_auto_store: true,
+            password: String::new(),
+            aes256: true,
+            encrypt_headers: false,
+            solid: false,
+            split_mb: 0,
+            comment: String::new(),
+            excludes: Vec::new(),
+            base_dir: base.to_string_lossy().to_string(),
+            delete_sources_after: false,
+            verify_after_pack: false,
+            sfx: false,
+            separate_archives: false,
+        };
+
+        let sz = pack_rar5_native_store(&opts, Arc::new(NoopProgress)).expect("native rar5 pack");
+        assert!(sz > 8192, "expected non-trivial rar5 size, got {sz}");
+
+        // Verify with official unrar library
+        let mut names = Vec::new();
+        let mut arch = unrar::Archive::new(&out_rar).open_for_processing().expect("open rar5");
+        while let Some(hdr) = arch.read_header().expect("read rar5 header") {
+            let name = hdr.entry().filename.to_string_lossy().replace('\\', "/");
+            names.push(name);
+            arch = hdr.test().expect("crc32 test rar5 entry");
+        }
+        assert!(names.iter().any(|n| n.ends_with("hello.txt")), "missing hello.txt in {names:?}");
+        assert!(names.iter().any(|n| n.ends_with("data.bin")), "missing data.bin in {names:?}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

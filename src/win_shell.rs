@@ -89,101 +89,101 @@ pub fn notify_shell_changed() {
 #[cfg(not(target_os = "windows"))]
 pub fn notify_shell_changed() {}
 
-fn ctx_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+fn ctx_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
     match lang {
         "ru" => (
             "Открыть в STORM ARCHIVATOR", "Распаковать здесь", "Умная распаковка",
-            "Распаковать в папку...", "Упаковать в .zip (Turbo)", "Упаковать в .7z",
+            "Распаковать в папку...", "Упаковать в .zip (Turbo)", "Упаковать в .rar", "Упаковать в .7z",
             "Упаковать в .tar.zst", "Проверить целостность", "Распаковать в подпапку",
             "Добавить в архив...",
         ),
         "uk" => (
             "Відкрити в STORM ARCHIVATOR", "Розпакувати тут", "Розумне розпакування",
-            "Розпакувати в папку...", "Упакувати в .zip (Turbo)", "Упакувати в .7z",
+            "Розпакувати в папку...", "Упакувати в .zip (Turbo)", "Упакувати в .rar", "Упакувати в .7z",
             "Упакувати в .tar.zst", "Перевірити цілісність", "Розпакувати в підпапку",
             "Додати в архів...",
         ),
         "be" => (
             "Адкрыць у STORM ARCHIVATOR", "Распакаваць тут", "Разумная распакоўка",
-            "Распакаваць у папку...", "Упакаваць у .zip (Turbo)", "Упакаваць у .7z",
+            "Распакаваць у папку...", "Упакаваць у .zip (Turbo)", "Упакаваць у .rar", "Упакаваць у .7z",
             "Упакаваць у .tar.zst", "Праверыць цэласнасць", "Распакаваць у падпапку",
             "Дадаць у архіў...",
         ),
         "de" => (
             "In STORM ARCHIVATOR öffnen", "Hier entpacken", "Smart entpacken",
-            "Entpacken nach...", "In .zip packen (Turbo)", "In .7z packen",
+            "Entpacken nach...", "In .zip packen (Turbo)", "In .rar packen", "In .7z packen",
             "In .tar.zst packen", "Integrität testen", "In Ordner entpacken",
             "Zu Archiv hinzufuegen...",
         ),
         "fr" => (
             "Ouvrir dans STORM ARCHIVATOR", "Extraire ici", "Extraction intelligente",
-            "Extraire vers...", "Compresser en .zip (Turbo)", "Compresser en .7z",
+            "Extraire vers...", "Compresser en .zip (Turbo)", "Compresser en .rar", "Compresser en .7z",
             "Compresser en .tar.zst", "Tester l'intégrité", "Extraire dans un dossier",
             "Ajouter à l'archive...",
         ),
         "es" => (
             "Abrir en STORM ARCHIVATOR", "Extraer aquí", "Extracción inteligente",
-            "Extraer en...", "Comprimir en .zip (Turbo)", "Comprimir en .7z",
+            "Extraer en...", "Comprimir en .zip (Turbo)", "Comprimir en .rar", "Comprimir en .7z",
             "Comprimir en .tar.zst", "Probar integridad", "Extraer en carpeta",
             "Añadir al archivo...",
         ),
         "it" => (
             "Apri in STORM ARCHIVATOR", "Estrai qui", "Estrazione intelligente",
-            "Estrai in...", "Comprimi in .zip (Turbo)", "Comprimi in .7z",
+            "Estrai in...", "Comprimi in .zip (Turbo)", "Comprimi in .rar", "Comprimi in .7z",
             "Comprimi in .tar.zst", "Verifica integrità", "Estrai in cartella",
             "Aggiungi all'archivio...",
         ),
         "pt-BR" => (
             "Abrir no STORM ARCHIVATOR", "Extrair aqui", "Extração inteligente",
-            "Extrair para...", "Compactar em .zip (Turbo)", "Compactar em .7z",
+            "Extrair para...", "Compactar em .zip (Turbo)", "Compactar em .rar", "Compactar em .7z",
             "Compactar em .tar.zst", "Testar integridade", "Extrair para pasta",
             "Adicionar ao arquivo...",
         ),
         "vi" => (
             "Mở bằng STORM ARCHIVATOR", "Giải nén tại đây", "Giải nén thông minh",
-            "Giải nén tới...", "Nén thành .zip (Turbo)", "Nén thành .7z",
+            "Giải nén tới...", "Nén thành .zip (Turbo)", "Nén thành .rar", "Nén thành .7z",
             "Nén thành .tar.zst", "Kiểm tra toàn vẹn", "Giải nén vào thư mục",
             "Thêm vào tệp nén...",
         ),
         "ar" => (
             "فتح في STORM ARCHIVATOR", "استخراج هنا", "استخراج ذكي",
-            "استخراج إلى...", "ضغط إلى .zip (Turbo)", "ضغط إلى .7z",
+            "استخراج إلى...", "ضغط إلى .zip (Turbo)", "ضغط إلى .rar", "ضغط إلى .7z",
             "ضغط إلى .tar.zst", "فحص السلامة", "استخراج إلى مجلد",
             "إضافة إلى أرشيف...",
         ),
         "ur" => (
             "STORM ARCHIVATOR میں کھولیں", "یہاں نکالیں", "اسمارٹ ایکسٹریکٹ",
-            "یہاں منتقل کریں...", ".zip میں پیک کریں (Turbo)", ".7z میں پیک کریں",
+            "یہاں منتقل کریں...", ".zip میں پیک کریں (Turbo)", ".rar میں پیک کریں", ".7z میں پیک کریں",
             ".tar.zst میں پیک کریں", "سالمیت کی جانچ", "فولڈر میں نکالیں",
             "آرکائیو میں شامل کریں...",
         ),
         "hi" => (
             "STORM ARCHIVATOR में खोलें", "यहाँ निकालें", "स्मार्ट एक्सट्रैक्ट",
-            "फ़ोल्डर में निकालें...", ".zip में पैक करें (Turbo)", ".7z में पैक करें",
+            "फ़ोल्डर में निकालें...", ".zip में पैक करें (Turbo)", ".rar में पैक करें", ".7z में पैक करें",
             ".tar.zst में पैक करें", "अखंडता जांचें", "फ़ोल्डर में निकालें",
             "आर्काइव में जोड़ें...",
         ),
         "bn" => (
             "STORM ARCHIVATOR-এ খুলুন", "এখানে আনজিপ করুন", "স্মার্ট এক্সট্রাক্ট",
-            "ফোল্ডারে আনজিপ...", ".zip-এ প্যাক করুন (Turbo)", ".7z-এ প্যাক করুন",
+            "ফোল্ডারে আনজিপ...", ".zip-এ প্যাক করুন (Turbo)", ".rar-এ প্যাক করুন", ".7z-এ প্যাক করুন",
             ".tar.zst-এ প্যাক করুন", "অখণ্ডতা পরীক্ষা", "ফোল্ডারে আনজিপ করুন",
             "আর্কাইভে যোগ করুন...",
         ),
         "ja" => (
             "STORM ARCHIVATOR で開く", "ここに展開", "スマート展開",
-            "フォルダを指定して展開...", ".zip に圧縮 (Turbo)", ".7z に圧縮",
+            "フォルダを指定して展開...", ".zip に圧縮 (Turbo)", ".rar に圧縮", ".7z に圧縮",
             ".tar.zst に圧縮", "整合性をテスト", "フォルダへ展開",
             "アーカイブに追加...",
         ),
         "zh" => (
             "用 STORM ARCHIVATOR 打开", "解压到当前文件夹", "智能解压",
-            "解压到指定文件夹...", "压缩为 .zip (Turbo)", "压缩为 .7z",
+            "解压到指定文件夹...", "压缩为 .zip (Turbo)", "压缩为 .rar", "压缩为 .7z",
             "压缩为 .tar.zst", "测试完整性", "解压到文件夹",
             "添加到压缩包...",
         ),
         _ => (
             "Open in STORM ARCHIVATOR", "Extract here", "Smart Extract",
-            "Extract to...", "Compress to .zip (Turbo)", "Compress to .7z",
+            "Extract to...", "Compress to .zip (Turbo)", "Compress to .rar", "Compress to .7z",
             "Compress to .tar.zst", "Test archive integrity", "Extract to folder",
             "Add to archive...",
         ),
@@ -241,7 +241,7 @@ fn register_win11_sparse_package() -> Result<()> {
          $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
          $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
          $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
-         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.1.0')) {{ \
+         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.2.0')) {{ \
            Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
            $pkg = $null; \
          }} \
@@ -282,7 +282,7 @@ pub fn ensure_win11_sparse_package(_lang: &str) -> Result<()> {
              $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
              $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
              $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
-             if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.1.0')) {{ \
+             if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.2.0')) {{ \
                Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
                $pkg = $null; \
              }} \
@@ -315,7 +315,7 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
         }
 
         let exe = std::env::current_exe()?.to_string_lossy().to_string();
-        let (lbl_open, lbl_here, lbl_smart, lbl_to, lbl_zip, lbl_7z, lbl_zst, lbl_test, lbl_folder, lbl_pack_dlg) = ctx_labels(lang);
+        let (lbl_open, lbl_here, lbl_smart, lbl_to, lbl_zip, lbl_rar, lbl_7z, lbl_zst, lbl_test, lbl_folder, lbl_pack_dlg) = ctx_labels(lang);
 
         let install_menu = |base: &str, arg_token: &str, include_archive_ops: bool| -> Result<()> {
             reg_delete_tree(base);
@@ -343,6 +343,7 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
             }
             add(lbl_pack_dlg, format!("--pack-dialog \"{arg_token}\""))?;
             add(lbl_zip, format!("--pack-zip \"{arg_token}\""))?;
+            add(lbl_rar, format!("--pack-rar \"{arg_token}\""))?;
             add(lbl_7z, format!("--pack-7z \"{arg_token}\""))?;
             add(lbl_zst, format!("--pack-zst \"{arg_token}\""))?;
             Ok(())

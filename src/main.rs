@@ -291,7 +291,7 @@ fn parse_cli_action(args: &[String]) -> Option<(String, Vec<String>)> {
     }
     match args[0].as_str() {
         "--extract-here" | "--extract-smart" | "--extract-to-folder" | "--extract-prompt"
-        | "--test" | "--pack-zip" | "--pack-7z" | "--pack-zst" | "--pack-dialog" => {
+        | "--test" | "--pack-zip" | "--pack-rar" | "--pack-7z" | "--pack-zst" | "--pack-dialog" => {
             Some((args[0].clone(), args[1..].to_vec()))
         }
         other if Path::new(other).exists() => Some(("--open".to_string(), args.to_vec())),
@@ -453,8 +453,9 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
                 js_escape_json(&json!(paths))
             ));
         }
-        "--pack-zip" | "--pack-7z" | "--pack-zst" => {
+        "--pack-zip" | "--pack-rar" | "--pack-7z" | "--pack-zst" => {
             let fmt = match action {
+                "--pack-rar" => "rar",
                 "--pack-7z" => "7z",
                 "--pack-zst" => "tar.zst",
                 _ => "zip",

@@ -499,10 +499,106 @@ pub fn detect_external_winrar() -> Option<String> {
     let candidates = [
         r"C:\Program Files\WinRAR\Rar.exe",
         r"C:\Program Files (x86)\WinRAR\Rar.exe",
+        r"D:\WinRAR\Rar.exe",
+        r"D:\Program Files\WinRAR\Rar.exe",
+        r"D:\SOFT\WinRAR\Rar.exe",
     ];
     for c in candidates {
         if Path::new(c).exists() {
             return Some(c.to_string());
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(p) = detect_winrar_from_registry() {
+            return Some(p);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("Rar.exe");
+            if cand.exists() {
+                return Some(cand.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_winrar_from_registry() -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ, REG_SZ,
+    };
+
+    fn read_reg_sz(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
+        let sk: Vec<u16> = OsStr::new(subkey).encode_wide().chain(std::iter::once(0)).collect();
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let rc = unsafe { RegOpenKeyExW(root, sk.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if rc != 0 {
+            return None;
+        }
+        let vn: Option<Vec<u16>> = value_name
+            .map(|v| OsStr::new(v).encode_wide().chain(std::iter::once(0)).collect());
+        let mut typ: u32 = 0;
+        let mut size: u32 = 0;
+        let rc2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                vn.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null()),
+                std::ptr::null_mut(),
+                &mut typ,
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if rc2 != 0 || typ != REG_SZ || size < 2 {
+            unsafe { RegCloseKey(hkey) };
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize / 2) + 1];
+        let mut size2 = size;
+        let rc3 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                vn.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null()),
+                std::ptr::null_mut(),
+                &mut typ,
+                buf.as_mut_ptr() as *mut u8,
+                &mut size2,
+            )
+        };
+        unsafe { RegCloseKey(hkey) };
+        if rc3 != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    for (root, key, val) in [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe", Some("Path")),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe", None),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WinRAR", Some("exe64")),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WinRAR", Some("exe32")),
+        (HKEY_CURRENT_USER, r"Software\WinRAR", Some("exe64")),
+    ] {
+        if let Some(raw) = read_reg_sz(root, key, val) {
+            let trimmed = raw.trim().trim_matches('"');
+            let p = Path::new(trimmed);
+            let rar_cand = if p.is_dir() {
+                p.join("Rar.exe")
+            } else if let Some(parent) = p.parent() {
+                parent.join("Rar.exe")
+            } else {
+                continue;
+            };
+            if rar_cand.exists() {
+                return Some(rar_cand.to_string_lossy().to_string());
+            }
         }
     }
     None
