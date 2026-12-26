@@ -62,12 +62,18 @@ pub fn list_cpio(path: &Path) -> Result<ArchiveInfo> {
     })
 }
 
+const MAX_CPIO_NAME: u64 = 65_536;
+const MAX_CPIO_ENTRIES: usize = 2_000_000;
+
 pub fn read_cpio_entries_meta<R: Read + Seek>(r: &mut R) -> Result<Vec<ArchiveEntry>> {
     let mut out = Vec::new();
     let mut magic = [0u8; 6];
     let mut idx = 0usize;
 
     loop {
+        if idx >= MAX_CPIO_ENTRIES {
+            return Err(anyhow!("CPIO entry count exceeds safety limit"));
+        }
         if r.read_exact(&mut magic).is_err() {
             break;
         }
@@ -89,6 +95,9 @@ pub fn read_cpio_entries_meta<R: Read + Seek>(r: &mut R) -> Result<Vec<ArchiveEn
             break;
         };
 
+        if namesize == 0 || namesize > MAX_CPIO_NAME {
+            return Err(anyhow!("Invalid CPIO filename length ({namesize})"));
+        }
         let mut name_buf = vec![0u8; namesize as usize];
         if r.read_exact(&mut name_buf).is_err() { break; }
         let name = String::from_utf8_lossy(&name_buf)
@@ -122,8 +131,91 @@ pub fn read_cpio_entries_meta<R: Read + Seek>(r: &mut R) -> Result<Vec<ArchiveEn
         });
         idx += 1;
 
-        let skip = size + if is_newc { pad4(size) } else { 0 };
+        let skip = size.saturating_add(if is_newc { pad4(size) } else { 0 });
         if r.seek(SeekFrom::Current(skip as i64)).is_err() { break; }
+    }
+    Ok(out)
+}
+
+/// Streaming CPIO metadata reader (no `Seek`, zero full-archive RAM buffering -> immune to RPM Zip-Bomb OOM!).
+pub fn read_cpio_entries_meta_stream<R: Read>(r: &mut R) -> Result<Vec<ArchiveEntry>> {
+    let mut out = Vec::new();
+    let mut magic = [0u8; 6];
+    let mut idx = 0usize;
+
+    loop {
+        if idx >= MAX_CPIO_ENTRIES {
+            return Err(anyhow!("CPIO entry count exceeds safety limit"));
+        }
+        if r.read_exact(&mut magic).is_err() {
+            break;
+        }
+        let (mode, size, namesize, is_newc) = if &magic == b"070701" || &magic == b"070702" {
+            let mut hdr = [0u8; 104];
+            if r.read_exact(&mut hdr).is_err() { break; }
+            (
+                parse_hex(&hdr[8..16]) as u32,
+                parse_hex(&hdr[48..56]),
+                parse_hex(&hdr[88..96]),
+                true,
+            )
+        } else if &magic == b"070707" {
+            let mut hdr = [0u8; 70];
+            if r.read_exact(&mut hdr).is_err() { break; }
+            (
+                parse_oct(&hdr[12..18]) as u32,
+                parse_oct(&hdr[59..70]),
+                parse_oct(&hdr[53..59]),
+                false,
+            )
+        } else {
+            break;
+        };
+
+        if namesize == 0 || namesize > MAX_CPIO_NAME {
+            return Err(anyhow!("Invalid CPIO filename length ({namesize})"));
+        }
+        let mut name_buf = vec![0u8; namesize as usize];
+        if r.read_exact(&mut name_buf).is_err() { break; }
+        let name = String::from_utf8_lossy(&name_buf).trim_end_matches('\0').to_string();
+        if is_newc {
+            let p = pad4(110 + namesize) as usize;
+            if p > 0 {
+                let mut pad = [0u8; 4];
+                if r.read_exact(&mut pad[..p]).is_err() { break; }
+            }
+        }
+        if name == "TRAILER!!!" {
+            break;
+        }
+        let is_dir = (mode & 0o170000) == 0o040000;
+        let norm = normalize_archive_name(&name);
+        let short = norm.rsplit('/').next().unwrap_or(&norm).to_string();
+        out.push(ArchiveEntry {
+            index: idx,
+            path: norm,
+            raw_name_b64: String::new(),
+            name: short,
+            is_dir,
+            size,
+            packed_size: size,
+            ratio: 100.0,
+            method: "CPIO".to_string(),
+            modified: String::new(),
+            crc32: 0,
+            encrypted: false,
+            comment: String::new(),
+            attributes: mode,
+        });
+        idx += 1;
+
+        let skip = size.saturating_add(if is_newc { pad4(size) } else { 0 });
+        if skip > 0 {
+            let skipped = std::io::copy(&mut r.take(skip), &mut std::io::sink())?;
+            if skipped < skip {
+                break;
+            }
+        }
     }
     Ok(out)
 }
@@ -135,6 +227,9 @@ pub fn extract_cpio_stream<R: Read>(r: &mut R, dest: &Path) -> Result<(usize, u6
     let mut bytes = 0u64;
 
     loop {
+        if files >= MAX_CPIO_ENTRIES {
+            return Err(anyhow!("CPIO entry count exceeds safety limit"));
+        }
         if r.read_exact(&mut magic).is_err() { break; }
         let (mode, size, namesize, is_newc) = if &magic == b"070701" || &magic == b"070702" {
             let mut hdr = [0u8; 104];
@@ -158,6 +253,9 @@ pub fn extract_cpio_stream<R: Read>(r: &mut R, dest: &Path) -> Result<(usize, u6
             break;
         };
 
+        if namesize == 0 || namesize > MAX_CPIO_NAME {
+            return Err(anyhow!("Invalid CPIO filename length ({namesize})"));
+        }
         let mut name_buf = vec![0u8; namesize as usize];
         r.read_exact(&mut name_buf)?;
         let name = String::from_utf8_lossy(&name_buf).trim_end_matches('\0').to_string();

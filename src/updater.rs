@@ -260,6 +260,109 @@ pub fn extract_expected_sha256(notes: &str, asset_name: &str) -> Option<String> 
     None
 }
 
+#[cfg(target_os = "windows")]
+pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct WinTrustFileInfo {
+        cbStruct: u32,
+        pcwszFilePath: *const u16,
+        hFile: *mut core::ffi::c_void,
+        pgKnownSubject: *const Guid,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct WinTrustData {
+        cbStruct: u32,
+        pPolicyCallbackData: *mut core::ffi::c_void,
+        pSIPClientData: *mut core::ffi::c_void,
+        dwUIChoice: u32,
+        fdwRevocationChecks: u32,
+        dwUnionChoice: u32,
+        pFile: *mut WinTrustFileInfo,
+        dwStateAction: u32,
+        hWVTStateData: *mut core::ffi::c_void,
+        pwszURLReference: *const u16,
+        dwProvFlags: u32,
+        dwUIContext: u32,
+        pSignatureSettings: *mut core::ffi::c_void,
+    }
+
+    #[link(name = "wintrust")]
+    extern "system" {
+        fn WinVerifyTrust(
+            hwnd: *mut core::ffi::c_void,
+            pgActionID: *mut Guid,
+            pWVTData: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+
+    const WTD_UI_NONE: u32 = 2;
+    const WTD_REVOKE_NONE: u32 = 0;
+    const WTD_CHOICE_FILE: u32 = 1;
+    const WTD_STATEACTION_VERIFY: u32 = 1;
+    const WTD_STATEACTION_CLOSE: u32 = 2;
+    const WTD_REVOCATION_CHECK_NONE: u32 = 0x10;
+
+    let mut action_id = Guid {
+        data1: 0x00AA_C56B,
+        data2: 0xCD44,
+        data3: 0x11D0,
+        data4: [0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE],
+    };
+
+    let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
+    let mut file_info = WinTrustFileInfo {
+        cbStruct: std::mem::size_of::<WinTrustFileInfo>() as u32,
+        pcwszFilePath: wide.as_ptr(),
+        hFile: ptr::null_mut(),
+        pgKnownSubject: ptr::null(),
+    };
+    let mut data = WinTrustData {
+        cbStruct: std::mem::size_of::<WinTrustData>() as u32,
+        pPolicyCallbackData: ptr::null_mut(),
+        pSIPClientData: ptr::null_mut(),
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        pFile: &mut file_info,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        hWVTStateData: ptr::null_mut(),
+        pwszURLReference: ptr::null(),
+        dwProvFlags: WTD_REVOCATION_CHECK_NONE,
+        dwUIContext: 0,
+        pSignatureSettings: ptr::null_mut(),
+    };
+
+    let status = unsafe { WinVerifyTrust((-1isize) as *mut core::ffi::c_void, &mut action_id, &mut data as *mut _ as *mut _) };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = WinVerifyTrust((-1isize) as *mut core::ffi::c_void, &mut action_id, &mut data as *mut _ as *mut _);
+    }
+    if status != 0 {
+        anyhow::bail!("Authenticode WinVerifyTrust verification failed (status=0x{:08X})", status as u32);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn verify_authenticode_signature(_path: &Path) -> anyhow::Result<()> {
+    Ok(())
+}
+
 pub async fn download_and_verify_installer(
     client: &reqwest::Client,
     url: &str,
@@ -269,6 +372,11 @@ pub async fn download_and_verify_installer(
     if !is_allowed_download_url(url) {
         anyhow::bail!("Disallowed update download host");
     }
+    let exp_hash = expected_sha256
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| anyhow::anyhow!("Update verification failed: missing server SHA-256 checksum"))?;
+
     let safe_name: String = asset_name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
@@ -287,29 +395,34 @@ pub async fn download_and_verify_installer(
     let mut out = std::fs::File::create(&dest)?;
     let mut hasher = Sha256::new();
     let mut total = 0u64;
+    let mut mz_head = [0u8; 2];
+    let mut mz_len = 0usize;
     while let Some(chunk) = stream.next().await {
         let b = chunk?;
+        if mz_len < 2 {
+            let take = (2 - mz_len).min(b.len());
+            mz_head[mz_len..mz_len + take].copy_from_slice(&b[..take]);
+            mz_len += take;
+        }
         hasher.update(&b);
         out.write_all(&b)?;
         total += b.len() as u64;
     }
     out.flush()?;
-    if total < 64 {
-        let _ = std::fs::remove_file(&dest);
-        anyhow::bail!("Downloaded installer is unexpectedly empty");
-    }
-    // Check MZ PE header
-    let head = std::fs::read(&dest)?;
-    if head.len() < 2 || &head[0..2] != b"MZ" {
+    drop(out);
+
+    if total < 64 || mz_len < 2 || &mz_head != b"MZ" {
         let _ = std::fs::remove_file(&dest);
         anyhow::bail!("Downloaded file is not a valid Windows executable");
     }
-    if let Some(exp) = expected_sha256 {
-        let actual = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-        if !actual.eq_ignore_ascii_case(&exp) {
-            let _ = std::fs::remove_file(&dest);
-            anyhow::bail!("SHA-256 verification failed");
-        }
+    let actual = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if !actual.eq_ignore_ascii_case(&exp_hash) {
+        let _ = std::fs::remove_file(&dest);
+        anyhow::bail!("SHA-256 verification failed");
+    }
+    if let Err(e) = verify_authenticode_signature(&dest) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(e);
     }
     Ok(dest)
 }

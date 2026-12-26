@@ -1,0 +1,51 @@
+STORM ARCHIVATOR - Third-Party Software Notices and Licenses
+==============================================================
+
+This distribution includes open-source software components and font assets.
+Each component remains subject to its respective license terms below.
+
+1. RARLAB UnRAR Library (`unrar` / `unrar_sys`)
+   - License: Freeware / RARLAB UnRAR License (unrar source code by Alexander Roshal)
+   - Notice: The UnRAR extraction library is used strictly for listing, testing,
+     and extracting RAR4/RAR5 archives. The restriction against recreating the
+     RAR compression algorithm from UnRAR source code is respected.
+   - Clean-Room Notice for `src/engine/rar5_compress.rs`:
+     The pure-Rust RAR5 v50 encoder in `src/engine/rar5_compress.rs` is an
+     independent clean-room implementation of standard LZ77 + Package-Merge
+     canonical Huffman bitstream encoding targeting the documented RAR5 container
+     format, without copying or deriving from RARLAB proprietary packer source code.
+
+2. 7-Zip / LZMA / LZMA2 (`sevenz-rust2`, `lzma-rust2`, `xz2`)
+   - License: Apache-2.0 / MIT / Public Domain (LZMA SDK by Igor Pavlov)
+   - Notice: Optional interoperability bridge with externally installed `7z.exe`
+     invokes the user's installed binary as a separate process without static linking.
+
+3. Compression and Container Crates (MIT / Apache-2.0 / BSD-3-Clause / Zlib)
+   - `libdeflater` / `libdeflate`: MIT
+   - `flate2` / `zlib-rs`: MIT OR Apache-2.0
+   - `zstd` / `zstd-safe` / `zstd-sys` (Facebook Zstandard): BSD-3-Clause / MIT
+   - `lz4_flex`: MIT
+   - `brotli`: BSD-3-Clause OR MIT
+   - `bzip2` / `bzip2-sys`: MIT OR Apache-2.0
+   - `snap`: BSD-3-Clause
+   - `zip`: MIT
+   - `tar`, `cab`, `ar`, `cfb`, `delharc`, `weezl`: MIT OR Apache-2.0
+   - `crc32fast`, `blake3`, `sha2`, `sha1`, `md-5`: MIT OR Apache-2.0 OR CC0-1.0
+
+4. Runtime, Networking, UI and Utility Crates (MIT / Apache-2.0 / ISC)
+   - `tokio`, `axum`, `hyper`, `reqwest`, `tower`: MIT
+   - `tao`, `wry`, `rfd`: Apache-2.0 OR MIT
+   - `rayon`, `crossbeam-channel`, `memmap2`, `walkdir`, `sysinfo`, `serde`, `serde_json`, `anyhow`, `chrono`, `encoding_rs`, `image`, `windows-sys`, `windows`: MIT OR Apache-2.0
+   - `rustls` / `ring`: Apache-2.0 / ISC / MIT
+
+5. Embedded Open-Source Fonts (SIL Open Font License 1.1)
+   - Geist, Inter, Plus Jakarta Sans, JetBrains Mono, Manrope, Montserrat,
+     Outfit, Rajdhani, Rubik (embedded WOFF2/TTF subsets under `assets/fonts/`).
+   - Licensed under the SIL Open Font License, Version 1.1
+     (https://openfontlicense.org).
+
+6. Trademark Disclaimers
+   - WinRAR and RAR are registered trademarks of win.rar GmbH / Alexander Roshal.
+   - 7-Zip is a trademark of Igor Pavlov.
+   - Windows and Windows 11 are registered trademarks of Microsoft Corporation.
+   - All product names appear strictly for compatibility and benchmark identification.

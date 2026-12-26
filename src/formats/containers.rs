@@ -368,14 +368,18 @@ pub fn extract_vpk(path: &Path, dest: &Path) -> Result<(usize, u64)> {
 // =====================================================================
 fn parse_pak(path: &Path) -> Result<Vec<(String, u32, u32)>> {
     let mut f = File::open(path)?;
+    let file_len = f.metadata()?.len();
     let mut hdr = [0u8; 12];
     f.read_exact(&mut hdr)?;
     if &hdr[0..4] != b"PACK" {
         return Err(anyhow!("Invalid PACK header"));
     }
     let dir_off = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as u64;
-    let dir_len = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
-    let count = dir_len / 64;
+    let dir_len = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as u64;
+    if dir_len > 64 * 1024 * 1024 || dir_off.checked_add(dir_len).map(|e| e > file_len).unwrap_or(true) {
+        return Err(anyhow!("Corrupted PACK directory bounds"));
+    }
+    let count = (dir_len / 64) as usize;
     f.seek(SeekFrom::Start(dir_off))?;
     let mut dir = vec![0u8; count * 64];
     f.read_exact(&mut dir)?;
@@ -385,6 +389,9 @@ fn parse_pak(path: &Path) -> Result<Vec<(String, u32, u32)>> {
         let name = decode_filename_bytes(&rec[0..name_end], false, None);
         let off = u32::from_le_bytes([rec[56], rec[57], rec[58], rec[59]]);
         let sz = u32::from_le_bytes([rec[60], rec[61], rec[62], rec[63]]);
+        if (off as u64).saturating_add(sz as u64) > file_len {
+            return Err(anyhow!("Corrupted PACK entry bounds for {name}"));
+        }
         items.push((normalize_archive_name(&name), off, sz));
     }
     Ok(items)
@@ -470,23 +477,26 @@ pub fn pack_pak(sources: &[String], output: &Path, base_dir: &str, excludes: &[S
     let mut out = BufWriter::with_capacity(BUF_SZ, File::create(output)?);
     out.write_all(&[0u8; 12])?; // placeholder header
     let mut dir = Vec::with_capacity(file_items.len() * 64);
-    let mut cur_off = 12u32;
+    let mut cur_off = 12u64;
 
     for it in &file_items {
         let mut src = BufReader::with_capacity(BUF_SZ, File::open(&it.full_path)?);
-        let n = std::io::copy(&mut src, &mut out)? as u32;
+        let n = std::io::copy(&mut src, &mut out)?;
+        if n > u32::MAX as u64 || cur_off.checked_add(n).map(|e| e > u32::MAX as u64).unwrap_or(true) {
+            return Err(anyhow!("Quake PAK format cannot exceed 4 GiB total archive size"));
+        }
         let mut name_slot = [0u8; 56];
         let nb = it.archive_name.as_bytes();
         let copy_len = nb.len().min(55);
         name_slot[..copy_len].copy_from_slice(&nb[..copy_len]);
         dir.extend_from_slice(&name_slot);
-        dir.extend_from_slice(&cur_off.to_le_bytes());
-        dir.extend_from_slice(&n.to_le_bytes());
-        cur_off = cur_off.saturating_add(n);
+        dir.extend_from_slice(&(cur_off as u32).to_le_bytes());
+        dir.extend_from_slice(&(n as u32).to_le_bytes());
+        cur_off += n;
     }
 
-    let dir_off = cur_off;
-    let dir_len = dir.len() as u32;
+    let dir_off = u32::try_from(cur_off).map_err(|_| anyhow!("PAK directory offset exceeds 4 GiB"))?;
+    let dir_len = u32::try_from(dir.len()).map_err(|_| anyhow!("PAK directory size exceeds 4 GiB"))?;
     out.write_all(&dir)?;
     out.seek(SeekFrom::Start(0))?;
     out.write_all(b"PACK")?;
@@ -501,6 +511,7 @@ pub fn pack_pak(sources: &[String], output: &Path, base_dir: &str, excludes: &[S
 // =====================================================================
 fn parse_wad(path: &Path) -> Result<(String, Vec<(String, u32, u32)>)> {
     let mut f = File::open(path)?;
+    let file_len = f.metadata()?.len();
     let mut hdr = [0u8; 12];
     f.read_exact(&mut hdr)?;
     let magic = String::from_utf8_lossy(&hdr[0..4]).into_owned();
@@ -509,6 +520,10 @@ fn parse_wad(path: &Path) -> Result<(String, Vec<(String, u32, u32)>)> {
     }
     let count = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
     let dir_off = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as u64;
+    let dir_bytes = (count as u64).checked_mul(16).ok_or_else(|| anyhow!("WAD count overflow"))?;
+    if count > 500_000 || dir_off.checked_add(dir_bytes).map(|e| e > file_len).unwrap_or(true) {
+        return Err(anyhow!("Corrupted WAD directory bounds"));
+    }
     f.seek(SeekFrom::Start(dir_off))?;
     let mut dir = vec![0u8; count * 16];
     f.read_exact(&mut dir)?;
@@ -627,6 +642,12 @@ pub fn list_bsa(path: &Path) -> Result<ArchiveInfo> {
 
         f.seek(SeekFrom::Start(off))?;
         let folder_rec_sz = if version >= 105 { 24 } else { 16 };
+        if folder_count > 500_000
+            || file_count > 2_000_000
+            || off.saturating_add((folder_count as u64).saturating_mul(folder_rec_sz as u64)) > file_size
+        {
+            return Err(anyhow!("Corrupted BSA header counts"));
+        }
         let mut fcounts = Vec::with_capacity(folder_count);
         for _ in 0..folder_count {
             let mut rec = vec![0u8; folder_rec_sz];
@@ -770,8 +791,15 @@ pub fn extract_bsa(path: &Path, dest: &Path) -> Result<(usize, u64)> {
     let has_file_names = (archive_flags & 0x02) != 0;
     let embedded_names = (archive_flags & 0x100) != 0;
 
-    f.seek(SeekFrom::Start(off))?;
+    let file_len = f.metadata()?.len();
     let folder_rec_sz = if version >= 105 { 24 } else { 16 };
+    if folder_count > 500_000
+        || (total_file_names as u64) > file_len.min(64 * 1024 * 1024)
+        || off.saturating_add((folder_count as u64).saturating_mul(folder_rec_sz as u64)) > file_len
+    {
+        return Err(anyhow!("Corrupted BSA header bounds"));
+    }
+    f.seek(SeekFrom::Start(off))?;
     let mut fcounts = Vec::with_capacity(folder_count);
     for _ in 0..folder_count {
         let mut rec = vec![0u8; folder_rec_sz];
@@ -812,6 +840,9 @@ pub fn extract_bsa(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         let full = if dname.is_empty() { fn_s } else { format!("{dname}/{fn_s}") };
         let Some(target) = safe_join_extract(dest, &full) else { continue };
         if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
+        if data_off.checked_add(sz).map(|e| e > file_len).unwrap_or(true) {
+            return Err(anyhow!("Corrupted BSA entry offset/size for {full}"));
+        }
         f.seek(SeekFrom::Start(data_off))?;
         let mut to_read = sz;
         if embedded_names {
@@ -829,10 +860,9 @@ pub fn extract_bsa(path: &Path, dest: &Path) -> Result<(usize, u64)> {
             f.read_exact(&mut raw)?;
             if version >= 105 {
                 let mut dec = lz4_flex::frame::FrameDecoder::new(&raw[..]);
-                bytes += std::io::copy(&mut dec, &mut out).unwrap_or_else(|_| {
-                    let _ = out.write_all(&raw);
-                    raw.len() as u64
-                });
+                let n = std::io::copy(&mut dec, &mut out)
+                    .map_err(|e| anyhow!("BSA LZ4 decompression failed for {full}: {e}"))?;
+                bytes += n;
             } else {
                 let mut dec = ZlibDecoder::new(&raw[..]);
                 bytes += std::io::copy(&mut dec, &mut out)?;
@@ -966,15 +996,26 @@ pub fn extract_phar(path: &Path, dest: &Path) -> Result<(usize, u64)> {
     f.read_exact(&mut meta_len_b)?;
     f.seek(SeekFrom::Current(u32::from_le_bytes(meta_len_b) as i64))?;
 
-    let mut recs = Vec::with_capacity(num_files);
+    let file_len = f.metadata()?.len();
+    if num_files > 500_000 {
+        return Err(anyhow!("PHAR file count exceeds safety limit"));
+    }
+    let mut recs = Vec::with_capacity(num_files.min(50_000));
     for _ in 0..num_files {
         let mut flen_b = [0u8; 4];
         f.read_exact(&mut flen_b)?;
-        let mut nb = vec![0u8; u32::from_le_bytes(flen_b) as usize];
+        let flen = u32::from_le_bytes(flen_b) as usize;
+        if flen > 65_536 {
+            return Err(anyhow!("Corrupted PHAR filename length ({flen})"));
+        }
+        let mut nb = vec![0u8; flen];
         f.read_exact(&mut nb)?;
         let mut rec = [0u8; 24];
         f.read_exact(&mut rec)?;
         let comp = u32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]) as usize;
+        if comp as u64 > file_len {
+            return Err(anyhow!("Corrupted PHAR entry size ({comp}) exceeds file length"));
+        }
         let flags = u32::from_le_bytes([rec[16], rec[17], rec[18], rec[19]]);
         let e_meta = u32::from_le_bytes([rec[20], rec[21], rec[22], rec[23]]) as i64;
         if e_meta > 0 { f.seek(SeekFrom::Current(e_meta))?; }

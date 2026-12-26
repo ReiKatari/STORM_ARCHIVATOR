@@ -191,21 +191,28 @@ fn ctx_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static
 }
 
 #[cfg(target_os = "windows")]
-fn run_hidden_powershell(script: &str) -> bool {
+fn run_hidden_powershell_capture(script: &str) -> (bool, String) {
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    Command::new("powershell.exe")
+    use std::process::Command;
+    match Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
         .creation_flags(0x0800_0000)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .output()
+    {
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            (out.status.success(), err)
+        }
+        Err(e) => (false, e.to_string()),
+    }
 }
 
 #[cfg(target_os = "windows")]
 const SHELL_EXT_CLSID_KEY: &str = r"Software\Classes\CLSID\{574F524D-4152-4348-8130-53544F524D31}";
+#[cfg(target_os = "windows")]
+const SHELL_EXT_CLSID_BRACED: &str = "{574F524D-4152-4348-8130-53544F524D31}";
+#[cfg(target_os = "windows")]
+const SHELL_EXT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".0");
 
 #[cfg(target_os = "windows")]
 fn register_com_inproc_server() {
@@ -223,7 +230,7 @@ fn register_com_inproc_server() {
 }
 
 #[cfg(target_os = "windows")]
-fn register_win11_sparse_package() -> Result<()> {
+fn sync_win11_sparse_package(strict: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let Some(dir) = exe.parent() else {
         return Ok(());
@@ -235,28 +242,43 @@ fn register_win11_sparse_package() -> Result<()> {
     register_com_inproc_server();
     let msix_esc = msix.to_string_lossy().replace('\'', "''");
     let dir_esc = dir.to_string_lossy().trim_end_matches('\\').replace('\'', "''");
+    let err_act = if strict { "Stop" } else { "SilentlyContinue" };
     let script = format!(
         "[Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime] | Out-Null; \
          $pm = New-Object Windows.Management.Deployment.PackageManager; \
          $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
          $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
          $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
-         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.3.0')) {{ \
+         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '{SHELL_EXT_VERSION}')) {{ \
+           Get-CimInstance Win32_Process -Filter \"Name='dllhost.exe'\" -ErrorAction SilentlyContinue | \
+             Where-Object {{ $_.CommandLine -like '*{SHELL_EXT_CLSID_BRACED}*' }} | \
+             ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}; \
            Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
            $pkg = $null; \
          }} \
          if (-not $pkg) {{ \
-           Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction Stop \
+           Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction {err_act} \
          }}"
     );
-    let _ = run_hidden_powershell(&script);
+    let (ok, stderr) = run_hidden_powershell_capture(&script);
+    if !ok && !stderr.is_empty() {
+        crate::storage::append_log("WARN", &format!("Win11 sparse MSIX registration warning: {stderr}"));
+        if strict {
+            return Err(anyhow::anyhow!("Sparse MSIX registration failed: {stderr}"));
+        }
+    }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn register_win11_sparse_package() -> Result<()> {
+    sync_win11_sparse_package(false)
 }
 
 #[cfg(target_os = "windows")]
 fn unregister_win11_sparse_package() {
     reg_delete_tree(SHELL_EXT_CLSID_KEY);
-    let _ = run_hidden_powershell(
+    let _ = run_hidden_powershell_capture(
         "Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue",
     );
 }
@@ -265,33 +287,9 @@ fn unregister_win11_sparse_package() {
 pub fn ensure_win11_sparse_package(_lang: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        let exe = std::env::current_exe()?;
-        let Some(dir) = exe.parent() else {
-            return Ok(());
-        };
-        let msix = dir.join("storm_shell_ext.msix");
-        if !msix.exists() {
-            return Ok(());
-        }
-        register_com_inproc_server();
-        let dir_esc = dir.to_string_lossy().trim_end_matches('\\').replace('\'', "''");
-        let msix_esc = msix.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "[Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime] | Out-Null; \
-             $pm = New-Object Windows.Management.Deployment.PackageManager; \
-             $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
-             $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
-             $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
-             if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.3.0')) {{ \
-               Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
-               $pkg = $null; \
-             }} \
-             if (-not $pkg) {{ \
-               Add-AppxPackage -Path '{msix_esc}' -ExternalLocation '{dir_esc}' -ForceUpdateFromAnyVersion -ErrorAction SilentlyContinue \
-             }}"
-        );
-        let _ = run_hidden_powershell(&script);
+        return sync_win11_sparse_package(false);
     }
+    #[cfg(not(target_os = "windows"))]
     Ok(())
 }
 
@@ -351,7 +349,8 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
 
         install_menu(roots[0], "%1", true)?;
         install_menu(roots[1], "%1", false)?;
-        install_menu(roots[3], "%1", true)?;
+        // Remove legacy duplicate archive-class shell verb so associated archives do not show two STORM menus
+        reg_delete_tree(roots[3]);
 
         // Background menu only opens app
         reg_delete_tree(roots[2]);

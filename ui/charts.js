@@ -217,6 +217,19 @@
       ctx.restore();
     },
 
+    _stormRafId: null,
+    _stormRunner: null,
+
+    syncStormCanvas() {
+      const active = document.body.classList.contains("theme-storm");
+      if (active && !this._stormRafId && this._stormRunner) {
+        this._stormRafId = requestAnimationFrame(this._stormRunner);
+      } else if (!active && this._stormRafId) {
+        cancelAnimationFrame(this._stormRafId);
+        this._stormRafId = null;
+      }
+    },
+
     initStormCanvas() {
       const c = document.getElementById("storm-canvas");
       if (!c) return;
@@ -227,34 +240,38 @@
         vx: (Math.random() - 0.5) * 0.0004, vy: (Math.random() - 0.5) * 0.0004,
         r: 1.5 + (i % 3),
       }));
+      const self = this;
       function frame() {
-        if (document.body.classList.contains("theme-storm")) {
-          if (c.width !== window.innerWidth || c.height !== window.innerHeight) {
-            c.width = window.innerWidth; c.height = window.innerHeight;
-          }
-          t += 0.012;
-          ctx.clearRect(0, 0, c.width, c.height);
-          const g1 = ctx.createRadialGradient(
-            c.width * (0.28 + Math.sin(t) * 0.08), c.height * (0.25 + Math.cos(t * 0.8) * 0.08), 10,
-            c.width * 0.3, c.height * 0.3, c.width * 0.55
-          );
-          g1.addColorStop(0, "rgba(139, 92, 246, 0.22)");
-          g1.addColorStop(0.5, "rgba(6, 182, 212, 0.12)");
-          g1.addColorStop(1, "rgba(0, 0, 0, 0)");
-          ctx.fillStyle = g1;
-          ctx.fillRect(0, 0, c.width, c.height);
-          nodes.forEach((n) => {
-            n.x = (n.x + n.vx + 1) % 1;
-            n.y = (n.y + n.vy + 1) % 1;
-            ctx.beginPath();
-            ctx.arc(n.x * c.width, n.y * c.height, n.r, 0, Math.PI * 2);
-            ctx.fillStyle = "rgba(56, 189, 248, 0.55)";
-            ctx.fill();
-          });
+        if (!document.body.classList.contains("theme-storm")) {
+          self._stormRafId = null;
+          return;
         }
-        requestAnimationFrame(frame);
+        if (c.width !== window.innerWidth || c.height !== window.innerHeight) {
+          c.width = window.innerWidth; c.height = window.innerHeight;
+        }
+        t += 0.012;
+        ctx.clearRect(0, 0, c.width, c.height);
+        const g1 = ctx.createRadialGradient(
+          c.width * (0.28 + Math.sin(t) * 0.08), c.height * (0.25 + Math.cos(t * 0.8) * 0.08), 10,
+          c.width * 0.3, c.height * 0.3, c.width * 0.55
+        );
+        g1.addColorStop(0, "rgba(139, 92, 246, 0.22)");
+        g1.addColorStop(0.5, "rgba(6, 182, 212, 0.12)");
+        g1.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = g1;
+        ctx.fillRect(0, 0, c.width, c.height);
+        nodes.forEach((n) => {
+          n.x = (n.x + n.vx + 1) % 1;
+          n.y = (n.y + n.vy + 1) % 1;
+          ctx.beginPath();
+          ctx.arc(n.x * c.width, n.y * c.height, n.r, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(56, 189, 248, 0.55)";
+          ctx.fill();
+        });
+        self._stormRafId = requestAnimationFrame(frame);
       }
-      requestAnimationFrame(frame);
+      this._stormRunner = frame;
+      this.syncStormCanvas();
     },
   };
 })();

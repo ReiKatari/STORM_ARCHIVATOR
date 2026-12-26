@@ -255,6 +255,27 @@ fn maybe_run_cli(args: &[String]) -> Option<i32> {
                 }
             }
         }
+        "--diag-export" => {
+            let out_p = args
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    storage::data_dir().join(format!(
+                        "storm_archivator_diag_{}.zip",
+                        chrono::Local::now().format("%Y%m%d_%H%M%S")
+                    ))
+                });
+            match storage::export_diagnostics_bundle(&out_p) {
+                Ok(p) => {
+                    println!("{}", p.display());
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("DIAG_ERR: {e}");
+                    Some(1)
+                }
+            }
+        }
         "--headless-server" => {
             let port: u16 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(18765);
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -389,8 +410,19 @@ fn build_shell_pack_options(
         "--pack-zst" => "tar.zst",
         _ => "zip",
     };
-    let out_name = format!("{stem}.{fmt}");
-    let out_p = parent.join(&out_name);
+    let mut out_name = format!("{stem}.{fmt}");
+    let mut out_p = parent.join(&out_name);
+    if out_p.exists() {
+        for n in 2..=9999u32 {
+            let cand_name = format!("{stem} ({n}).{fmt}");
+            let cand_p = parent.join(&cand_name);
+            if !cand_p.exists() {
+                out_name = cand_name;
+                out_p = cand_p;
+                break;
+            }
+        }
+    }
     let level = settings.default_level.clamp(1, 6);
     let opts = PackOptions {
         sources: paths.to_vec(),
@@ -494,7 +526,17 @@ fn forward_to_existing_instance(action: Option<&(String, Vec<String>)>) -> bool 
             if !h_mutex.is_null() {
                 CloseHandle(h_mutex);
             }
-            if let Some((port, tok)) = storage::read_runtime_endpoint() {
+            // Wait briefly if the primary instance is still completing startup and writing runtime_endpoint.json
+            let mut ep = storage::read_runtime_endpoint_full();
+            for _ in 0..8 {
+                if ep.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                ep = storage::read_runtime_endpoint_full();
+            }
+            let saved_hwnd = ep.as_ref().map(|(_, _, h)| *h).unwrap_or(0);
+            if let Some((port, tok, _)) = ep {
                 if let Some((act, paths)) = action {
                     if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
                         if let Ok(c) = reqwest::Client::builder().timeout(Duration::from_secs(2)).build() {
@@ -513,6 +555,18 @@ fn forward_to_existing_instance(action: Option<&(String, Vec<String>)>) -> bool 
             if is_bg {
                 // Background shell pack: NEVER pop up or steal focus from Windows Explorer!
                 return true;
+            }
+            if saved_hwnd != 0 {
+                let h = saved_hwnd as HWND;
+                if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(h) != 0 {
+                    if IsIconic(h) != 0 {
+                        ShowWindow(h, SW_RESTORE);
+                    } else {
+                        ShowWindow(h, SW_SHOW);
+                    }
+                    SetForegroundWindow(h);
+                    return true;
+                }
             }
             unsafe extern "system" fn enum_proc(hwnd: HWND, _lp: LPARAM) -> BOOL {
                 let mut buf = [0u16; 128];
@@ -694,7 +748,46 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
     }
 }
 
+fn is_rect_visible_on_any_monitor(x: i32, y: i32, w: i32, h: i32) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+    let rc = RECT {
+        left: x,
+        top: y,
+        right: x.saturating_add(w.max(200)),
+        bottom: y.saturating_add(h.max(200)),
+    };
+    unsafe { !MonitorFromRect(&rc, MONITOR_DEFAULTTONULL).is_null() }
+}
+
+fn persist_window_placement(
+    window: &tao::window::Window,
+    settings: &Arc<Mutex<storm_archivator_core::models::AppSettings>>,
+) {
+    let is_min = window.is_minimized();
+    if is_min {
+        return;
+    }
+    let is_max = window.is_maximized();
+    if let Ok(mut s) = settings.lock() {
+        s.window_maximized = is_max;
+        if !is_max {
+            if let Ok(pos) = window.outer_position() {
+                let sz = window.inner_size();
+                if sz.width >= 600 && sz.height >= 400 {
+                    s.window_x = Some(pos.x);
+                    s.window_y = Some(pos.y);
+                    s.window_w = Some(sz.width);
+                    s.window_h = Some(sz.height);
+                }
+            }
+        }
+        let _ = storage::save_settings(&s);
+    }
+}
+
 fn main() {
+    storage::install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = maybe_run_cli(&args) {
         std::process::exit(code);
@@ -760,19 +853,46 @@ fn main() {
         .block_on(async { web::start_server(state.clone(), 0).await })
         .expect("Failed to start local UI server")
         .port();
-    storage::write_runtime_endpoint(bound_port, &token);
+
+    let (saved_pos, saved_sz, saved_max) = settings
+        .lock()
+        .map(|s| {
+            let sz = match (s.window_w, s.window_h) {
+                (Some(w), Some(h)) if w >= 900 && h >= 540 && w <= 7680 && h <= 4320 => Some((w, h)),
+                _ => None,
+            };
+            let pos = match (s.window_x, s.window_y) {
+                (Some(x), Some(y)) => {
+                    let (rw, rh) = sz.map(|(w, h)| (w as i32, h as i32)).unwrap_or((1400, 860));
+                    if is_rect_visible_on_any_monitor(x, y, rw, rh) { Some((x, y)) } else { None }
+                }
+                _ => None,
+            };
+            (pos, sz, s.window_maximized)
+        })
+        .unwrap_or((None, None, false));
 
     let title = format!("STORM ARCHIVATOR {}", env!("CARGO_PKG_VERSION"));
-    let window = WindowBuilder::new()
+    let mut wb = WindowBuilder::new()
         .with_title(&title)
         .with_decorations(false)
-        .with_inner_size(tao::dpi::LogicalSize::new(1400.0, 860.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(1140.0, 680.0))
-        .with_window_icon(load_window_icon())
-        .build(&event_loop)
-        .expect("Failed to create window");
+        .with_window_icon(load_window_icon());
+    wb = if let Some((w, h)) = saved_sz {
+        wb.with_inner_size(tao::dpi::PhysicalSize::new(w, h))
+    } else {
+        wb.with_inner_size(tao::dpi::LogicalSize::new(1400.0, 860.0))
+    };
+    if let Some((x, y)) = saved_pos {
+        wb = wb.with_position(tao::dpi::PhysicalPosition::new(x, y));
+    }
+    if saved_max {
+        wb = wb.with_maximized(true);
+    }
+    let window = wb.build(&event_loop).expect("Failed to create window");
 
     let hwnd = window.hwnd() as HWND;
+    storage::write_runtime_endpoint_with_hwnd(bound_port, &token, hwnd as isize);
     unsafe {
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
@@ -806,6 +926,7 @@ fn main() {
         .unwrap_or_else(|_| ("midnight".to_string(), "#8b5cf6".to_string(), "en".to_string()));
 
     let tray_proxy = proxy.clone();
+    let tray_jobs = jobs.clone();
     let tray = tray::spawn_tray(&init_theme, &init_accent, &init_lang, move |act| match act {
         tray::TrayAction::ShowWindow => { let _ = tray_proxy.send_event(UserEvent::ShowWindow); }
         tray::TrayAction::NewArchive => {
@@ -817,10 +938,10 @@ fn main() {
             let _ = tray_proxy.send_event(UserEvent::PickArchive);
         }
         tray::TrayAction::PauseAll => {
-            let _ = tray_proxy.send_event(UserEvent::EvalJs("fetch('/api/jobs/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'pause_all'})})".to_string()));
+            tray_jobs.pause_all();
         }
         tray::TrayAction::ResumeAll => {
-            let _ = tray_proxy.send_event(UserEvent::EvalJs("fetch('/api/jobs/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'resume_all'})})".to_string()));
+            tray_jobs.resume_all();
         }
         tray::TrayAction::SystemShutdown | tray::TrayAction::Exit => {
             let _ = tray_proxy.send_event(UserEvent::ExitApp);
@@ -893,12 +1014,22 @@ fn main() {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                persist_window_placement(&window, &settings);
                 let to_tray = settings.lock().map(|s| s.close_to_tray).unwrap_or(true);
                 if to_tray {
                     window.set_visible(false);
-                } else {
-                    let _ = webview.evaluate_script("window.__stormRequestExit && window.__stormRequestExit()");
+                } else if webview
+                    .evaluate_script("window.__stormRequestExit && window.__stormRequestExit()")
+                    .is_err()
+                {
+                    let _ = vrun.cleanup_all();
+                    tray.destroy();
+                    storage::clear_runtime_endpoint();
+                    *control_flow = ControlFlow::Exit;
                 }
+            }
+            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::Moved(_), .. } => {
+                persist_window_placement(&window, &settings);
             }
             Event::UserEvent(ev) => match ev {
                 UserEvent::ShowWindow => {
@@ -907,9 +1038,15 @@ fn main() {
                     window.set_focus();
                     unsafe { SetForegroundWindow(hwnd_raw as HWND); }
                 }
-                UserEvent::HideToTray => window.set_visible(false),
+                UserEvent::HideToTray => {
+                    persist_window_placement(&window, &settings);
+                    window.set_visible(false);
+                }
                 UserEvent::MinimizeWindow => window.set_minimized(true),
-                UserEvent::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                UserEvent::ToggleMaximize => {
+                    window.set_maximized(!window.is_maximized());
+                    persist_window_placement(&window, &settings);
+                }
                 UserEvent::DragWindow => { let _ = window.drag_window(); }
                 UserEvent::DragResizeWindow(dir_s) => {
                     if let Some(d) = parse_resize_dir(&dir_s) {
@@ -917,6 +1054,7 @@ fn main() {
                     }
                 }
                 UserEvent::ExitApp => {
+                    persist_window_placement(&window, &settings);
                     let _ = vrun.cleanup_all();
                     tray.destroy();
                     storage::clear_runtime_endpoint();

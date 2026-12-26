@@ -20,7 +20,10 @@ struct XarFileEntry {
 }
 
 fn read_xar_toc(path: &Path) -> Result<(u64, String)> {
+    const MAX_XAR_TOC_COMP: u64 = 16 * 1024 * 1024;
+    const MAX_XAR_TOC_XML: u64 = 32 * 1024 * 1024;
     let mut f = File::open(path)?;
+    let file_len = f.metadata()?.len();
     let mut hdr = [0u8; 28];
     f.read_exact(&mut hdr)?;
     if &hdr[0..4] != b"xar!" {
@@ -28,12 +31,19 @@ fn read_xar_toc(path: &Path) -> Result<(u64, String)> {
     }
     let hdr_sz = u16::from_be_bytes([hdr[4], hdr[5]]) as u64;
     let toc_comp = u64::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15]]);
-    let heap_offset = hdr_sz + toc_comp;
+    let heap_offset = hdr_sz.checked_add(toc_comp).ok_or_else(|| anyhow!("XAR TOC overflow"))?;
+    if hdr_sz < 28 || toc_comp == 0 || toc_comp > MAX_XAR_TOC_COMP || heap_offset > file_len {
+        return Err(anyhow!("Invalid or oversized XAR TOC ({toc_comp} bytes)"));
+    }
     f.seek(SeekFrom::Start(hdr_sz))?;
-    let mut toc_buf = vec![0u8; toc_comp.min(16 * 1024 * 1024) as usize];
+    let mut toc_buf = vec![0u8; toc_comp as usize];
     f.read_exact(&mut toc_buf)?;
     let mut xml = String::new();
-    flate2::read::ZlibDecoder::new(&toc_buf[..]).read_to_string(&mut xml)?;
+    let mut dec = flate2::read::ZlibDecoder::new(&toc_buf[..]).take(MAX_XAR_TOC_XML + 1);
+    dec.read_to_string(&mut xml)?;
+    if xml.len() as u64 > MAX_XAR_TOC_XML {
+        return Err(anyhow!("XAR XML TOC exceeds 32 MB safety cap"));
+    }
     Ok((heap_offset, xml))
 }
 

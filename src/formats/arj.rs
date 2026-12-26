@@ -165,7 +165,7 @@ pub fn extract_arj(path: &Path, dest: &Path) -> Result<(usize, u64)> {
             had_compressed = true;
         }
     }
-    if had_compressed && files == 0 {
+    if had_compressed {
         return Err(anyhow!("Compressed ARJ stream requires external 7z fallback"));
     }
     Ok((files, bytes))

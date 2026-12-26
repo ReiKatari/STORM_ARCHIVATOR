@@ -20,7 +20,7 @@ use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::engine::crc_combine::{crc32_combine, crc32_fast};
 use crate::engine::entropy::{
-    should_auto_store, should_auto_store_for_level, shannon_entropy, ArchiveFormat,
+    should_auto_store_for_level, shannon_entropy, ArchiveFormat,
 };
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::security::{
@@ -693,6 +693,8 @@ fn pack_zip_hyper(
         let files_done_p = files_done.clone();
         let cancelled_p = cancelled.clone();
         let progress_p = progress.clone();
+        let path_a_err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+        let err_ref = &path_a_err;
 
         let writer_res = std::thread::scope(|scope| -> Result<()> {
             let producer = scope.spawn(|| {
@@ -711,27 +713,43 @@ fn pack_zip_hyper(
                             )
                         },
                         |(comp, zcomp, in_buf), item| {
-                            if cancelled_p.load(Ordering::Relaxed) {
+                            if cancelled_p.load(Ordering::Relaxed)
+                                || err_ref.lock().map(|g| g.is_some()).unwrap_or(false)
+                            {
                                 return;
                             }
                             if !progress_p.check_control() {
                                 cancelled_p.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            let Ok(mut f) = open_seq_read(&item.full_path) else {
-                                return;
+                            let mut f = match open_seq_read(&item.full_path) {
+                                Ok(f) => f,
+                                Err(e) => {
+                                    if let Ok(mut g) = err_ref.lock() {
+                                        if g.is_none() {
+                                            *g = Some(anyhow!("Cannot open {}: {e}", item.full_path.display()));
+                                        }
+                                    }
+                                    return;
+                                }
                             };
                             in_buf.clear();
-                            if f.read_to_end(in_buf).is_err() {
+                            if let Err(e) = f.read_to_end(in_buf) {
+                                if let Ok(mut g) = err_ref.lock() {
+                                    if g.is_none() {
+                                        *g = Some(anyhow!("Read error {}: {e}", item.full_path.display()));
+                                    }
+                                }
                                 return;
                             }
                             let crc = crc32_fast(in_buf);
                             let auto_skip = if smart_store {
-                                if opts.level >= 5 {
-                                    in_buf.len() >= 4096 && shannon_entropy(&in_buf[..in_buf.len().min(8192)]) > 7.92
-                                } else {
-                                    should_auto_store(&item.full_path, &in_buf[..in_buf.len().min(4096)])
-                                }
+                                crate::engine::entropy::should_auto_store_buffer_for_level(
+                                    &item.full_path,
+                                    in_buf,
+                                    opts.level,
+                                    use_zstd,
+                                )
                             } else {
                                 false
                             };
@@ -790,6 +808,11 @@ fn pack_zip_hyper(
             Ok(())
         });
         writer_res?;
+        if let Some(e) = path_a_err.into_inner().ok().flatten() {
+            drop(writer);
+            let _ = fs::remove_file(out_path);
+            return Err(e);
+        }
     }
 
     if cancelled.load(Ordering::Relaxed) {
@@ -1044,14 +1067,13 @@ fn pack_zip_hyper(
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel_r = cancel_flag.clone();
         let cancel_w = cancel_flag.clone();
-        let total_file_size = item.size;
 
         let pipe_res = std::thread::scope(|scope| -> Result<(u64, u64, u32)> {
-            // Stage 1: Sequential Read-Ahead Reader
+            // Stage 1: Sequential Read-Ahead Reader with true EOF lookahead so `is_last` (BFINAL=1) is exact even if file size changed mid-read
             let reader_h = scope.spawn(move || -> Result<()> {
                 let mut seq = 0usize;
-                let mut remaining = total_file_size;
-                while remaining > 0 {
+                let mut pending: Option<Vec<u8>> = None;
+                loop {
                     if cancel_r.load(Ordering::Relaxed) { break; }
                     let mut buf = match free_rx.recv() {
                         Ok(b) => b,
@@ -1064,14 +1086,24 @@ fn pack_zip_hyper(
                         if n == 0 { break; }
                         filled += n;
                     }
-                    if filled == 0 { break; }
-                    buf.truncate(filled);
-                    remaining = remaining.saturating_sub(filled as u64);
-                    let is_last = remaining == 0;
-                    if raw_tx.send((seq, buf, is_last)).is_err() {
+                    if filled == 0 {
+                        if let Some(last_buf) = pending.take() {
+                            let _ = raw_tx.send((seq, last_buf, true));
+                        }
                         break;
                     }
-                    seq += 1;
+                    buf.truncate(filled);
+                    if let Some(prev_buf) = pending.replace(buf) {
+                        if raw_tx.send((seq, prev_buf, false)).is_err() {
+                            break;
+                        }
+                        seq += 1;
+                    }
+                }
+                if let Some(last_buf) = pending.take() {
+                    if !cancel_r.load(Ordering::Relaxed) {
+                        let _ = raw_tx.send((seq, last_buf, true));
+                    }
                 }
                 drop(raw_tx);
                 Ok(())
@@ -1391,19 +1423,19 @@ fn parse_zip_cd(data: &[u8], encoding_override: Option<&str>) -> Result<(Vec<Par
         let ext_attr = read_u32_le(data, pos + 38);
         let mut local_offset = read_u32_le(data, pos + 42) as u64;
 
-        let name_start = pos + 46;
-        let name_end = (name_start + name_len).min(data.len());
+        let name_start = pos.checked_add(46).ok_or_else(|| anyhow!("ZIP CD overflow"))?;
+        let name_end = name_start.checked_add(name_len).ok_or_else(|| anyhow!("ZIP CD name overflow"))?.min(data.len());
         let raw_name = data[name_start..name_end].to_vec();
 
         let extra_start = name_end;
-        let extra_end = (extra_start + extra_len).min(data.len());
+        let extra_end = extra_start.checked_add(extra_len).ok_or_else(|| anyhow!("ZIP CD extra overflow"))?.min(data.len());
         let extra = &data[extra_start..extra_end];
         let mut ex = 0usize;
-        while ex + 4 <= extra.len() {
+        while ex.checked_add(4).map(|e| e <= extra.len()).unwrap_or(false) {
             let tag = read_u16_le(extra, ex);
             let sz = read_u16_le(extra, ex + 2) as usize;
             let body_s = ex + 4;
-            let body_e = (body_s + sz).min(extra.len());
+            let body_e = body_s.saturating_add(sz).min(extra.len());
             if tag == 0x0001 {
                 let mut fpos = body_s;
                 if uncomp_size == 0xFFFF_FFFF && fpos + 8 <= body_e {
@@ -1422,7 +1454,7 @@ fn parse_zip_cd(data: &[u8], encoding_override: Option<&str>) -> Result<(Vec<Par
         }
 
         let cmt_start = extra_end;
-        let cmt_end = (cmt_start + cmt_len).min(data.len());
+        let cmt_end = cmt_start.checked_add(cmt_len).ok_or_else(|| anyhow!("ZIP CD comment overflow"))?.min(data.len());
         let ecmt = String::from_utf8_lossy(&data[cmt_start..cmt_end]).into_owned();
 
         let utf8_flag = (flags & GP_UTF8) != 0;
@@ -1454,14 +1486,16 @@ fn parse_zip_cd(data: &[u8], encoding_override: Option<&str>) -> Result<(Vec<Par
 }
 
 fn locate_payload<'a>(data: &'a [u8], local_offset: u64, comp_size: u64) -> Option<&'a [u8]> {
-    let off = local_offset as usize;
-    if off + 30 > data.len() || &data[off..off + 4] != b"PK\x03\x04" {
+    let off = usize::try_from(local_offset).ok()?;
+    let hdr_end = off.checked_add(30)?;
+    if hdr_end > data.len() || &data[off..off + 4] != b"PK\x03\x04" {
         return None;
     }
     let nlen = read_u16_le(data, off + 26) as usize;
     let elen = read_u16_le(data, off + 28) as usize;
-    let start = off + 30 + nlen + elen;
-    let end = start.checked_add(comp_size as usize)?;
+    let start = hdr_end.checked_add(nlen)?.checked_add(elen)?;
+    let csz = usize::try_from(comp_size).ok()?;
+    let end = start.checked_add(csz)?;
     if end > data.len() {
         return None;
     }
@@ -1665,6 +1699,13 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
 
                     match entry.method {
                         METHOD_STORED => {
+                            if payload.len() as u64 != entry.uncomp_size {
+                                return Err(anyhow!("Stored size mismatch for {}", entry.name));
+                            }
+                            let got_crc = crc32_fast(payload);
+                            if got_crc != entry.crc32 {
+                                return Err(anyhow!("CRC32 mismatch for {} ({got_crc:08X} != {:08X})", entry.name, entry.crc32));
+                            }
                             let mut f = out_f;
                             f.write_all(payload)?;
                             if preserve_ts {
@@ -1686,6 +1727,10 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                                 if n != target_len {
                                     return Err(anyhow!("Size mismatch for {}", entry.name));
                                 }
+                                let got_crc = crc32_fast(&scratch[..n]);
+                                if got_crc != entry.crc32 {
+                                    return Err(anyhow!("CRC32 mismatch for {} ({got_crc:08X} != {:08X})", entry.name, entry.crc32));
+                                }
                                 let mut f = out_f;
                                 f.write_all(&scratch[..n])?;
                                 if preserve_ts {
@@ -1694,8 +1739,10 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                                     }
                                 }
                             } else {
-                                let mut dec = flate2::read::DeflateDecoder::new(payload);
+                                let mut dec = flate2::read::DeflateDecoder::new(payload).take(entry.uncomp_size.saturating_add(1));
                                 let mut bw = BufWriter::with_capacity(4 * 1024 * 1024, out_f);
+                                let mut hasher = crc32fast::Hasher::new();
+                                let mut written = 0u64;
                                 {
                                     if scratch.len() < 1024 * 1024 {
                                         scratch.resize(1024 * 1024, 0);
@@ -1703,10 +1750,22 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                                     loop {
                                         let n = dec.read(&mut scratch[..1024 * 1024])?;
                                         if n == 0 { break; }
+                                        written = written.saturating_add(n as u64);
+                                        if written > entry.uncomp_size {
+                                            return Err(anyhow!("Decompressed output exceeds header size for {}", entry.name));
+                                        }
+                                        hasher.update(&scratch[..n]);
                                         bw.write_all(&scratch[..n])?;
                                     }
                                 }
                                 bw.flush()?;
+                                if written != entry.uncomp_size {
+                                    return Err(anyhow!("Size mismatch for {}", entry.name));
+                                }
+                                let got_crc = hasher.finalize();
+                                if got_crc != entry.crc32 {
+                                    return Err(anyhow!("CRC32 mismatch for {} ({got_crc:08X} != {:08X})", entry.name, entry.crc32));
+                                }
                                 if preserve_ts {
                                     if let Some(st) = dos_to_system_time(entry.dos_time, entry.dos_date) {
                                         let _ = bw.into_inner().map(|f| { let _ = f.set_modified(st); });
@@ -1717,6 +1776,13 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                         METHOD_ZSTD => {
                             if entry.uncomp_size <= 64 * 1024 * 1024 {
                                 let dec = zstd::bulk::decompress(payload, entry.uncomp_size as usize)?;
+                                if dec.len() as u64 != entry.uncomp_size {
+                                    return Err(anyhow!("Size mismatch for {}", entry.name));
+                                }
+                                let got_crc = crc32_fast(&dec);
+                                if got_crc != entry.crc32 {
+                                    return Err(anyhow!("CRC32 mismatch for {} ({got_crc:08X} != {:08X})", entry.name, entry.crc32));
+                                }
                                 let mut f = out_f;
                                 f.write_all(&dec)?;
                                 if preserve_ts {
@@ -1725,8 +1791,10 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                                     }
                                 }
                             } else {
-                                let mut dec = zstd::stream::read::Decoder::new(payload)?;
+                                let mut dec = zstd::stream::read::Decoder::new(payload)?.take(entry.uncomp_size.saturating_add(1));
                                 let mut bw = BufWriter::with_capacity(4 * 1024 * 1024, out_f);
+                                let mut hasher = crc32fast::Hasher::new();
+                                let mut written = 0u64;
                                 {
                                     if scratch.len() < 1024 * 1024 {
                                         scratch.resize(1024 * 1024, 0);
@@ -1734,10 +1802,22 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                                     loop {
                                         let n = dec.read(&mut scratch[..1024 * 1024])?;
                                         if n == 0 { break; }
+                                        written = written.saturating_add(n as u64);
+                                        if written > entry.uncomp_size {
+                                            return Err(anyhow!("Decompressed output exceeds header size for {}", entry.name));
+                                        }
+                                        hasher.update(&scratch[..n]);
                                         bw.write_all(&scratch[..n])?;
                                     }
                                 }
                                 bw.flush()?;
+                                if written != entry.uncomp_size {
+                                    return Err(anyhow!("Size mismatch for {}", entry.name));
+                                }
+                                let got_crc = hasher.finalize();
+                                if got_crc != entry.crc32 {
+                                    return Err(anyhow!("CRC32 mismatch for {} ({got_crc:08X} != {:08X})", entry.name, entry.crc32));
+                                }
                                 if preserve_ts {
                                     if let Some(st) = dos_to_system_time(entry.dos_time, entry.dos_date) {
                                         let _ = bw.into_inner().map(|f| { let _ = f.set_modified(st); });
@@ -1799,6 +1879,11 @@ fn extract_zip_fallback(
         }
     }
 
+    let enc_override = if opts.encoding.is_empty() || opts.encoding == "auto" {
+        None
+    } else {
+        Some(opts.encoding.as_str())
+    };
     for i in 0..total {
         if !progress.check_control() {
             return Err(anyhow!("Cancelled"));
@@ -1808,7 +1893,8 @@ fn extract_zip_fallback(
         } else {
             za.by_index_decrypt(i, opts.password.as_bytes())?
         };
-        let norm = normalize_archive_name(entry.name());
+        let decoded_name = decode_filename_bytes(entry.name_raw(), false, enc_override);
+        let norm = normalize_archive_name(&decoded_name);
         if !sel.is_empty() {
             let nl = norm.to_ascii_lowercase();
             if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
@@ -1879,7 +1965,9 @@ pub fn extract_zip_entry_bytes(
     for i in 0..za.len() {
         let matches_name = {
             let e = za.by_index_raw(i)?;
-            normalize_archive_name(e.name()).to_ascii_lowercase() == target
+            let dec_name = decode_filename_bytes(e.name_raw(), false, encoding_override);
+            normalize_archive_name(&dec_name).to_ascii_lowercase() == target
+                || normalize_archive_name(e.name()).to_ascii_lowercase() == target
         };
         if matches_name {
             let entry = if password.is_empty() {

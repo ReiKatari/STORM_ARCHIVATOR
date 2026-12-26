@@ -135,13 +135,72 @@ pub fn should_auto_store_for_level(
     should_auto_store_file(path, file, size)
 }
 
+/// In-memory equivalent of `should_auto_store_for_level` using 3-point sampling + 16 KB trial
+/// compression without any extra disk seeks (used by HyperZIP Path A).
+pub fn should_auto_store_buffer_for_level(
+    path: &Path,
+    buf: &[u8],
+    level: u32,
+    strong_codec: bool,
+) -> bool {
+    let size = buf.len();
+    if size < 4096 {
+        return false;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let sample_median = |data: &[u8]| -> f64 {
+        if data.len() < 64 * 1024 {
+            return shannon_entropy(&data[..data.len().min(4096)]);
+        }
+        let offs = [
+            (data.len() * 15) / 100,
+            (data.len() * 50) / 100,
+            ((data.len() * 85) / 100).min(data.len().saturating_sub(4096)),
+        ];
+        let mut hs = [
+            shannon_entropy(&data[offs[0]..(offs[0] + 4096).min(data.len())]),
+            shannon_entropy(&data[offs[1]..(offs[1] + 4096).min(data.len())]),
+            shannon_entropy(&data[offs[2]..(offs[2] + 4096).min(data.len())]),
+        ];
+        hs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        hs[1]
+    };
+
+    if level >= 5 {
+        if !STRICT_INCOMPRESSIBLE_EXTS.contains(&ext.as_str()) {
+            return false;
+        }
+        return sample_median(buf) > 7.94;
+    }
+    let median = sample_median(buf);
+    if strong_codec || level >= 4 {
+        let strict_known = STRICT_INCOMPRESSIBLE_EXTS.contains(&ext.as_str());
+        return if strict_known { median > 7.60 } else { median > 7.88 };
+    }
+    let trial_eligible = matches!(ext.as_str(), "png" | "pdf" | "sqlite" | "db" | "pak" | "vpk" | "bsa" | "ba2");
+    if trial_eligible && size >= 32 * 1024 && median >= 7.10 && median <= 7.85 {
+        let mid = (size / 2).min(size.saturating_sub(16384));
+        let slice = &buf[mid..(mid + 16384).min(size)];
+        if let Ok(lvl) = libdeflater::CompressionLvl::new(1) {
+            let mut comp = libdeflater::Compressor::new(lvl);
+            let mut trial_out = vec![0u8; comp.deflate_compress_bound(slice.len())];
+            if let Ok(n) = comp.deflate_compress(slice, &mut trial_out) {
+                return n as f64 >= slice.len() as f64 * 0.96;
+            }
+        }
+    }
+    let known = is_likely_incompressible_ext(path);
+    if known { median > 7.20 } else { median > 7.72 }
+}
+
 /// Multi-point Auto-Store probe for large files (>= 64 KB).
 /// Samples 3 strategic 4 KB windows (15%, 50%, 85%) to avoid uncompressed headers/TOCs at offset 0,
-/// computes median entropy, and runs a 16 KB level-1 trial deflate on borderline files (>= 1 MB).
+/// computes median entropy, and runs a 16 KB level-1 trial deflate on borderline files (including PNG/PDF/SQLite/PAK).
 pub fn should_auto_store_file(path: &Path, file: &mut File, size: u64) -> bool {
     if size < 4096 {
         return false;
     }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let known = is_likely_incompressible_ext(path);
     if size < 64 * 1024 {
         let mut s = [0u8; 4096];
@@ -168,26 +227,19 @@ pub fn should_auto_store_file(path: &Path, file: &mut File, size: u64) -> bool {
     hs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let median = hs[1];
 
-    let hard_hit = if known { median > 7.20 } else { median > 7.72 };
-    if hard_hit {
-        let _ = file.seek(SeekFrom::Start(0));
-        return true;
-    }
-
-    // Borderline trial: compress 16 KB at level 1 from the 50% midpoint
-    if size >= 1024 * 1024 && median >= 7.15 {
+    // Run 16 KB trial BEFORE hard 7.20 cutoff on partially-compressible formats (PNG/PDF/SQLite/game assets)
+    let trial_eligible = matches!(ext.as_str(), "png" | "pdf" | "sqlite" | "db" | "pak" | "vpk" | "bsa" | "ba2");
+    if (trial_eligible && median >= 7.10 && median <= 7.85) || (size >= 1024 * 1024 && median >= 7.15 && median <= 7.72) {
         let mid = (size / 2).min(size.saturating_sub(16384));
         if file.seek(SeekFrom::Start(mid)).is_ok() {
             let mut trial_in = [0u8; 16384];
             if file.read_exact(&mut trial_in).is_ok() {
-                if let Some(lvl) = libdeflater::CompressionLvl::new(1).ok() {
+                if let Ok(lvl) = libdeflater::CompressionLvl::new(1) {
                     let mut comp = libdeflater::Compressor::new(lvl);
                     let mut trial_out = vec![0u8; comp.deflate_compress_bound(trial_in.len())];
                     if let Ok(n) = comp.deflate_compress(&trial_in, &mut trial_out) {
                         let _ = file.seek(SeekFrom::Start(0));
-                        if n as f64 >= trial_in.len() as f64 * 0.96 {
-                            return true;
-                        }
+                        return n as f64 >= trial_in.len() as f64 * 0.96;
                     }
                 }
             }
@@ -195,7 +247,7 @@ pub fn should_auto_store_file(path: &Path, file: &mut File, size: u64) -> bool {
     }
 
     let _ = file.seek(SeekFrom::Start(0));
-    false
+    if known { median > 7.20 } else { median > 7.72 }
 }
 
 /// Known archive format identifiers detected by magic bytes or extension.

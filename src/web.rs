@@ -9,8 +9,8 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE,
-    SET_COOKIE,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, HOST,
+    IF_NONE_MATCH, ORIGIN, RANGE, SET_COOKIE,
 };
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -136,7 +136,29 @@ pub fn generate_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+fn is_localhost_authority(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+        .unwrap_or(&lower);
+    let host = stripped.split('/').next().unwrap_or("");
+    let host_no_port = host.split(':').next().unwrap_or("");
+    matches!(host_no_port, "127.0.0.1" | "localhost")
+}
+
 fn check_auth(req: &Request, state: &AppState) -> bool {
+    // Reject cross-origin DNS-rebinding or foreign Origin/Host requests
+    if let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
+        if !is_localhost_authority(host) {
+            return false;
+        }
+    }
+    if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        if origin != "null" && !is_localhost_authority(origin) {
+            return false;
+        }
+    }
     if state.headless {
         return true;
     }
@@ -239,40 +261,70 @@ async fn api_font_file(axum::extract::Path(name): axum::extract::Path<String>) -
 
 async fn api_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
     let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
-    let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let sys_info = SystemInfo {
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        cpu_brand: detect_cpu_brand(),
-        logical_cores: logical,
-        physical_cores: (logical / 2).max(2),
-        total_ram_mb: detect_ram_mb(),
-        portable: storage::is_portable(),
-        data_dir: storage::data_dir().to_string_lossy().to_string(),
-        exe_path: std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        detected_winrar: storage::detect_external_winrar(),
-        detected_7zip: storage::detect_external_7zip(),
-        os_language: storage::detect_os_language(),
-        formats_count: ALL_ASSOCIATED_EXTENSIONS.len(),
-        extra: std::collections::HashMap::new(),
-    };
+    let (cpu_pct, ram_mb) = state.jobs.sample_sys();
+    let jobs_snap = state.jobs.snapshot();
+    let vrun_snap = state.vrun.list_sessions();
+    let upd_snap = state.last_update.lock().ok().and_then(|u| u.clone());
+    let token = state.token.clone();
+
+    let (sys_info, drives) = tokio::task::spawn_blocking(move || {
+        let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let sys_info = SystemInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            cpu_brand: detect_cpu_brand(),
+            logical_cores: logical,
+            physical_cores: (logical / 2).max(2),
+            total_ram_mb: detect_ram_mb(),
+            portable: storage::is_portable(),
+            data_dir: storage::data_dir().to_string_lossy().to_string(),
+            exe_path: std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            detected_winrar: storage::detect_external_winrar(),
+            detected_7zip: storage::detect_external_7zip(),
+            os_language: storage::detect_os_language(),
+            formats_count: ALL_ASSOCIATED_EXTENSIONS.len(),
+            extra: std::collections::HashMap::new(),
+        };
+        (sys_info, list_drives())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            SystemInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                cpu_brand: "x64 CPU".to_string(),
+                logical_cores: 4,
+                physical_cores: 2,
+                total_ram_mb: 0,
+                portable: storage::is_portable(),
+                data_dir: storage::data_dir().to_string_lossy().to_string(),
+                exe_path: String::new(),
+                detected_winrar: None,
+                detected_7zip: None,
+                os_language: "en".to_string(),
+                formats_count: ALL_ASSOCIATED_EXTENSIONS.len(),
+                extra: std::collections::HashMap::new(),
+            },
+            vec!["C:\\".to_string()],
+        )
+    });
+
     let mut s_pub = settings;
     // Strip DPAPI ciphertexts from browser payload
     for v in s_pub.password_vault.iter_mut() {
         v.secret_b64 = "***".to_string();
     }
-    let (cpu_pct, ram_mb) = state.jobs.sample_sys();
     Json(json!({
-        "token": state.token,
+        "token": token,
         "settings": s_pub,
         "system": sys_info,
         "all_extensions": ALL_ASSOCIATED_EXTENSIONS,
         "recommended_extensions": RECOMMENDED_EXTENSIONS,
         "format_catalog": format_catalog(),
         "telemetry": { "cpu_pct": cpu_pct, "ram_mb": ram_mb },
-        "jobs": state.jobs.snapshot(),
-        "vrun_sessions": state.vrun.list_sessions(),
-        "drives": list_drives(),
-        "update": state.last_update.lock().ok().and_then(|u| u.clone()),
+        "jobs": jobs_snap,
+        "vrun_sessions": vrun_snap,
+        "drives": drives,
+        "update": upd_snap,
     }))
 }
 
@@ -312,53 +364,59 @@ struct FsQuery {
 }
 
 async fn api_fs_list(Query(q): Query<FsQuery>) -> impl IntoResponse {
-    let dir = if q.path.trim().is_empty() {
-        std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("C:\\"))
-    } else {
-        PathBuf::from(&q.path)
-    };
-    let mut entries = Vec::new();
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for item in rd.filter_map(|x| x.ok()) {
-            let p = item.path();
-            let meta = match item.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let is_dir = meta.is_dir();
-            let name = item.file_name().to_string_lossy().to_string();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            let is_arch = !is_dir && detect_format(&p) != ArchiveFormat::Unknown;
-            let modified = meta
-                .modified()
-                .ok()
-                .map(|st| {
-                    let dt: chrono::DateTime<chrono::Local> = st.into();
-                    dt.format("%Y-%m-%d %H:%M").to_string()
-                })
-                .unwrap_or_default();
-            entries.push(FsEntry {
-                name,
-                path: p.to_string_lossy().to_string(),
-                is_dir,
-                size: if is_dir { 0 } else { meta.len() },
-                modified,
-                ext,
-                is_archive: is_arch,
-            });
+    let path_q = q.path.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        let dir = if path_q.trim().is_empty() {
+            std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("C:\\"))
+        } else {
+            PathBuf::from(&path_q)
+        };
+        let mut entries = Vec::new();
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for item in rd.filter_map(|x| x.ok()) {
+                let p = item.path();
+                let meta = match item.metadata() {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let is_dir = meta.is_dir();
+                let name = item.file_name().to_string_lossy().to_string();
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                let is_arch = !is_dir && detect_format(&p) != ArchiveFormat::Unknown;
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .map(|st| {
+                        let dt: chrono::DateTime<chrono::Local> = st.into();
+                        dt.format("%Y-%m-%d %H:%M").to_string()
+                    })
+                    .unwrap_or_default();
+                entries.push(FsEntry {
+                    name,
+                    path: p.to_string_lossy().to_string(),
+                    is_dir,
+                    size: if is_dir { 0 } else { meta.len() },
+                    modified,
+                    ext,
+                    is_archive: is_arch,
+                });
+            }
         }
-    }
-    entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
-    });
-    let parent = dir.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-    Json(json!({
-        "path": dir.to_string_lossy().to_string(),
-        "parent": parent,
-        "entries": entries,
-    }))
+        entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+        });
+        let parent = dir.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        json!({
+            "path": dir.to_string_lossy().to_string(),
+            "parent": parent,
+            "entries": entries,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "path": "", "parent": "", "entries": [] }));
+    Json(payload)
 }
 
 #[derive(Deserialize)]
@@ -456,8 +514,23 @@ struct StreamQuery {
     encoding: String,
 }
 
-/// Zero-disk pure-RAM archive entry streamer with HTTP 206 Partial Content Range seeking
-/// (powers full-res image Lightbox, HTML5 video/audio players, and PDF/HTML viewer with 0 bytes on disk).
+const STREAM_SANDBOX_CSP: &str = "default-src 'none'; sandbox; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline';";
+
+fn zero_copy_arc_body(data: Arc<Vec<u8>>, start: usize, end_exclusive: usize) -> Body {
+    const CHUNK: usize = 256 * 1024;
+    let stream = futures_util::stream::unfold((data, start, end_exclusive), |(buf, pos, end)| async move {
+        if pos >= end {
+            return None;
+        }
+        let next = (pos + CHUNK).min(end);
+        let chunk = axum::body::Bytes::copy_from_slice(&buf[pos..next]);
+        Some((Ok::<_, Infallible>(chunk), (buf, next, end)))
+    });
+    Body::from_stream(stream)
+}
+
+/// Zero-disk pure-RAM archive entry streamer with HTTP 206 Partial Content Range seeking,
+/// ETag caching, strict sandbox CSP (anti-Stored-XSS), and bounded 256 KB streaming chunks.
 async fn api_archive_stream(
     State(state): State<AppState>,
     Query(q): Query<StreamQuery>,
@@ -469,6 +542,7 @@ async fn api_archive_stream(
     let entry_q = q.entry.clone();
     let pw_q = q.password.clone();
     let range_hdr = headers.get(RANGE).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let inm_hdr = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
 
     let loaded = tokio::task::spawn_blocking(move || {
         let (pw, _) = auto_resolve_and_record_password(&st_bg, &p, &pw_q);
@@ -482,6 +556,18 @@ async fn api_archive_stream(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
 
+    if let Some(inm) = inm_hdr {
+        if inm.trim() == cached.etag && range_hdr.is_none() {
+            return Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(ETAG, &cached.etag)
+                .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
+                .header("X-Content-Type-Options", "nosniff")
+                .body(Body::empty())
+                .unwrap();
+        }
+    }
+
     let total = cached.bytes.len();
     if let Some(rh) = range_hdr {
         if let Some(spec) = rh.strip_prefix("bytes=") {
@@ -489,30 +575,44 @@ async fn api_archive_stream(
             let mut parts = first.split('-');
             let s_str = parts.next().unwrap_or("").trim();
             let e_str = parts.next().unwrap_or("").trim();
-            let (start, end) = if s_str.is_empty() {
-                let suffix: usize = e_str.parse().unwrap_or(0);
-                (total.saturating_sub(suffix), total.saturating_sub(1))
+            let parsed = if s_str.is_empty() {
+                e_str.parse::<usize>().ok().filter(|&n| n > 0).map(|suffix| {
+                    (total.saturating_sub(suffix), total.saturating_sub(1))
+                })
             } else {
-                let s: usize = s_str.parse().unwrap_or(0);
-                let e: usize = if e_str.is_empty() {
-                    total.saturating_sub(1)
-                } else {
-                    e_str.parse().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1))
-                };
-                (s, e)
+                s_str.parse::<usize>().ok().and_then(|s| {
+                    if e_str.is_empty() {
+                        Some((s, total.saturating_sub(1)))
+                    } else {
+                        e_str.parse::<usize>().ok().map(|e| (s, e.min(total.saturating_sub(1))))
+                    }
+                })
             };
-            if total > 0 && start <= end && start < total {
-                let slice = cached.bytes[start..=end].to_vec();
-                let len = slice.len();
-                return Response::builder()
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(CONTENT_TYPE, &cached.mime)
-                    .header(ACCEPT_RANGES, "bytes")
-                    .header(CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
-                    .header(CONTENT_LENGTH, len.to_string())
-                    .header(CACHE_CONTROL, "no-store")
-                    .body(Body::from(slice))
-                    .unwrap();
+            match parsed {
+                Some((start, end)) if total > 0 && start <= end && start < total => {
+                    let len = end - start + 1;
+                    return Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header(CONTENT_TYPE, &cached.mime)
+                        .header(ACCEPT_RANGES, "bytes")
+                        .header(CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                        .header(CONTENT_LENGTH, len.to_string())
+                        .header(ETAG, &cached.etag)
+                        .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header(CACHE_CONTROL, "no-store")
+                        .body(zero_copy_arc_body(cached.bytes.clone(), start, end + 1))
+                        .unwrap();
+                }
+                _ => {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(CONTENT_RANGE, format!("bytes */{total}"))
+                        .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
+                        .header("X-Content-Type-Options", "nosniff")
+                        .body(Body::empty())
+                        .unwrap();
+                }
             }
         }
     }
@@ -522,8 +622,11 @@ async fn api_archive_stream(
         .header(CONTENT_TYPE, &cached.mime)
         .header(ACCEPT_RANGES, "bytes")
         .header(CONTENT_LENGTH, total.to_string())
+        .header(ETAG, &cached.etag)
+        .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
+        .header("X-Content-Type-Options", "nosniff")
         .header(CACHE_CONTROL, "no-store")
-        .body(Body::from(cached.bytes.as_ref().clone()))
+        .body(zero_copy_arc_body(cached.bytes.clone(), 0, total))
         .unwrap()
 }
 
@@ -885,14 +988,15 @@ struct BatchConvertReq {
 fn default_lvl() -> u32 { 3 }
 
 async fn api_batch_convert(State(state): State<AppState>, Json(req): Json<BatchConvertReq>) -> impl IntoResponse {
-    let mut ids = Vec::new();
+    let mut job_ids = Vec::new();
+    let ram_limit = state.settings.lock().map(|s| s.ram_limit_mb.max(256)).unwrap_or(512);
     for arch in req.archives {
-        let mgr = state.jobs.clone();
         let out_dir = PathBuf::from(&req.output_dir);
         let fmt = req.target_format.trim_start_matches('.').to_string();
         let lvl = req.level;
         let prof = req.profile;
         let arch_p = PathBuf::from(&arch);
+        let (resolved_pw, _) = auto_resolve_and_record_password(&state, &arch_p, "");
         let stem = crate::engine::security::strip_archive_extensions(
             arch_p.file_name().and_then(|n| n.to_str()).unwrap_or("archive"),
         );
@@ -903,29 +1007,29 @@ async fn api_batch_convert(State(state): State<AppState>, Json(req): Json<BatchC
             dest_dir: tmp_dir.to_string_lossy().to_string(),
             smart_extract: false,
             selected_entries: Vec::new(),
-            password: String::new(),
+            password: resolved_pw,
             encoding: "auto".to_string(),
             overwrite: true,
             profile: prof,
             custom_threads: 0,
-            ram_limit_mb: 256,
-            preserve_timestamps: false,
+            ram_limit_mb: ram_limit,
+            preserve_timestamps: true,
             delete_archive_after: false,
         };
         let p_opts = PackOptions {
             sources: vec![tmp_dir.to_string_lossy().to_string()],
             output_path: out_file.to_string_lossy().to_string(),
-            format: fmt,
+            format: fmt.clone(),
             level: lvl,
             method: String::new(),
             profile: prof,
             custom_threads: 0,
-            ram_limit_mb: 256,
+            ram_limit_mb: ram_limit,
             smart_auto_store: true,
             password: String::new(),
             aes256: true,
             encrypt_headers: false,
-            solid: false,
+            solid: fmt == "7z",
             split_mb: 0,
             comment: String::new(),
             excludes: Vec::new(),
@@ -935,17 +1039,10 @@ async fn api_batch_convert(State(state): State<AppState>, Json(req): Json<BatchC
             sfx: false,
             separate_archives: false,
         };
-        let jid = format!("conv_{}", rand::random::<u32>());
-        ids.push(jid);
-        tokio::task::spawn_blocking(move || {
-            let sink = Arc::new(crate::engine::zip_fast::NoopProgress);
-            if crate::engine::codecs::extract_archive(&e_opts, sink).is_ok() {
-                let _ = mgr.spawn_pack(p_opts);
-            }
-            let _ = fs::remove_dir_all(&tmp_dir);
-        });
+        let jid = state.jobs.spawn_convert(e_opts, p_opts, tmp_dir);
+        job_ids.push(jid);
     }
-    Json(json!({ "started": ids.len() }))
+    Json(json!({ "started": job_ids.len(), "job_ids": job_ids }))
 }
 
 #[derive(Deserialize)]
@@ -1310,6 +1407,9 @@ async fn api_vault_update(State(state): State<AppState>, Json(req): Json<VaultUp
     if !found {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "Vault entry not found" })));
     }
+    if let Ok(mut g) = state.unlocked_passwords.lock() {
+        g.retain(|_, m| m.id != req.id);
+    }
     (StatusCode::OK, Json(json!({ "vault": list })))
 }
 
@@ -1326,6 +1426,9 @@ async fn api_vault_delete(State(state): State<AppState>, Json(req): Json<VaultId
     } else {
         Vec::new()
     };
+    if let Ok(mut g) = state.unlocked_passwords.lock() {
+        g.retain(|_, m| m.id != req.id);
+    }
     Json(json!({ "vault": list }))
 }
 
@@ -1455,13 +1558,62 @@ struct UpdateInstallReq {
 }
 
 async fn api_update_install(State(state): State<AppState>, Json(req): Json<UpdateInstallReq>) -> impl IntoResponse {
-    let exp = updater::extract_expected_sha256(&req.notes, &req.asset_name);
+    // Prefer server-verified release metadata from `state.last_update` over client-supplied notes
+    let server_notes = state
+        .last_update
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|u| u.notes.clone()))
+        .unwrap_or_default();
+    let exp = updater::extract_expected_sha256(&server_notes, &req.asset_name)
+        .or_else(|| updater::extract_expected_sha256(&req.notes, &req.asset_name));
     match updater::download_and_verify_installer(&state.http_client, &req.url, &req.asset_name, exp).await {
         Ok(path) => {
+            storage::append_log("INFO", &format!("Update verified and launching: {}", path.display()));
             emit_host(&state, UserEvent::LaunchUpdate(path.to_string_lossy().to_string()));
             (StatusCode::OK, Json(json!({ "ok": true, "path": path.to_string_lossy().to_string() })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => {
+            storage::append_log("ERROR", &format!("Update verification failed: {e}"));
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })))
+        }
+    }
+}
+
+async fn api_diagnostics_export(State(state): State<AppState>) -> impl IntoResponse {
+    let headless = state.headless;
+    let res = tokio::task::spawn_blocking(move || {
+        let default_name = format!(
+            "storm_archivator_diag_{}.zip",
+            chrono::Local::now().format("%Y%m%d_%H%M%S")
+        );
+        if headless {
+            let p = storage::data_dir().join(&default_name);
+            return storage::export_diagnostics_bundle(&p).map(|x| Some(x.to_string_lossy().to_string()));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("ZIP", &["zip"])
+                .save_file()
+            {
+                return storage::export_diagnostics_bundle(&path).map(|x| Some(x.to_string_lossy().to_string()));
+            }
+            Ok(None)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let p = storage::data_dir().join(&default_name);
+            storage::export_diagnostics_bundle(&p).map(|x| Some(x.to_string_lossy().to_string()))
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(path))) => (StatusCode::OK, Json(json!({ "ok": true, "path": path }))).into_response(),
+        Ok(Ok(None)) => (StatusCode::OK, Json(json!({ "ok": false, "cancelled": true }))).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
 
@@ -1530,12 +1682,13 @@ async fn api_events(State(state): State<AppState>) -> Sse<impl futures_util::Str
 
 fn tokio_stream_from_rx(rx: broadcast::Receiver<String>) -> impl futures_util::Stream<Item = String> {
     futures_util::stream::unfold(rx, |mut r| async move {
-        loop {
-            match r.recv().await {
-                Ok(msg) => return Some((msg, r)),
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return None,
+        match r.recv().await {
+            Ok(msg) => Some((msg, r)),
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                let resync = json!({ "type": "resync", "skipped": skipped }).to_string();
+                Some((resync, r))
             }
+            Err(broadcast::error::RecvError::Closed) => None,
         }
     })
 }
@@ -1591,6 +1744,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/vault/delete", post(api_vault_delete))
         .route("/api/update/check", post(api_update_check))
         .route("/api/update/install", post(api_update_install))
+        .route("/api/diagnostics/export", post(api_diagnostics_export))
         .route("/api/window", post(api_window_action))
         .route("/api/cli-action", post(api_cli_action))
         .route("/api/events", get(api_events))

@@ -327,6 +327,11 @@ def main() -> None:
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "pack_tasks.png"))
 
+            # Mark demo_1 completed before shooting Benchmark, Settings & Guide so topbar shows READY instead of RUNNING
+            idle_jobs = [dict(j, status="completed", progress_pct=100.0) for j in demo_jobs]
+            page.evaluate(f"window.__stormSeedDemo({json.dumps({'jobs': idle_jobs})})")
+            page.wait_for_timeout(150)
+
             # Benchmark view
             page.evaluate("window.__stormSwitchView('benchmark')")
             page.wait_for_timeout(450)
@@ -375,6 +380,18 @@ def main() -> None:
             audit_issues.extend(run_dom_audit(page2, "1150x760@1.5x", check_ru_dates=False))
             page2.close()
 
+            # Pass 3: Arabic RTL layout & overflow audit (1400x860@1x)
+            page3 = browser.new_page(viewport={"width": 1400, "height": 860}, device_scale_factor=1)
+            page3.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            page3.wait_for_timeout(450)
+            page3.evaluate("window.__stormSeedDemo({ language: 'ar' })")
+            page3.wait_for_timeout(300)
+            rtl_dir = page3.evaluate("document.documentElement.dir")
+            if rtl_dir != "rtl":
+                audit_issues.append(f"[RTL-ar] Expected documentElement.dir='rtl', got {rtl_dir!r}")
+            audit_issues.extend(run_dom_audit(page3, "RTL-ar@1400x860", check_ru_dates=False))
+            page3.close()
+
             browser.close()
 
         print("Captured screenshots:", sorted(p.name for p in SHOTS.iterdir() if p.is_file()))
@@ -383,7 +400,7 @@ def main() -> None:
             for iss in audit_issues:
                 print(" ", iss)
             raise SystemExit(1)
-        print("[PASS] Playwright DOM/i18n/date/overflow audit PASSED at 1400x860@1x and 1150x760@1.5x!")
+        print("[PASS] Playwright DOM/i18n/date/RTL/overflow audit PASSED at 1400x860@1x, 1150x760@1.5x, and RTL-ar!")
     finally:
         proc.terminate()
         try:

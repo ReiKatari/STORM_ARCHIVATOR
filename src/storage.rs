@@ -1,8 +1,16 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::engine::scheduler::ResourceProfile;
 use crate::models::AppSettings;
+
+static SETTINGS_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static LOG_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+const MAX_LOG_FILE_BYTES: u64 = 512 * 1024;
+const MAX_LOG_ROTATIONS: usize = 3;
 
 const CRYPTPROTECT_UI_FORBIDDEN_FLAG: u32 = 0x1;
 
@@ -170,17 +178,53 @@ pub fn load_settings_in_dir(dir: &Path) -> AppSettings {
 }
 
 pub fn save_settings_in_dir(dir: &Path, settings: &AppSettings) -> std::io::Result<()> {
+    let _guard = SETTINGS_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(dir)?;
     let p = dir.join("settings.json");
     let bak = dir.join("settings.json.bak");
-    let tmp = dir.join("settings.json.tmp");
-    let json = serde_json::to_string_pretty(settings).unwrap_or_default();
-    fs::write(&tmp, json.as_bytes())?;
+    let unique = format!("settings.{}.{}.tmp", std::process::id(), rand::random::<u32>());
+    let tmp = dir.join(unique);
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| std::io::Error::other(format!("Failed to serialize settings: {e}")))?;
+    if json.trim().is_empty() {
+        return Err(std::io::Error::other("Serialized settings payload is empty"));
+    }
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+    }
     if p.exists() {
         let _ = fs::copy(&p, &bak);
     }
-    if let Err(_) = fs::rename(&tmp, &p) {
-        let _ = fs::copy(&tmp, &p);
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+        if p.exists() {
+            let p_w: Vec<u16> = OsStr::new(&p).encode_wide().chain(std::iter::once(0)).collect();
+            let tmp_w: Vec<u16> = OsStr::new(&tmp).encode_wide().chain(std::iter::once(0)).collect();
+            let ok = unsafe {
+                ReplaceFileW(
+                    p_w.as_ptr(),
+                    tmp_w.as_ptr(),
+                    std::ptr::null(),
+                    REPLACEFILE_IGNORE_MERGE_ERRORS,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
+        }
+    }
+    if fs::rename(&tmp, &p).is_err() {
+        fs::copy(&tmp, &p)?;
         let _ = fs::remove_file(&tmp);
     }
     Ok(())
@@ -357,24 +401,158 @@ pub fn import_safe_backup_json(current: &AppSettings, raw: &str) -> anyhow::Resu
 }
 
 pub fn write_runtime_endpoint(port: u16, token: &str) {
+    write_runtime_endpoint_with_hwnd(port, token, 0);
+}
+
+pub fn write_runtime_endpoint_with_hwnd(port: u16, token: &str, hwnd: isize) {
     let p = runtime_endpoint_path();
     let body = serde_json::json!({
         "port": port,
         "token": token,
+        "hwnd": hwnd,
+        "pid": std::process::id(),
     });
     let _ = fs::write(p, body.to_string());
 }
 
 pub fn read_runtime_endpoint() -> Option<(u16, String)> {
+    read_runtime_endpoint_full().map(|(port, token, _)| (port, token))
+}
+
+pub fn read_runtime_endpoint_full() -> Option<(u16, String, isize)> {
     let raw = fs::read_to_string(runtime_endpoint_path()).ok()?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let port = val.get("port")?.as_u64()? as u16;
     let token = val.get("token")?.as_str()?.to_string();
-    Some((port, token))
+    let hwnd = val.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
+    Some((port, token, hwnd))
 }
 
 pub fn clear_runtime_endpoint() {
     let _ = fs::remove_file(runtime_endpoint_path());
+}
+
+pub fn logs_dir() -> PathBuf {
+    let d = data_dir().join("logs");
+    let _ = fs::create_dir_all(&d);
+    d
+}
+
+fn sanitize_log_line(raw: &str) -> String {
+    // Redact obvious secret tokens / passwords before writing to disk
+    let mut out = raw.replace(['\r', '\n'], " ");
+    for marker in ["storm_pat_", "token=", "password="] {
+        if let Some(idx) = out.to_ascii_lowercase().find(marker) {
+            let cut = (idx + marker.len()).min(out.len());
+            out.replace_range(cut.., "[REDACTED]");
+        }
+    }
+    out
+}
+
+/// Append a timestamped line to rotating log `data_dir()/logs/storm_archivator.log` (max 3 x 512 KB).
+pub fn append_log(level: &str, msg: &str) {
+    let _g = LOG_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = logs_dir();
+    let cur = dir.join("storm_archivator.log");
+    if let Ok(meta) = fs::metadata(&cur) {
+        if meta.len() >= MAX_LOG_FILE_BYTES {
+            for i in (1..MAX_LOG_ROTATIONS).rev() {
+                let src = dir.join(format!("storm_archivator.{i}.log"));
+                let dst = dir.join(format!("storm_archivator.{}.log", i + 1));
+                if src.exists() {
+                    let _ = fs::rename(&src, &dst);
+                }
+            }
+            let _ = fs::rename(&cur, dir.join("storm_archivator.1.log"));
+        }
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&cur) {
+        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+        let clean = sanitize_log_line(msg);
+        let _ = writeln!(f, "[{ts}] [{level}] [pid={}] {clean}", std::process::id());
+    }
+}
+
+/// Install a global panic hook recording crash diagnostics into rotating logs.
+pub fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        append_log("PANIC", &format!("Panic at {loc}: {payload}"));
+        prev(info);
+    }));
+}
+
+/// Export a sanitized RMA diagnostics ZIP bundle (logs, sanitized settings without DPAPI secrets,
+/// system info, shell extension presence, and orphaned temp entries).
+pub fn export_diagnostics_bundle(out_path: &Path) -> anyhow::Result<PathBuf> {
+    let settings = load_settings();
+    let safe_cfg = export_safe_backup_json(&settings);
+    let dll_exists = exe_dir().join("storm_shell_ext.dll").exists();
+    let msix_exists = exe_dir().join("storm_shell_ext.msix").exists();
+    let mut temp_orphans = Vec::new();
+    if let Ok(rd) = fs::read_dir(std::env::temp_dir()) {
+        for item in rd.filter_map(|e| e.ok()) {
+            let n = item.file_name().to_string_lossy().to_string();
+            if n.starts_with("storm_vrun_") || n.starts_with("storm_conv_") || n.starts_with("storm_prev_") {
+                temp_orphans.push(n);
+            }
+        }
+    }
+    let summary = serde_json::json!({
+        "app": "STORM ARCHIVATOR",
+        "version": env!("CARGO_PKG_VERSION"),
+        "portable": is_portable(),
+        "os_language": detect_os_language(),
+        "shell_ext_dll_present": dll_exists,
+        "shell_ext_msix_present": msix_exists,
+        "detected_winrar": detect_external_winrar().is_some(),
+        "detected_7zip": detect_external_7zip().is_some(),
+        "temp_orphans_count": temp_orphans.len(),
+        "temp_orphans": temp_orphans,
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+    });
+
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let f = fs::File::create(out_path)?;
+    let mut zw = zip::ZipWriter::new(f);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zw.start_file("diagnostics_summary.json", opts)?;
+    zw.write_all(serde_json::to_string_pretty(&summary)?.as_bytes())?;
+    zw.start_file("settings_sanitized.json", opts)?;
+    zw.write_all(serde_json::to_string_pretty(&safe_cfg)?.as_bytes())?;
+
+    let ldir = logs_dir();
+    if let Ok(rd) = fs::read_dir(&ldir) {
+        for item in rd.filter_map(|e| e.ok()) {
+            let p = item.path();
+            if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("log") {
+                if let Ok(bytes) = fs::read(&p) {
+                    let name = format!("logs/{}", item.file_name().to_string_lossy());
+                    zw.start_file(name, opts)?;
+                    zw.write_all(&bytes)?;
+                }
+            }
+        }
+    }
+    zw.finish()?;
+    Ok(out_path.to_path_buf())
 }
 
 pub fn detect_os_language() -> String {
@@ -473,8 +651,12 @@ pub fn dpapi_unprotect(b64: &str) -> Option<String> {
         if ok == 0 || out_blob.pbData.is_null() {
             return None;
         }
-        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
+        let slice = unsafe { std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize) };
         let res = String::from_utf8(slice.to_vec()).ok();
+        // Zeroize decrypted plaintext buffer before freeing Win32 heap memory
+        for b in slice.iter_mut() {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
         unsafe {
             windows_sys::Win32::Foundation::LocalFree(out_blob.pbData as _);
         }

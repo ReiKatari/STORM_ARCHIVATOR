@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN_DASHES = {"\u2012", "\u2013", "\u2014", "\u2015"}
 SKIP_DIRS = {"target", "Files", "WORK", ".git", "bin", "obj", "__pycache__"}
-TEXT_EXTS = {".rs", ".js", ".html", ".css", ".cs", ".csproj", ".manifest", ".py", ".md", ".toml", ".json"}
+TEXT_EXTS = {".rs", ".js", ".html", ".css", ".cs", ".csproj", ".manifest", ".py", ".md", ".toml", ".json", ".ps1", ".xml"}
 
 
 def check_dashes() -> list[str]:
@@ -118,9 +118,25 @@ def check_version_parity() -> list[str]:
     if not m:
         return ["Cargo.toml version not found"]
     ver = m.group(1)
+    if 'license = "MIT"' not in cargo:
+        issues.append("Cargo.toml missing license = \"MIT\" metadata")
+    shell_cargo = (ROOT / "shell_ext" / "Cargo.toml").read_text(encoding="utf-8")
+    if f'version = "{ver}"' not in shell_cargo:
+        issues.append(f"shell_ext/Cargo.toml version mismatch (expected {ver})")
+    if 'license = "MIT"' not in shell_cargo:
+        issues.append("shell_ext/Cargo.toml missing license = \"MIT\" metadata")
+    appx = (ROOT / "shell_ext" / "AppxManifest.xml").read_text(encoding="utf-8")
+    if f'Version="{ver}.0"' not in appx:
+        issues.append(f"shell_ext/AppxManifest.xml Version mismatch (expected {ver}.0)")
     csproj = (ROOT / "installer" / "StormArchivator.Installer.csproj").read_text(encoding="utf-8")
-    if f"<Version>{ver}</Version>" not in csproj:
-        issues.append(f"csproj Version mismatch (expected {ver})")
+    for tag, expected in (
+        ("AssemblyName", f"STORM_ARCHIVATOR_{ver}_Setup"),
+        ("Version", ver),
+        ("AssemblyVersion", f"{ver}.0"),
+        ("FileVersion", f"{ver}.0"),
+    ):
+        if f"<{tag}>{expected}</{tag}>" not in csproj:
+            issues.append(f"csproj {tag} mismatch (expected {expected})")
     prog = (ROOT / "installer" / "Program.cs").read_text(encoding="utf-8")
     if f'AppVersion = "{ver}"' not in prog:
         issues.append(f"Program.cs AppVersion mismatch (expected {ver})")
@@ -132,6 +148,21 @@ def check_version_parity() -> list[str]:
     ps1 = (ROOT / "tools" / "sign_and_package.ps1").read_text(encoding="utf-8")
     if f'$Version = "{ver}"' not in ps1:
         issues.append(f"sign_and_package.ps1 Version mismatch (expected {ver})")
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    if f'id="aboutVersion">{ver}</div>' not in html or f'id="updCurVer">{ver}</strong>' not in html:
+        issues.append(f"ui/index.html fallback version mismatch (expected {ver})")
+    app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+    if f'"{ver}"' not in app_js:
+        issues.append(f"ui/app.js fallback version mismatch (expected {ver})")
+    return issues
+
+
+def check_legal_files() -> list[str]:
+    issues = []
+    for rel in ("LICENSE", "THIRD_PARTY_NOTICES.txt"):
+        p = ROOT / rel
+        if not p.exists() or p.stat().st_size < 100:
+            issues.append(f"Missing or empty legal file: {rel}")
     return issues
 
 
@@ -158,7 +189,7 @@ def check_all_i18n_literals_and_law61_62() -> list[str]:
             "mode_", "set_", "tab_", "ctx_", "assoc_", "vault_", "about_", "ack_", "upd_",
             "formats_", "fmt_", "analyze_", "an_", "comment_", "rename_", "drop_", "search_",
             "srch_", "export_", "batch_", "msg_", "err_", "ok_", "unit_", "crumb_", "tag_",
-            "job_", "status_", "state_", "kind_", "lbl_", "theme_", "enc_", "chart_",
+            "job_", "status_", "state_", "kind_", "lbl_", "theme_", "enc_", "chart_", "diag_",
         )
         for rel in ("ui/app.js", "ui/charts.js", "ui/guide.js", "ui/index.html"):
             txt = (ROOT / rel).read_text(encoding="utf-8")
@@ -250,6 +281,7 @@ def main() -> None:
     issues.extend(check_readme())
     issues.extend(check_i18n())
     issues.extend(check_version_parity())
+    issues.extend(check_legal_files())
     issues.extend(check_canonical_ui_rules())
     issues.extend(check_all_i18n_literals_and_law61_62())
     issues.extend(check_installer_standard())

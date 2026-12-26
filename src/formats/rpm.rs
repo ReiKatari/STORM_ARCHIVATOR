@@ -65,30 +65,22 @@ pub fn list_rpm(path: &Path) -> Result<ArchiveInfo> {
     let mut info = match kind {
         "zst" => {
             let mut dec = zstd::stream::read::Decoder::new(r)?;
-            let mut data = Vec::new();
-            dec.read_to_end(&mut data)?;
-            let entries = cpio::read_cpio_entries_meta(&mut std::io::Cursor::new(data))?;
+            let entries = cpio::read_cpio_entries_meta_stream(&mut dec)?;
             build_info(path, file_size, entries, "RPM (Zstd+CPIO)")
         }
         "xz" => {
             let mut dec = xz2::read::XzDecoder::new(r);
-            let mut data = Vec::new();
-            dec.read_to_end(&mut data)?;
-            let entries = cpio::read_cpio_entries_meta(&mut std::io::Cursor::new(data))?;
+            let entries = cpio::read_cpio_entries_meta_stream(&mut dec)?;
             build_info(path, file_size, entries, "RPM (XZ+CPIO)")
         }
         "gz" => {
             let mut dec = flate2::read::GzDecoder::new(r);
-            let mut data = Vec::new();
-            dec.read_to_end(&mut data)?;
-            let entries = cpio::read_cpio_entries_meta(&mut std::io::Cursor::new(data))?;
+            let entries = cpio::read_cpio_entries_meta_stream(&mut dec)?;
             build_info(path, file_size, entries, "RPM (GZ+CPIO)")
         }
         "bz2" => {
             let mut dec = bzip2::read::BzDecoder::new(r);
-            let mut data = Vec::new();
-            dec.read_to_end(&mut data)?;
-            let entries = cpio::read_cpio_entries_meta(&mut std::io::Cursor::new(data))?;
+            let entries = cpio::read_cpio_entries_meta_stream(&mut dec)?;
             build_info(path, file_size, entries, "RPM (BZ2+CPIO)")
         }
         _ => {

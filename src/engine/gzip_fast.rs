@@ -163,7 +163,7 @@ impl<W: Write> ParallelGzipWriter<W> {
     fn flush_pending(&mut self, final_flush: bool) -> io::Result<()> {
         self.ensure_header()?;
         if self.pending.is_empty() {
-            if final_flush && self.total_in == 0 {
+            if final_flush {
                 let empty_end = [0x01u8, 0x00, 0x00, 0xFF, 0xFF];
                 self.inner.write_all(&empty_end)?;
                 self.total_out += empty_end.len() as u64;

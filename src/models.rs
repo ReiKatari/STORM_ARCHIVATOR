@@ -284,6 +284,16 @@ pub struct AppSettings {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub post_queue_action: String,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
+    #[serde(default)]
+    pub window_w: Option<u32>,
+    #[serde(default)]
+    pub window_h: Option<u32>,
+    #[serde(default)]
+    pub window_maximized: bool,
 }
 
 impl Default for AppSettings {
@@ -318,6 +328,11 @@ impl Default for AppSettings {
             password_vault: Vec::new(),
             sidebar_collapsed: false,
             post_queue_action: String::new(),
+            window_x: None,
+            window_y: None,
+            window_w: None,
+            window_h: None,
+            window_maximized: false,
         }
     }
 }

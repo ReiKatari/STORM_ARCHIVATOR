@@ -1296,7 +1296,7 @@ namespace StormArchivator.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM ARCHIVATOR";
-        private const string AppVersion = "1.3.3";
+        private const string AppVersion = "1.3.4";
         private const string AppFolderName = "STORM ARCHIVATOR";
         private const string ExeName = "STORM ARCHIVATOR.exe";
         private const string UninstallExeName = "Uninstall.exe";
@@ -1971,7 +1971,7 @@ namespace StormArchivator.Installer
             return Languages[1]; // en
         }
 
-        private static string? DetectExistingInstall()
+        internal static string? DetectExistingInstall()
         {
             foreach (var sub in new[] { UninstallSubKey, @"Software\Microsoft\Windows\CurrentVersion\Uninstall\STORM_ARCHIVATOR" })
             {
@@ -2743,6 +2743,14 @@ namespace StormArchivator.Installer
             }
 
             onProgress?.Invoke(40, "extract");
+            try
+            {
+                foreach (var stale in Directory.GetFiles(opts.TargetDir, "*.old_storm*", SearchOption.AllDirectories))
+                {
+                    try { File.Delete(stale); } catch { }
+                }
+            }
+            catch { }
             var asm = Assembly.GetExecutingAssembly();
             string root = Path.GetFullPath(opts.TargetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             foreach (var name in asm.GetManifestResourceNames())
@@ -2763,7 +2771,13 @@ namespace StormArchivator.Installer
                     try { entry.ExtractToFile(outPath, overwrite: true); }
                     catch (IOException)
                     {
-                        try { File.Move(outPath, outPath + ".old_storm", overwrite: true); entry.ExtractToFile(outPath, overwrite: true); } catch { }
+                        try
+                        {
+                            string backup = outPath + ".old_storm." + Guid.NewGuid().ToString("N").Substring(0, 8);
+                            File.Move(outPath, backup, overwrite: true);
+                            entry.ExtractToFile(outPath, overwrite: true);
+                        }
+                        catch { }
                     }
                     done++;
                     onProgress?.Invoke(40 + (int)((float)done / total * 45), "extract");
@@ -3093,8 +3107,12 @@ namespace StormArchivator.Installer
             }
             if (silent || autoRun)
             {
-                string target = InstallerForm.GetDefaultStandardPath(null);
-                InstallerForm.PerformInstall(new InstallerForm.InstallOptions(target, false, true, true, true, true));
+                string? existingDir = InstallerForm.DetectExistingInstall();
+                string target = !string.IsNullOrWhiteSpace(existingDir)
+                    ? existingDir
+                    : InstallerForm.GetDefaultStandardPath(null);
+                bool isPortable = File.Exists(Path.Combine(target, ".portable"));
+                InstallerForm.PerformInstall(new InstallerForm.InstallOptions(target, isPortable, !isPortable, !isPortable, true, !isPortable));
                 if (autoRun)
                 {
                     string exePath = Path.Combine(target, "STORM ARCHIVATOR.exe");

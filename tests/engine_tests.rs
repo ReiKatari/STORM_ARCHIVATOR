@@ -1064,3 +1064,371 @@ fn site_bound_key_vault_zone_identifier_auto_unlock() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn verify_archive_password_no_false_positive_on_rar_and_zip() {
+    use storm_archivator_core::engine::codecs::verify_archive_password;
+
+    let base = make_temp_dir("verify_pw_strict");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    // Include a 0-byte file first (alphabetically) to ensure empty entry never causes false positive!
+    fs::write(src.join("00_empty.txt"), b"").unwrap();
+    fs::write(src.join("01_payload.txt"), "Strict password check payload! ".repeat(40)).unwrap();
+
+    // 1. Encrypted ZIP (both AES-256 and ZipCrypto)
+    for aes in [true, false] {
+        let z = base.join(if aes { "aes.zip" } else { "zipcrypto.zip" });
+        let mut pz = default_pack(&src, &z, "zip");
+        pz.password = "StrictZip#2026".to_string();
+        pz.aes256 = aes;
+        pack_archive(&pz, Arc::new(NoopProgress)).unwrap();
+        assert!(!verify_archive_password(&z, "WrongPassword!"), "ZIP false positive (aes={aes})");
+        assert!(verify_archive_password(&z, "StrictZip#2026"), "ZIP valid password rejected (aes={aes})");
+    }
+
+    // 2. Corrupt / unreadable RAR header must NEVER return true
+    let bad_rar = base.join("corrupt_hp.rar");
+    let mut junk = b"Rar!\x1A\x07\x01\x00".to_vec();
+    junk.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04, 0xFF, 0xEE]);
+    fs::write(&bad_rar, &junk).unwrap();
+    assert!(
+        !verify_archive_password(&bad_rar, "AnyWrongPassword"),
+        "Unreadable/corrupt RAR header must return false"
+    );
+
+    // 3. Real WinRAR -hp header-encrypted RAR5 if Rar.exe is present
+    if let Some(rar_bin) = storm_archivator_core::storage::detect_external_winrar() {
+        let hp_rar = base.join("header_enc.rar");
+        let st = Command::new(&rar_bin)
+            .args([
+                "a", "-ep1", "-r", "-ma5", "-m3", "-hpStrictRar#2026", "-idq",
+                hp_rar.to_str().unwrap(),
+                src.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        if st.success() && hp_rar.exists() {
+            assert!(!verify_archive_password(&hp_rar, "WrongPassword!"), "RAR -hp false positive!");
+            assert!(verify_archive_password(&hp_rar, "StrictRar#2026"), "RAR -hp valid password rejected!");
+        }
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn gzip_exact_batch_multiple_bfinal_valid() {
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+
+    let base = make_temp_dir("gzip_bfinal");
+    // Exactly 8 MiB = 4 * 2 MiB blocks (exact multiple of batch_limit on 2-thread run -> exercises BFINAL=1 edge case!)
+    let exact_len = 8 * 1024 * 1024usize;
+    let mut payload = Vec::with_capacity(exact_len);
+    let pat = b"STORM_GZIP_BFINAL_BOUNDARY_LINE_0123456789ABCDEF_REPEAT_CHECK!\n\n";
+    while payload.len() < exact_len {
+        let rem = exact_len - payload.len();
+        payload.extend_from_slice(&pat[..rem.min(pat.len())]);
+    }
+    let src_file = base.join("exact_8mb.bin");
+    fs::write(&src_file, &payload).unwrap();
+    let expected_sha = sha256_file(&src_file);
+
+    let gz_path = base.join("exact_8mb.bin.gz");
+    let mut p = default_pack(&src_file, &gz_path, "gz");
+    p.level = 3;
+    p.custom_threads = 2;
+    pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+    // Decode with standard flate2 GzDecoder (strictly checks BFINAL + CRC32 + ISIZE)
+    let mut dec = GzDecoder::new(fs::File::open(&gz_path).unwrap());
+    let mut decoded = Vec::with_capacity(exact_len);
+    dec.read_to_end(&mut decoded).expect("flate2 GzDecoder rejected exact-batch-multiple GZIP!");
+    assert_eq!(decoded.len(), exact_len);
+    let out_file = base.join("decoded.bin");
+    fs::write(&out_file, &decoded).unwrap();
+    assert_eq!(sha256_file(&out_file), expected_sha);
+
+    let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+    if sevenz.exists() {
+        let st = Command::new(sevenz).args(["t", gz_path.to_str().unwrap()]).status().unwrap();
+        assert!(st.success(), "7z.exe rejected exact-batch-multiple GZIP!");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn zip_corrupt_crc_rejected_and_cp866_extract_parity() {
+    use storm_archivator_core::engine::codecs::preview_entry;
+
+    let base = make_temp_dir("zip_crc_cp866");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    let marker = b"STORM_CRC32_INTEGRITY_SENTINEL_PAYLOAD_1234567890";
+    fs::write(src.join("check.txt"), marker).unwrap();
+
+    // 1. Corrupt 1 byte of Stored payload -> extract_archive MUST fail CRC-32 check!
+    let bad_zip = base.join("corrupt_crc.zip");
+    let mut p = default_pack(&src, &bad_zip, "zip");
+    p.level = 0; // Stored so sentinel bytes appear verbatim in archive
+    pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+    let mut raw = fs::read(&bad_zip).unwrap();
+    let pos = raw
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .expect("Sentinel bytes not found in Stored ZIP");
+    raw[pos + 5] ^= 0xFF; // flip 1 byte inside payload without updating CRC-32
+    fs::write(&bad_zip, &raw).unwrap();
+
+    let ext_bad = base.join("ext_bad");
+    let res = extract_archive(&default_extract(&bad_zip, &ext_bad), Arc::new(NoopProgress));
+    assert!(res.is_err(), "Corrupt ZIP payload CRC-32 MUST be rejected by extract_archive!");
+
+    // 2. Build raw CP866 (non-UTF8, flag bit 11 = 0) Stored ZIP for "отчет_866.txt"
+    let (cp866_name, _, _) = encoding_rs::IBM866.encode("отчет_866.txt");
+    let name_bytes = cp866_name.as_ref();
+    let body = b"CP866_EXTRACTION_AND_PREVIEW_OK";
+    let crc = crc32fast::hash(body);
+    let mut zbytes: Vec<u8> = Vec::new();
+    // Local file header
+    zbytes.extend_from_slice(&0x04034B50u32.to_le_bytes());
+    zbytes.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    zbytes.extend_from_slice(&0u16.to_le_bytes());  // flags = 0 (NOT UTF-8)
+    zbytes.extend_from_slice(&0u16.to_le_bytes());  // method = Stored
+    zbytes.extend_from_slice(&0u16.to_le_bytes());  // mod time
+    zbytes.extend_from_slice(&0x5821u16.to_le_bytes()); // mod date
+    zbytes.extend_from_slice(&crc.to_le_bytes());
+    zbytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    zbytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    zbytes.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());  // extra len
+    zbytes.extend_from_slice(name_bytes);
+    zbytes.extend_from_slice(body);
+    let cd_offset = zbytes.len() as u32;
+    // Central directory header
+    zbytes.extend_from_slice(&0x02014B50u32.to_le_bytes());
+    zbytes.extend_from_slice(&20u16.to_le_bytes());
+    zbytes.extend_from_slice(&20u16.to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());  // flags = 0
+    zbytes.extend_from_slice(&0u16.to_le_bytes());  // method = Stored
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+    zbytes.extend_from_slice(&0x5821u16.to_le_bytes());
+    zbytes.extend_from_slice(&crc.to_le_bytes());
+    zbytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    zbytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    zbytes.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+    zbytes.extend_from_slice(&0u32.to_le_bytes());
+    zbytes.extend_from_slice(&0u32.to_le_bytes());  // local header offset
+    zbytes.extend_from_slice(name_bytes);
+    let cd_size = (zbytes.len() as u32) - cd_offset;
+    // EOCD
+    zbytes.extend_from_slice(&0x06054B50u32.to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+    zbytes.extend_from_slice(&1u16.to_le_bytes());
+    zbytes.extend_from_slice(&1u16.to_le_bytes());
+    zbytes.extend_from_slice(&cd_size.to_le_bytes());
+    zbytes.extend_from_slice(&cd_offset.to_le_bytes());
+    zbytes.extend_from_slice(&0u16.to_le_bytes());
+
+    let cp_zip = base.join("cp866_legacy.zip");
+    fs::write(&cp_zip, &zbytes).unwrap();
+
+    let info = list_archive(&cp_zip, Some("cp866"), "").unwrap();
+    assert_eq!(info.entries.len(), 1);
+    assert_eq!(info.entries[0].path, "отчет_866.txt");
+
+    let ext_cp = base.join("ext_cp866");
+    let mut eopts = default_extract(&cp_zip, &ext_cp);
+    eopts.encoding = "cp866".to_string();
+    extract_archive(&eopts, Arc::new(NoopProgress)).unwrap();
+    assert_eq!(fs::read(ext_cp.join("отчет_866.txt")).unwrap(), body);
+
+    let prev = preview_entry(&cp_zip, "отчет_866.txt", "", Some("cp866")).unwrap();
+    assert!(prev.content.contains("CP866_EXTRACTION_AND_PREVIEW_OK"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn malformed_containers_and_legacy_no_oom_panic() {
+    let base = make_temp_dir("malformed_no_oom");
+
+    // 1. Malformed XAR with huge toc_comp (500 MB) in a 32-byte file
+    let xar_p = base.join("bad.xar");
+    let mut xar = Vec::new();
+    xar.extend_from_slice(b"xar!");
+    xar.extend_from_slice(&28u16.to_be_bytes());
+    xar.extend_from_slice(&1u16.to_be_bytes());
+    xar.extend_from_slice(&(500_000_000u64).to_be_bytes()); // toc_comp
+    xar.extend_from_slice(&(500_000_000u64).to_be_bytes()); // toc_uncomp
+    xar.extend_from_slice(&1u32.to_be_bytes());
+    fs::write(&xar_p, &xar).unwrap();
+    assert!(list_archive(&xar_p, None, "").is_err(), "Malformed XAR should return Err");
+
+    // 2. Malformed CPIO with huge namesize = 0xFFFFFFFF
+    let cpio_p = base.join("bad.cpio");
+    let mut cpio = Vec::new();
+    cpio.extend_from_slice(b"070701");
+    for _ in 0..11 {
+        cpio.extend_from_slice(b"00000000");
+    }
+    cpio.extend_from_slice(b"FFFFFFFF"); // namesize
+    cpio.extend_from_slice(b"00000000"); // check
+    fs::write(&cpio_p, &cpio).unwrap();
+    assert!(list_archive(&cpio_p, None, "").is_err(), "Malformed CPIO should return Err");
+
+    // 3. Malformed LTAR (.arch00) with huge file count
+    let ltar_p = base.join("bad.arch00");
+    let mut ltar = Vec::new();
+    ltar.extend_from_slice(b"LTAR");
+    ltar.extend_from_slice(&3u32.to_le_bytes());
+    ltar.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes()); // name table size
+    ltar.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes()); // dir count
+    ltar.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes()); // file count
+    ltar.extend_from_slice(&[0u8; 32]);
+    fs::write(&ltar_p, &ltar).unwrap();
+    assert!(list_archive(&ltar_p, None, "").is_err(), "Malformed LTAR should return Err");
+
+    // 4. Malformed Quake PAK with huge dir_len
+    let pak_p = base.join("bad.pak");
+    let mut pak = Vec::new();
+    pak.extend_from_slice(b"PACK");
+    pak.extend_from_slice(&12u32.to_le_bytes());
+    pak.extend_from_slice(&0x7FFF_FF00u32.to_le_bytes());
+    fs::write(&pak_p, &pak).unwrap();
+    assert!(list_archive(&pak_p, None, "").is_err(), "Malformed PAK should return Err");
+
+    // 5. Malformed Doom WAD with huge lump count
+    let wad_p = base.join("bad.wad");
+    let mut wad = Vec::new();
+    wad.extend_from_slice(b"IWAD");
+    wad.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
+    wad.extend_from_slice(&12u32.to_le_bytes());
+    fs::write(&wad_p, &wad).unwrap();
+    assert!(list_archive(&wad_p, None, "").is_err(), "Malformed WAD should return Err");
+
+    // 6. Malformed Bethesda BSA with huge folder/file counts
+    let bsa_p = base.join("bad.bsa");
+    let mut bsa = Vec::new();
+    bsa.extend_from_slice(b"BSA\0");
+    bsa.extend_from_slice(&104u32.to_le_bytes());
+    bsa.extend_from_slice(&36u32.to_le_bytes());
+    bsa.extend_from_slice(&0u32.to_le_bytes());
+    bsa.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes()); // folder_count
+    bsa.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes()); // file_count
+    bsa.extend_from_slice(&[0u8; 16]);
+    fs::write(&bsa_p, &bsa).unwrap();
+    assert!(list_archive(&bsa_p, None, "").is_err(), "Malformed BSA should return Err");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn storage_atomic_save_rotating_log_and_diag_export() {
+    use storm_archivator_core::models::AppSettings;
+    use storm_archivator_core::storage;
+
+    let base = make_temp_dir("storage_diag");
+    let mut st = AppSettings::default();
+    st.theme = "cyberpunk".to_string();
+    st.window_x = Some(120);
+    st.window_y = Some(80);
+    st.window_w = Some(1440);
+    st.window_h = Some(900);
+    st.window_maximized = false;
+
+    storage::save_settings_in_dir(&base, &st).expect("Atomic settings save failed");
+    // Ensure zero leftover .tmp files
+    for entry in fs::read_dir(&base).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().to_string();
+        assert!(!name.ends_with(".tmp"), "Leftover temp file found: {name}");
+    }
+    let loaded = storage::load_settings_in_dir(&base);
+    assert_eq!(loaded.theme, "cyberpunk");
+    assert_eq!(loaded.window_x, Some(120));
+    assert_eq!(loaded.window_w, Some(1440));
+
+    // Write a log line with sensitive markers and verify redaction inside exported diagnostics ZIP
+    storage::append_log("INFO", "diag test token=LEAK_TOK_999 password=LEAK_PASS_999 done");
+    let diag_zip = base.join("diag_bundle.zip");
+    storage::export_diagnostics_bundle(&diag_zip).expect("export_diagnostics_bundle failed");
+    assert!(diag_zip.exists());
+
+    let info = list_archive(&diag_zip, None, "").unwrap();
+    let names: Vec<String> = info.entries.iter().map(|e| e.path.clone()).collect();
+    assert!(names.iter().any(|n| n == "diagnostics_summary.json"), "Missing diagnostics_summary.json: {names:?}");
+    assert!(names.iter().any(|n| n == "settings_sanitized.json"), "Missing settings_sanitized.json: {names:?}");
+
+    let ext = base.join("diag_ext");
+    extract_archive(&default_extract(&diag_zip, &ext), Arc::new(NoopProgress)).unwrap();
+    for entry in walkdir::WalkDir::new(&ext).into_iter().filter_map(|e| e.ok()) {
+        if entry.file_type().is_file() {
+            let txt = fs::read_to_string(entry.path()).unwrap_or_default();
+            assert!(!txt.contains("LEAK_TOK_999"), "Token leaked in {:?}", entry.path());
+            assert!(!txt.contains("LEAK_PASS_999"), "Password leaked in {:?}", entry.path());
+        }
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn batch_convert_no_tmpdir_race() {
+    use storm_archivator_core::engine::jobs::JobManager;
+    use storm_archivator_core::models::JobStatus;
+
+    let base = make_temp_dir("convert_race");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("alpha.txt"), "Convert race safety verification ".repeat(200)).unwrap();
+    fs::write(src.join("beta.txt"), "Second file inside converted archive ".repeat(150)).unwrap();
+
+    let in_zip = base.join("input.zip");
+    pack_archive(&default_pack(&src, &in_zip, "zip"), Arc::new(NoopProgress)).unwrap();
+
+    let tmp_dir = base.join("convert_staging_tmp");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let out_7z = base.join("converted.7z");
+
+    let (tx, _rx) = tokio::sync::broadcast::channel(32);
+    let jm = JobManager::new(tx);
+    let eopts = default_extract(&in_zip, &tmp_dir);
+    let popts = default_pack(&tmp_dir, &out_7z, "7z");
+    let job_id = jm.spawn_convert(eopts, popts, tmp_dir.clone());
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut final_snap = None;
+    while std::time::Instant::now() < deadline {
+        if let Some(s) = jm.snapshot().into_iter().find(|j| j.id == job_id) {
+            if matches!(s.status, JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled) {
+                final_snap = Some(s);
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let snap = final_snap.expect("spawn_convert job timed out");
+    assert_eq!(snap.status, JobStatus::Completed, "spawn_convert failed: {}", snap.error);
+    assert!(out_7z.exists(), "Converted .7z missing!");
+    // RAII TempGuard must have removed tmp_dir AFTER pack finished
+    assert!(!tmp_dir.exists(), "tmp_dir was not cleaned up by TempGuard!");
+
+    let (_, errs) = test_archive(&out_7z, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+    assert!(errs.is_empty(), "Converted .7z test errors: {errs:?}");
+
+    let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+    if sevenz.exists() {
+        let st = Command::new(sevenz).args(["t", out_7z.to_str().unwrap()]).status().unwrap();
+        assert!(st.success(), "7z.exe rejected converted .7z!");
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

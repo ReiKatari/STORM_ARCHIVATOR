@@ -85,7 +85,15 @@ fn parse_ltar(path: &Path) -> Result<(u32, Vec<LtarItem>)> {
         3 | 4 => 48,
         _ => 48,
     };
-    if str_table_size > 64 * 1024 * 1024 || folder_count > 500_000 || file_count > 2_000_000 {
+    let min_needed = header_size
+        .saturating_add(str_table_size as u64)
+        .saturating_add((file_count as u64).saturating_mul(32))
+        .saturating_add((folder_count as u64).saturating_mul(16));
+    if str_table_size > 64 * 1024 * 1024
+        || folder_count > 500_000
+        || file_count > 2_000_000
+        || min_needed > file_len
+    {
         return Err(anyhow!("Unsupported or corrupted LTAR header (v{version})"));
     }
     r.seek(SeekFrom::Start(header_size))?;
@@ -252,15 +260,10 @@ pub fn extract_ltar(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         f.read_exact(&mut raw)?;
         let mut out = BufWriter::with_capacity(BUF_SZ, File::create(&target)?);
         if (it.flags & 1) != 0 && it.comp_size != it.uncomp_size {
-            // Try standard zlib stream first, fallback to raw if already uncompressed
-            let mut dec = ZlibDecoder::new(&raw[..]);
-            match std::io::copy(&mut dec, &mut out) {
-                Ok(n) => bytes += n,
-                Err(_) => {
-                    out.write_all(&raw)?;
-                    bytes += raw.len() as u64;
-                }
-            }
+            let mut dec = ZlibDecoder::new(&raw[..]).take(it.uncomp_size.saturating_add(1024 * 1024));
+            let n = std::io::copy(&mut dec, &mut out)
+                .map_err(|e| anyhow!("LTAR zlib decompression failed for {}: {e}", it.path))?;
+            bytes += n;
         } else {
             out.write_all(&raw)?;
             bytes += raw.len() as u64;

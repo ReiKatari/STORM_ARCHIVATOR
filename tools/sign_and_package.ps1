@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Version = "1.3.3"
+$Version = "1.3.4"
 $PropsPath = "F:\STORM ALL PROJECTS\.storm-secrets\storm_signing.properties"
 if (-not (Test-Path $PropsPath)) {
     throw "Signing properties not found at $PropsPath"
@@ -43,17 +43,31 @@ Copy-Item $ReleaseExe $StagedExe -Force
 Copy-Item $ReleaseSfx $StagedSfx -Force
 Copy-Item $ReleaseShellDll $StagedShellDll -Force
 
-Write-Host "[SIGN] Signing STORM ARCHIVATOR.exe..."
-& $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /d "STORM ARCHIVATOR" $StagedExe
-if ($LASTEXITCODE -ne 0) { throw "signtool failed for main exe" }
+function Invoke-StormSign {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string]$Description
+    )
+    Write-Host "[SIGN] Signing $(Split-Path -Leaf $FilePath)..."
+    $tsOk = $false
+    foreach ($tsUrl in @("http://timestamp.digicert.com", "http://timestamp.sectigo.com")) {
+        & $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /tr $tsUrl /td SHA256 /d $Description $FilePath
+        if ($LASTEXITCODE -eq 0) {
+            $tsOk = $true
+            break
+        }
+        Write-Warning "[SIGN] Timestamp server $tsUrl unavailable, trying fallback..."
+    }
+    if (-not $tsOk) {
+        Write-Warning "[SIGN] Signing $(Split-Path -Leaf $FilePath) without RFC 3161 timestamp (offline fallback)."
+        & $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /d $Description $FilePath
+        if ($LASTEXITCODE -ne 0) { throw "signtool failed for $FilePath" }
+    }
+}
 
-Write-Host "[SIGN] Signing storm_sfx.exe..."
-& $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /d "STORM ARCHIVATOR SFX" $StagedSfx
-if ($LASTEXITCODE -ne 0) { throw "signtool failed for sfx stub" }
-
-Write-Host "[SIGN] Signing storm_shell_ext.dll..."
-& $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /d "STORM ARCHIVATOR Shell Extension" $StagedShellDll
-if ($LASTEXITCODE -ne 0) { throw "signtool failed for shell extension dll" }
+Invoke-StormSign -FilePath $StagedExe -Description "STORM ARCHIVATOR"
+Invoke-StormSign -FilePath $StagedSfx -Description "STORM ARCHIVATOR SFX"
+Invoke-StormSign -FilePath $StagedShellDll -Description "STORM ARCHIVATOR Shell Extension"
 
 # 1b. Pack and sign Windows 11 Sparse MSIX package for top-level Explorer menu
 $MsixStage = Join-Path $Root "WORK\msix_stage"
@@ -93,9 +107,7 @@ Write-Host "[MSIX] Packing storm_shell_ext.msix..."
 & $MakeAppx pack /d $MsixStage /p $StagedMsix /nv /o
 if ($LASTEXITCODE -ne 0) { throw "makeappx failed for storm_shell_ext.msix" }
 
-Write-Host "[SIGN] Signing storm_shell_ext.msix..."
-& $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /d "STORM ARCHIVATOR Shell Extension" $StagedMsix
-if ($LASTEXITCODE -ne 0) { throw "signtool failed for storm_shell_ext.msix" }
+Invoke-StormSign -FilePath $StagedMsix -Description "STORM ARCHIVATOR Shell Extension"
 
 # 2. Build Portable ZIP (with .portable marker and data/)
 $PortableStage = Join-Path $Root "WORK\portable_stage"
@@ -105,6 +117,8 @@ Copy-Item $StagedExe (Join-Path $PortableStage "STORM ARCHIVATOR.exe") -Force
 Copy-Item $StagedSfx (Join-Path $PortableStage "storm_sfx.exe") -Force
 Copy-Item $StagedShellDll (Join-Path $PortableStage "storm_shell_ext.dll") -Force
 Copy-Item $StagedMsix (Join-Path $PortableStage "storm_shell_ext.msix") -Force
+Copy-Item (Join-Path $Root "LICENSE") (Join-Path $PortableStage "LICENSE") -Force
+Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.txt") (Join-Path $PortableStage "THIRD_PARTY_NOTICES.txt") -Force
 Set-Content -Path (Join-Path $PortableStage ".portable") -Value "portable=true" -Encoding UTF8
 New-Item -ItemType Directory -Force -Path (Join-Path $PortableStage "assets\guide") | Out-Null
 Copy-Item (Join-Path $Root "assets\AppIcon.ico") (Join-Path $PortableStage "assets\AppIcon.ico") -Force
@@ -125,6 +139,8 @@ Copy-Item $StagedExe (Join-Path $InstallStage "STORM ARCHIVATOR.exe") -Force
 Copy-Item $StagedSfx (Join-Path $InstallStage "storm_sfx.exe") -Force
 Copy-Item $StagedShellDll (Join-Path $InstallStage "storm_shell_ext.dll") -Force
 Copy-Item $StagedMsix (Join-Path $InstallStage "storm_shell_ext.msix") -Force
+Copy-Item (Join-Path $Root "LICENSE") (Join-Path $InstallStage "LICENSE") -Force
+Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.txt") (Join-Path $InstallStage "THIRD_PARTY_NOTICES.txt") -Force
 Copy-Item (Join-Path $Root "assets\AppIcon.ico") (Join-Path $InstallStage "assets\AppIcon.ico") -Force
 if (Test-Path (Join-Path $Root "assets\guide")) {
     Copy-Item (Join-Path $Root "assets\guide\*") (Join-Path $InstallStage "assets\guide\") -Force -ErrorAction SilentlyContinue
@@ -146,11 +162,9 @@ $SetupDst = Join-Path $FilesDir "STORM_ARCHIVATOR_${Version}_Setup.exe"
 Copy-Item $SetupSrc $SetupDst -Force
 
 # 5. Sign Setup.exe
-Write-Host "[SIGN] Signing $SetupDst..."
-& $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /d "STORM ARCHIVATOR" $SetupDst
-if ($LASTEXITCODE -ne 0) { throw "signtool failed for Setup.exe" }
+Invoke-StormSign -FilePath $SetupDst -Description "STORM ARCHIVATOR"
 
-# Verify signatures & report sizes + SHA-256
+# Verify signatures (fail-closed!) & report sizes + SHA-256
 foreach ($f in @($SetupDst, $PortableZip)) {
     $sz = [math]::Round((Get-Item $f).Length / 1MB, 2)
     $bytes = (Get-Item $f).Length
@@ -159,5 +173,9 @@ foreach ($f in @($SetupDst, $PortableZip)) {
 }
 foreach ($bin in @($StagedExe, $StagedSfx, $StagedShellDll, $StagedMsix, $SetupDst)) {
     $sig = Get-AuthenticodeSignature $bin
-    Write-Host "[SIGNATURE] $(Split-Path -Leaf $bin) | Status=$($sig.Status) | Subject=$($sig.SignerCertificate.Subject)"
+    $ts = if ($sig.TimeStamperCertificate) { "Timestamped" } else { "NoTimestamp" }
+    Write-Host "[SIGNATURE] $(Split-Path -Leaf $bin) | Status=$($sig.Status) | $ts | Subject=$($sig.SignerCertificate.Subject)"
+    if ($sig.Status -ne "Valid") {
+        throw "Fail-closed signature check failed for $(Split-Path -Leaf $bin): Status=$($sig.Status) ($($sig.StatusMessage))"
+    }
 }

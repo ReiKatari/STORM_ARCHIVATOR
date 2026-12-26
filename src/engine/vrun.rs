@@ -77,6 +77,7 @@ pub struct CachedStreamEntry {
     pub key: String,
     pub bytes: Arc<Vec<u8>>,
     pub mime: String,
+    pub etag: String,
     pub file_name: String,
     pub created: Instant,
 }
@@ -131,10 +132,13 @@ impl RamStreamCache {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        let crc = crc32fast::hash(&bytes);
+        let etag = format!("\"{:08x}-{}\"", crc, bytes.len());
         let entry = CachedStreamEntry {
             key,
             bytes: Arc::new(bytes),
             mime: mime_for_ext(&ext).to_string(),
+            etag,
             file_name,
             created: Instant::now(),
         };
@@ -180,6 +184,7 @@ pub struct VRunSessionInfo {
 #[derive(Clone)]
 pub struct VirtualRunManager {
     sessions: Arc<Mutex<HashMap<String, VRunSessionInfo>>>,
+    job_handles: Arc<Mutex<HashMap<String, usize>>>,
     events_tx: Option<tokio::sync::broadcast::Sender<String>>,
 }
 
@@ -187,7 +192,23 @@ impl VirtualRunManager {
     pub fn new(events_tx: Option<tokio::sync::broadcast::Sender<String>>) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            job_handles: Arc::new(Mutex::new(HashMap::new())),
             events_tx,
+        }
+    }
+
+    pub(crate) fn register_job_handle(&self, id: &str, raw_handle: usize) {
+        if raw_handle != 0 {
+            if let Ok(mut g) = self.job_handles.lock() {
+                g.insert(id.to_string(), raw_handle);
+            }
+        }
+    }
+
+    fn take_and_terminate_job(&self, id: &str) {
+        let raw = self.job_handles.lock().ok().and_then(|mut g| g.remove(id));
+        if let Some(h) = raw {
+            terminate_job_handle(h);
         }
     }
 
@@ -384,6 +405,7 @@ impl VirtualRunManager {
     }
 
     pub fn cleanup_session(&self, id: &str) -> bool {
+        self.take_and_terminate_job(id);
         let dir = self
             .sessions
             .lock()
@@ -400,6 +422,15 @@ impl VirtualRunManager {
     }
 
     pub fn cleanup_all(&self) -> usize {
+        let jobs: Vec<usize> = self
+            .job_handles
+            .lock()
+            .ok()
+            .map(|mut g| g.drain().map(|(_, h)| h).collect())
+            .unwrap_or_default();
+        for h in jobs {
+            terminate_job_handle(h);
+        }
         let dirs: Vec<PathBuf> = self
             .sessions
             .lock()
@@ -490,6 +521,26 @@ fn is_pid_alive(_pid: u32) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+fn terminate_job_handle(raw: usize) {
+    if raw == 0 {
+        return;
+    }
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn TerminateJobObject(h_job: HANDLE, u_exit_code: u32) -> i32;
+    }
+    unsafe {
+        let hj = raw as HANDLE;
+        let _ = TerminateJobObject(hj, 0);
+        CloseHandle(hj);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn terminate_job_handle(_raw: usize) {}
+
+#[cfg(target_os = "windows")]
 fn spawn_and_watch_ephemeral(
     target_path: &Path,
     session_id: &str,
@@ -498,7 +549,7 @@ fn spawn_and_watch_ephemeral(
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, GetProcessId, WaitForSingleObject, INFINITE, PROCESS_INFORMATION,
         STARTUPINFOW,
@@ -508,29 +559,76 @@ fn spawn_and_watch_ephemeral(
 
     #[repr(C)]
     #[allow(non_snake_case)]
-    struct JobBasicAccounting {
-        TotalUserTime: i64,
-        TotalKernelTime: i64,
-        ThisPeriodTotalUserTime: i64,
-        ThisPeriodTotalKernelTime: i64,
-        TotalPageFaultCount: u32,
-        TotalProcesses: u32,
-        ActiveProcesses: u32,
-        TotalTerminatedProcesses: u32,
+    struct JobBasicLimit {
+        PerProcessUserTimeLimit: i64,
+        PerJobUserTimeLimit: i64,
+        LimitFlags: u32,
+        MinimumWorkingSetSize: usize,
+        MaximumWorkingSetSize: usize,
+        ActiveProcessLimit: u32,
+        Affinity: usize,
+        PriorityClass: u32,
+        SchedulingClass: u32,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct IoCounters {
+        ReadOperationCount: u64,
+        WriteOperationCount: u64,
+        OtherOperationCount: u64,
+        ReadTransferCount: u64,
+        WriteTransferCount: u64,
+        OtherTransferCount: u64,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct JobExtendedLimit {
+        BasicLimitInformation: JobBasicLimit,
+        IoInfo: IoCounters,
+        ProcessMemoryLimit: usize,
+        JobMemoryLimit: usize,
+        PeakProcessMemoryUsed: usize,
+        PeakJobMemoryUsed: usize,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct JobAssocCompletionPort {
+        CompletionKey: *mut core::ffi::c_void,
+        CompletionPort: HANDLE,
     }
 
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateJobObjectW(lp_attrs: *const core::ffi::c_void, lp_name: *const u16) -> HANDLE;
         fn AssignProcessToJobObject(h_job: HANDLE, h_proc: HANDLE) -> i32;
-        fn QueryInformationJobObject(
+        fn SetInformationJobObject(
             h_job: HANDLE,
             info_class: u32,
-            lp_info: *mut core::ffi::c_void,
+            lp_info: *const core::ffi::c_void,
             cb_len: u32,
-            lp_ret_len: *mut u32,
+        ) -> i32;
+        fn CreateIoCompletionPort(
+            file_handle: HANDLE,
+            existing_port: HANDLE,
+            completion_key: usize,
+            num_threads: u32,
+        ) -> HANDLE;
+        fn GetQueuedCompletionStatus(
+            completion_port: HANDLE,
+            lp_num_bytes: *mut u32,
+            lp_key: *mut usize,
+            lp_overlapped: *mut *mut core::ffi::c_void,
+            dw_ms: u32,
         ) -> i32;
     }
+
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_ASSOCIATE_COMPLETION_PORT: u32 = 7;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFO: u32 = 9;
+    const JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO: u32 = 4;
 
     let to_w = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
     let ext = target_path
@@ -589,44 +687,83 @@ fn spawn_and_watch_ephemeral(
     };
 
     if h_proc.is_null() {
-        // Handed off to existing OS app (e.g. Photos/Browser): keep tracked until manual cleanup or app exit
+        // Handed off to existing OS app via DDE/COM (e.g. Photos/Browser): keep tracked until manual cleanup or app exit
         return Ok((0, false));
     }
 
     let h_job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-    let job_attached = !h_job.is_null() && unsafe { AssignProcessToJobObject(h_job, h_proc) != 0 };
-    if !job_attached && !h_job.is_null() {
-        unsafe { CloseHandle(h_job) };
+    let mut h_iocp: HANDLE = ptr::null_mut();
+    let mut job_attached = false;
+
+    if !h_job.is_null() {
+        let mut ext_lim: JobExtendedLimit = unsafe { std::mem::zeroed() };
+        ext_lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        unsafe {
+            let _ = SetInformationJobObject(
+                h_job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFO,
+                &ext_lim as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JobExtendedLimit>() as u32,
+            );
+        }
+        h_iocp = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 1) };
+        if !h_iocp.is_null() {
+            let assoc = JobAssocCompletionPort {
+                CompletionKey: h_job,
+                CompletionPort: h_iocp,
+            };
+            let ok_port = unsafe {
+                SetInformationJobObject(
+                    h_job,
+                    JOB_OBJECT_ASSOCIATE_COMPLETION_PORT,
+                    &assoc as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of::<JobAssocCompletionPort>() as u32,
+                )
+            };
+            if ok_port == 0 {
+                unsafe { CloseHandle(h_iocp) };
+                h_iocp = ptr::null_mut();
+            }
+        }
+        job_attached = unsafe { AssignProcessToJobObject(h_job, h_proc) != 0 };
+        if !job_attached {
+            if !h_iocp.is_null() {
+                unsafe { CloseHandle(h_iocp) };
+                h_iocp = ptr::null_mut();
+            }
+            unsafe { CloseHandle(h_job) };
+        }
     }
 
     let h_proc_raw = h_proc as usize;
     let h_job_raw = if job_attached { h_job as usize } else { 0usize };
+    let h_iocp_raw = h_iocp as usize;
     let sid = session_id.to_string();
+
+    if h_job_raw != 0 {
+        mgr.register_job_handle(&sid, h_job_raw);
+    }
 
     std::thread::spawn(move || unsafe {
         let hp = h_proc_raw as HANDLE;
-        let _ = WaitForSingleObject(hp, INFINITE);
-        CloseHandle(hp);
-        if h_job_raw != 0 {
-            let hj = h_job_raw as HANDLE;
-            // Wait until ALL child processes spawned by the app also finish
-            for _ in 0..36000 {
-                let mut info: JobBasicAccounting = std::mem::zeroed();
-                let mut ret_len = 0u32;
-                let ok = QueryInformationJobObject(
-                    hj,
-                    1, // JobObjectBasicAccountingInformation
-                    &mut info as *mut _ as *mut core::ffi::c_void,
-                    std::mem::size_of::<JobBasicAccounting>() as u32,
-                    &mut ret_len,
-                );
-                if ok == 0 || info.ActiveProcesses == 0 {
+        if h_job_raw != 0 && h_iocp_raw != 0 {
+            let hiocp = h_iocp_raw as HANDLE;
+            let mut msg_id = 0u32;
+            let mut key = 0usize;
+            let mut ov: *mut core::ffi::c_void = ptr::null_mut();
+            loop {
+                let ok = GetQueuedCompletionStatus(hiocp, &mut msg_id, &mut key, &mut ov, INFINITE);
+                if ok == 0 || msg_id == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(400));
             }
-            CloseHandle(hj);
+            CloseHandle(hiocp);
+            CloseHandle(hp);
+        } else {
+            let _ = WaitForSingleObject(hp, INFINITE);
+            CloseHandle(hp);
         }
+        // cleanup_session closes & terminates job handle (if still registered) and removes sandbox dir
         mgr.cleanup_session(&sid);
     });
 

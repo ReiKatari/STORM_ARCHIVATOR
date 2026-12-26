@@ -45,6 +45,7 @@ fn decode_iso_name(raw: &[u8], is_joliet: bool) -> String {
 
 fn parse_iso_items(path: &Path) -> Result<(Vec<IsoItem>, String)> {
     let mut f = File::open(path)?;
+    let file_len = f.metadata()?.len();
     let mut sector = [0u8; 2048];
 
     let mut primary_root = None;
@@ -91,8 +92,13 @@ fn parse_iso_items(path: &Path) -> Result<(Vec<IsoItem>, String)> {
 
     while let Some((lba, len, prefix)) = stack.pop() {
         if !visited_dirs.insert(lba) { continue; }
-        let mut dir_data = vec![0u8; len.min(8 * 1024 * 1024) as usize];
-        f.seek(SeekFrom::Start(lba as u64 * SECTOR))?;
+        let dir_byte_off = (lba as u64).checked_mul(SECTOR).ok_or_else(|| anyhow!("ISO LBA overflow"))?;
+        let capped_len = (len.min(8 * 1024 * 1024)) as u64;
+        if dir_byte_off.checked_add(capped_len).map(|e| e > file_len).unwrap_or(true) {
+            return Err(anyhow!("Corrupted ISO directory extent at LBA {lba}"));
+        }
+        let mut dir_data = vec![0u8; capped_len as usize];
+        f.seek(SeekFrom::Start(dir_byte_off))?;
         f.read_exact(&mut dir_data)?;
 
         let mut off = 0usize;
@@ -340,15 +346,18 @@ pub fn pack_iso(sources: &[String], output: &Path, base_dir: &str, excludes: &[S
         cur_lba += sc;
     }
 
-    // Assign file LBAs (shared payload blocks between PVD and SVD!)
+    // Assign file LBAs (shared payload blocks between PVD and SVD!) with strict 4 GiB / LBA overflow checks
     let mut file_lbas: Vec<Vec<u32>> = Vec::with_capacity(dirs.len());
     let mut ordered_payloads: Vec<(std::path::PathBuf, u64)> = Vec::new();
     for node in &dirs {
         let mut v = Vec::with_capacity(node.files.len());
-        for (_, path, sz) in &node.files {
+        for (fname, path, sz) in &node.files {
+            if *sz > u32::MAX as u64 {
+                return Err(anyhow!("ISO-9660 Level 1/Joliet single file limit (4 GiB) exceeded by {fname}"));
+            }
             v.push(cur_lba);
             let secs = ((*sz + 2047) / 2048).max(1) as u32;
-            cur_lba += secs;
+            cur_lba = cur_lba.checked_add(secs).ok_or_else(|| anyhow!("ISO image sector count overflow"))?;
             ordered_payloads.push((path.clone(), *sz));
         }
         file_lbas.push(v);

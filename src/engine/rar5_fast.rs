@@ -753,7 +753,7 @@ pub fn pack_rar5_fast(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Re
                 .into_par_iter()
                 .map(|item| {
                     let is_store = open_seq_read(&item.full_path)
-                        .map(|mut f| should_auto_store_file(&item.full_path, &mut f, item.size))
+                        .map(|mut f| should_auto_store_for_level(&item.full_path, &mut f, item.size, opts.level, true))
                         .unwrap_or(false);
                     (is_store, item)
                 })

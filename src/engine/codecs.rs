@@ -447,6 +447,10 @@ pub fn extract_entry_bytes(
                 let norm = normalize_archive_name(&header.entry().filename.to_string_lossy().replace('\\', "/")).to_ascii_lowercase();
                 if norm == target && !header.entry().is_directory() {
                     let sz = header.entry().unpacked_size;
+                    // Guard against OOM / RAR-bomb when previewing or streaming huge compressed entries
+                    if sz > max_bytes as u64 {
+                        return Ok((Vec::new(), sz, true));
+                    }
                     let (mut data, _) = header.read().map_err(|e| anyhow!("RAR preview read error: {e}"))?;
                     let trunc = data.len() > max_bytes || sz > max_bytes as u64;
                     if data.len() > max_bytes {
@@ -826,6 +830,8 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
     let num_blocks = archive.blocks.len();
     let files_done = std::sync::atomic::AtomicUsize::new(0);
     let bytes_done = std::sync::atomic::AtomicU64::new(0);
+    let overwrite = opts.overwrite;
+    let preserve_ts = opts.preserve_timestamps;
 
     if num_blocks >= 2 {
         let pool = sched.build_pool()?;
@@ -850,15 +856,32 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                     if !sel.is_empty() {
                         let nl = norm.to_ascii_lowercase();
                         if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                            let _ = std::io::copy(r, &mut std::io::sink());
                             return Ok(true);
                         }
                     }
-                    let Some(out_p) = safe_join_extract(&dest, &norm) else { return Ok(true) };
+                    let Some(out_p) = safe_join_extract(&dest, &norm) else {
+                        let _ = std::io::copy(r, &mut std::io::sink());
+                        return Ok(true);
+                    };
+                    if !overwrite && out_p.exists() {
+                        let _ = std::io::copy(r, &mut std::io::sink());
+                        files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        return Ok(true);
+                    }
+                    let mtime_opt = if preserve_ts && entry.has_last_modified_date {
+                        Some(std::time::SystemTime::from(entry.last_modified_date))
+                    } else {
+                        None
+                    };
                     let mut out_f = File::create(&out_p)?;
                     if entry.size > 0 && entry.size <= 16 * 1024 * 1024 {
                         let mut data = Vec::with_capacity(entry.size as usize);
                         let n = r.read_to_end(&mut data)? as u64;
                         out_f.write_all(&data)?;
+                        if let Some(st) = mtime_opt {
+                            let _ = out_f.set_modified(st);
+                        }
                         let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                         let bd = bytes_done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
                         progress.on_progress(bd, total_bytes, fd, total_files, &norm);
@@ -872,6 +895,11 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                             n_total += n as u64;
                         }
                         bw.flush()?;
+                        if let Some(st) = mtime_opt {
+                            if let Ok(f_inner) = bw.into_inner() {
+                                let _ = f_inner.set_modified(st);
+                            }
+                        }
                         let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                         let bd = bytes_done.fetch_add(n_total, std::sync::atomic::Ordering::Relaxed) + n_total;
                         progress.on_progress(bd, total_bytes, fd, total_files, &norm);
@@ -891,7 +919,7 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
     } else if num_blocks == 1 {
         let pool = sched.build_pool()?;
         let num_workers = sched.threads.clamp(1, 8);
-        let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>)>((num_workers * 4).clamp(16, 96));
+        let (tx, rx) = crossbeam_channel::bounded::<(PathBuf, Vec<u8>, Option<std::time::SystemTime>)>((num_workers * 4).clamp(16, 96));
         let write_err: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::new(std::sync::Mutex::new(None));
         let we_c = write_err.clone();
         let dec = sevenz_rust2::BlockDecoder::new(sched.threads.min(16) as u32, 0, &archive, &pw, &mut cur);
@@ -902,8 +930,16 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                         let rx_c = rx.clone();
                         let we_w = we_c.clone();
                         s.spawn(move |_| {
-                            while let Ok((p, data)) = rx_c.recv() {
-                                if let Err(e) = fs::write(&p, &data) {
+                            while let Ok((p, data, mtime_opt)) = rx_c.recv() {
+                                let wres = (|| -> std::io::Result<()> {
+                                    let mut f = File::create(&p)?;
+                                    f.write_all(&data)?;
+                                    if let Some(st) = mtime_opt {
+                                        let _ = f.set_modified(st);
+                                    }
+                                    Ok(())
+                                })();
+                                if let Err(e) = wres {
                                     if let Ok(mut g) = we_w.lock() {
                                         if g.is_none() { *g = Some(e.to_string()); }
                                     }
@@ -920,14 +956,28 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                 if !sel.is_empty() {
                     let nl = norm.to_ascii_lowercase();
                     if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                        let _ = std::io::copy(r, &mut std::io::sink());
                         return Ok(true);
                     }
                 }
-                let Some(out_p) = safe_join_extract(&dest, &norm) else { return Ok(true) };
+                let Some(out_p) = safe_join_extract(&dest, &norm) else {
+                    let _ = std::io::copy(r, &mut std::io::sink());
+                    return Ok(true);
+                };
+                if !overwrite && out_p.exists() {
+                    let _ = std::io::copy(r, &mut std::io::sink());
+                    files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(true);
+                }
+                let mtime_opt = if preserve_ts && entry.has_last_modified_date {
+                    Some(std::time::SystemTime::from(entry.last_modified_date))
+                } else {
+                    None
+                };
                 if entry.size <= 16 * 1024 * 1024 {
                     let mut buf = Vec::with_capacity(entry.size as usize);
                     let n = r.read_to_end(&mut buf)? as u64;
-                    let _ = tx.send((out_p, buf));
+                    let _ = tx.send((out_p, buf, mtime_opt));
                     let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     let bd = bytes_done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
                     progress.on_progress(bd, total_bytes, fd, total_files, &norm);
@@ -935,6 +985,11 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                     let mut bw = BufWriter::with_capacity(BUF_SZ, File::create(&out_p)?);
                     let n = std::io::copy(r, &mut bw)?;
                     bw.flush()?;
+                    if let Some(st) = mtime_opt {
+                        if let Ok(f_inner) = bw.into_inner() {
+                            let _ = f_inner.set_modified(st);
+                        }
+                    }
                     let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     let bd = bytes_done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
                     progress.on_progress(bd, total_bytes, fd, total_files, &norm);
@@ -2867,34 +2922,52 @@ pub fn verify_archive_password(path: &Path, password: &str) -> bool {
         ArchiveFormat::Zip => {
             let Ok(file) = File::open(path) else { return false };
             let Ok(mut za) = zip::ZipArchive::new(file) else { return false };
+            let mut saw_encrypted = false;
+            let mut verified_empty_only = false;
             for i in 0..za.len() {
-                let (is_dir, is_enc, size) = match za.by_index_raw(i) {
-                    Ok(e) => (e.is_dir(), e.encrypted(), e.size()),
+                let (is_dir, is_enc, size, method) = match za.by_index_raw(i) {
+                    Ok(e) => (e.is_dir(), e.encrypted(), e.size(), e.compression()),
                     Err(_) => continue,
                 };
-                if is_dir || !is_enc || size == 0 {
+                if is_dir || !is_enc {
                     continue;
                 }
+                saw_encrypted = true;
                 let Ok(mut dec) = za.by_index_decrypt(i, password.as_bytes()) else {
                     return false;
                 };
                 let mut sink_buf = [0u8; 8192];
+                // For Stored entries (especially ZipCrypto), read up to 4 MB so CRC32 check runs and eliminates 1/256 false positives
+                let read_cap = if method == zip::CompressionMethod::Stored {
+                    size.min(4 * 1024 * 1024)
+                } else {
+                    65536
+                };
                 let mut read_total = 0u64;
-                loop {
+                let entry_ok = loop {
                     match dec.read(&mut sink_buf) {
-                        Ok(0) => return true,
+                        Ok(0) => break true,
                         Ok(n) => {
                             read_total += n as u64;
-                            if read_total >= 65536 {
-                                return true;
+                            if read_cap > 0 && read_total >= read_cap && method != zip::CompressionMethod::Stored {
+                                break true;
+                            }
+                            if method == zip::CompressionMethod::Stored && read_total > 4 * 1024 * 1024 {
+                                break true;
                             }
                         }
                         Err(_) => return false,
                     }
+                };
+                if entry_ok {
+                    if size > 0 {
+                        return true;
+                    }
+                    verified_empty_only = true;
                 }
             }
-            // No encrypted non-empty entry found -> treat as openable
-            true
+            // No encrypted entry found -> treat as openable; if only 0-byte encrypted entries existed, use their result
+            !saw_encrypted || verified_empty_only
         }
         ArchiveFormat::SevenZ => {
             let Ok(file) = File::open(path) else { return false };
@@ -2954,23 +3027,31 @@ pub fn verify_archive_password(path: &Path, password: &str) -> bool {
                 unrar::Archive::with_password(path, password).open_for_processing()
             };
             let Ok(mut cur) = opened else { return false };
-            while let Ok(Some(header)) = cur.read_header() {
-                if !header.entry().is_directory() {
-                    if header.entry().is_encrypted() {
-                        return header.test().is_ok();
+            let mut saw_any = false;
+            loop {
+                match cur.read_header() {
+                    Ok(Some(header)) => {
+                        saw_any = true;
+                        if !header.entry().is_directory() {
+                            if header.entry().is_encrypted() {
+                                return header.test().is_ok();
+                            }
+                            cur = match header.skip() {
+                                Ok(n) => n,
+                                Err(_) => return false,
+                            };
+                        } else {
+                            cur = match header.skip() {
+                                Ok(n) => n,
+                                Err(_) => return false,
+                            };
+                        }
                     }
-                    cur = match header.skip() {
-                        Ok(n) => n,
-                        Err(_) => return false,
-                    };
-                } else {
-                    cur = match header.skip() {
-                        Ok(n) => n,
-                        Err(_) => return false,
-                    };
+                    Ok(None) => return saw_any,
+                    // Header read error (e.g. wrong password on RAR5 -hp header-encrypted archive) -> MUST return false!
+                    Err(_) => return false,
                 }
             }
-            true
         }
         _ => list_archive(path, None, password).is_ok(),
     }

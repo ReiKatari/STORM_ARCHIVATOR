@@ -28,6 +28,11 @@ pub fn locate_sfx_stub() -> Option<PathBuf> {
 /// `[storm_sfx.exe stub] + [HyperZIP archive with Central Directory offsets shifted by stub.len()]`.
 /// Compatible with BOTH standalone double-click extraction AND opening in 7-Zip / WinRAR / STORM ARCHIVATOR!
 pub fn create_sfx_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
+    if !opts.password.is_empty() {
+        return Err(anyhow!(
+            "Password-protected SFX archives are not supported by the native stub; use encrypted ZIP or 7Z instead."
+        ));
+    }
     let stub_path = locate_sfx_stub()
         .ok_or_else(|| anyhow!("SFX stub binary (storm_sfx.exe) not found next to STORM ARCHIVATOR"))?;
     let stub_bytes = fs::read(&stub_path)?;
@@ -47,7 +52,6 @@ pub fn create_sfx_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -
     inner_opts.output_path = tmp_zip.to_string_lossy().to_string();
     inner_opts.split_mb = 0;
     inner_opts.sfx = false;
-    inner_opts.password = String::new(); // SFX stub extracts unencrypted Deflate/Store/Zstd natively
 
     let res = pack_zip(&inner_opts, progress.clone());
     if let Err(e) = res {

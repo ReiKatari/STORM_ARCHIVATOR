@@ -261,8 +261,17 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
     let font_bold: HFONT = CreateFontW(-12, 0, 0, 0, FW_BOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_SWISS) as u32, face.as_ptr());
     SetBkMode(mem_dc, TRANSPARENT as i32);
 
-    let labels = menu_labels(&lang);
+    let resolved_lang = crate::storage::resolve_language(&lang);
+    let is_rtl = matches!(resolved_lang.as_str(), "ar" | "ur");
+    let labels = menu_labels(&resolved_lang);
     let items = [labels.0, labels.1, labels.2, labels.3, labels.4, labels.5];
+    const DT_RIGHT_FLAG: u32 = 0x0000_0002;
+    const DT_RTLREADING_FLAG: u32 = 0x0002_0000;
+    let draw_flags = if is_rtl {
+        DT_RIGHT_FLAG | DT_RTLREADING_FLAG | DT_VCENTER | DT_SINGLELINE
+    } else {
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE
+    };
     for (idx, text) in items.iter().enumerate() {
         let mut r = item_rect(idx as i32);
         if ctx.hovered_idx == idx as i32 {
@@ -271,11 +280,11 @@ unsafe fn paint_menu(hwnd: HWND, ctx: &ThreadCtx) {
             DeleteObject(hb as _);
         }
         r.left += 14;
-        r.right -= 12;
+        r.right -= 14;
         let old_f = SelectObject(mem_dc, (if idx == 0 { font_bold } else { font_reg }) as _);
         SetTextColor(mem_dc, colors.text);
         let wide = to_wide(text);
-        DrawTextW(mem_dc, wide.as_ptr(), -1, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(mem_dc, wide.as_ptr(), -1, &mut r, draw_flags);
         SelectObject(mem_dc, old_f);
     }
 

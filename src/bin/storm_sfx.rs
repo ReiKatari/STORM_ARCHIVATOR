@@ -69,8 +69,9 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
     let mut files = 0usize;
     let mut total_bytes = 0u64;
 
-    while pos + 46 <= end && &data[pos..pos + 4] == b"PK\x01\x02" {
+    while pos.checked_add(46).map(|e| e <= end).unwrap_or(false) && &data[pos..pos + 4] == b"PK\x01\x02" {
         let method = read_u16_le(data, pos + 10);
+        let expected_crc = read_u32_le(data, pos + 16);
         let mut comp_sz = read_u32_le(data, pos + 20) as u64;
         let mut uncomp_sz = read_u32_le(data, pos + 24) as u64;
         let nlen = read_u16_le(data, pos + 28) as usize;
@@ -78,22 +79,28 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
         let clen = read_u16_le(data, pos + 32) as usize;
         let mut local_off = read_u32_le(data, pos + 42) as u64;
 
-        let name = String::from_utf8_lossy(&data[pos + 46..pos + 46 + nlen]).into_owned();
-        let ex_s = pos + 46 + nlen;
-        let ex_e = (ex_s + elen).min(data.len());
+        let name_s = pos + 46;
+        let name_e = name_s.checked_add(nlen).ok_or_else(|| "Corrupt SFX name length".to_string())?;
+        if name_e > end {
+            return Err("Truncated SFX Central Directory entry".to_string());
+        }
+        let name = String::from_utf8_lossy(&data[name_s..name_e]).into_owned();
+        let ex_s = name_e;
+        let ex_e = ex_s.checked_add(elen).ok_or_else(|| "Corrupt SFX extra length".to_string())?.min(end);
         let mut ex = ex_s;
-        while ex + 4 <= ex_e {
+        while ex.checked_add(4).map(|x| x <= ex_e).unwrap_or(false) {
             let tag = read_u16_le(data, ex);
             let sz = read_u16_le(data, ex + 2) as usize;
+            let body_e = ex.saturating_add(4).saturating_add(sz).min(ex_e);
             if tag == 0x0001 {
                 let mut fp = ex + 4;
-                if uncomp_sz == 0xFFFF_FFFF && fp + 8 <= ex_e { uncomp_sz = read_u64_le(data, fp); fp += 8; }
-                if comp_sz == 0xFFFF_FFFF && fp + 8 <= ex_e { comp_sz = read_u64_le(data, fp); fp += 8; }
-                if local_off == 0xFFFF_FFFF && fp + 8 <= ex_e { local_off = read_u64_le(data, fp); }
+                if uncomp_sz == 0xFFFF_FFFF && fp + 8 <= body_e { uncomp_sz = read_u64_le(data, fp); fp += 8; }
+                if comp_sz == 0xFFFF_FFFF && fp + 8 <= body_e { comp_sz = read_u64_le(data, fp); fp += 8; }
+                if local_off == 0xFFFF_FFFF && fp + 8 <= body_e { local_off = read_u64_le(data, fp); }
             }
-            ex += 4 + sz;
+            ex = body_e;
         }
-        pos = ex_e + clen;
+        pos = ex_e.saturating_add(clen);
 
         if name.ends_with('/') || name.ends_with('\\') {
             if let Some(d) = safe_join(dest, &name) {
@@ -101,37 +108,77 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
             }
             continue;
         }
-        let lo = local_off as usize;
-        if lo + 30 > data.len() || &data[lo..lo + 4] != b"PK\x03\x04" {
-            continue;
+        let lo = usize::try_from(local_off).map_err(|_| format!("Invalid local offset for {name}"))?;
+        let lo_hdr_end = lo.checked_add(30).ok_or_else(|| format!("Local header overflow for {name}"))?;
+        if lo_hdr_end > data.len() || &data[lo..lo + 4] != b"PK\x03\x04" {
+            return Err(format!("Corrupt local header for {name}"));
         }
         let ln = read_u16_le(data, lo + 26) as usize;
         let le = read_u16_le(data, lo + 28) as usize;
-        let pay_s = lo + 30 + ln + le;
-        let pay_e = pay_s.saturating_add(comp_sz as usize).min(data.len());
+        let pay_s = lo_hdr_end.checked_add(ln).and_then(|v| v.checked_add(le))
+            .ok_or_else(|| format!("Payload start overflow for {name}"))?;
+        let csz = usize::try_from(comp_sz).map_err(|_| format!("Invalid packed size for {name}"))?;
+        let pay_e = pay_s.checked_add(csz).ok_or_else(|| format!("Payload end overflow for {name}"))?;
+        if pay_e > data.len() {
+            return Err(format!("Truncated payload for {name}"));
+        }
         let payload = &data[pay_s..pay_e];
 
-        let Some(target) = safe_join(dest, &name) else { continue };
+        let Some(target) = safe_join(dest, &name) else {
+            return Err(format!("Unsafe archive entry path rejected: {name}"));
+        };
         if let Some(p) = target.parent() {
             let _ = fs::create_dir_all(p);
         }
         let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target).map_err(|e| e.to_string())?);
+        let mut hasher = crc32fast::Hasher::new();
+        let mut written = 0u64;
+        let mut copy_checked = |reader: &mut dyn Read| -> Result<(), String> {
+            let mut buf = [0u8; 65536];
+            loop {
+                let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                written = written.saturating_add(n as u64);
+                if written > uncomp_sz {
+                    return Err(format!("Decompressed size exceeds header for {name}"));
+                }
+                hasher.update(&buf[..n]);
+                out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
         match method {
             0 => {
+                if payload.len() as u64 != uncomp_sz {
+                    return Err(format!("Stored size mismatch for {name}"));
+                }
+                hasher.update(payload);
                 out.write_all(payload).map_err(|e| e.to_string())?;
-                total_bytes += payload.len() as u64;
+                written = payload.len() as u64;
             }
             8 => {
-                let mut dec = flate2::read::DeflateDecoder::new(payload);
-                total_bytes += std::io::copy(&mut dec, &mut out).map_err(|e| e.to_string())?;
+                let mut dec = flate2::read::DeflateDecoder::new(payload).take(uncomp_sz.saturating_add(1));
+                copy_checked(&mut dec)?;
             }
             93 => {
-                let mut dec = zstd::stream::read::Decoder::new(payload).map_err(|e| e.to_string())?;
-                total_bytes += std::io::copy(&mut dec, &mut out).map_err(|e| e.to_string())?;
+                let mut dec = zstd::stream::read::Decoder::new(payload)
+                    .map_err(|e| e.to_string())?
+                    .take(uncomp_sz.saturating_add(1));
+                copy_checked(&mut dec)?;
             }
             other => return Err(format!("Unsupported SFX codec {other} for {name}")),
         }
         out.flush().map_err(|e| e.to_string())?;
+        if written != uncomp_sz {
+            return Err(format!("Size mismatch for {name}: expected {uncomp_sz}, got {written}"));
+        }
+        let got_crc = hasher.finalize();
+        if got_crc != expected_crc {
+            return Err(format!("CRC32 mismatch for {name}: {got_crc:08X} != {expected_crc:08X}"));
+        }
+        total_bytes += written;
         files += 1;
     }
     Ok((files, total_bytes))
@@ -174,13 +221,22 @@ fn main() {
         exe.parent().unwrap_or(Path::new(".")).join(stem)
     };
 
-    let mut data = Vec::new();
-    if let Err(e) = File::open(&exe).and_then(|mut f| f.read_to_end(&mut data)) {
-        if !silent { show_msg("STORM ARCHIVATOR SFX", &e.to_string(), true); }
-        std::process::exit(1);
-    }
+    let file = match File::open(&exe) {
+        Ok(f) => f,
+        Err(e) => {
+            if !silent { show_msg("STORM ARCHIVATOR SFX", &e.to_string(), true); }
+            std::process::exit(1);
+        }
+    };
+    let mmap = match unsafe { memmap2::Mmap::map(&file) } {
+        Ok(m) => m,
+        Err(e) => {
+            if !silent { show_msg("STORM ARCHIVATOR SFX", &e.to_string(), true); }
+            std::process::exit(1);
+        }
+    };
 
-    match extract_self_zip(&data, &dest) {
+    match extract_self_zip(&mmap, &dest) {
         Ok((files, bytes)) => {
             if !silent {
                 let mb = bytes as f64 / (1024.0 * 1024.0);

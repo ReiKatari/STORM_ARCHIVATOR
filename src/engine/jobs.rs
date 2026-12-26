@@ -513,6 +513,68 @@ impl JobManager {
         id
     }
 
+    /// Atomic single-job batch archive conversion: extracts to `tmp_dir`, packs to target format,
+    /// and removes `tmp_dir` ONLY after `pack_archive` completes (eliminates temp-dir race!).
+    pub fn spawn_convert(&self, extract_opts: ExtractOptions, pack_opts: PackOptions, tmp_dir: std::path::PathBuf) -> String {
+        let out_name = std::path::Path::new(&pack_opts.output_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive")
+            .to_string();
+        let (id, ctrl) = self.register_job(
+            "convert",
+            out_name,
+            extract_opts.archive_path.clone(),
+            pack_opts.output_path.clone(),
+            pack_opts.format.clone(),
+        );
+        let mgr = self.clone();
+        let job_id = id.clone();
+
+        std::thread::spawn(move || {
+            struct TempGuard(std::path::PathBuf);
+            impl Drop for TempGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let _guard = TempGuard(tmp_dir);
+
+            if !mgr.gate.acquire(&ctrl) {
+                mgr.finalize_job(&job_id, JobStatus::Cancelled, 0, 0, "Cancelled".to_string());
+                return;
+            }
+            mgr.update_status(&job_id, JobStatus::Running, "");
+            let start = Instant::now();
+            let sink = Arc::new(SinkAdapter {
+                id: job_id.clone(),
+                manager: mgr.clone(),
+                ctrl: ctrl.clone(),
+                start,
+                last_emit_ms: AtomicU64::new(0),
+                last_bytes: AtomicU64::new(0),
+                output_bytes: AtomicU64::new(0),
+            });
+            match extract_archive(&extract_opts, sink.clone()) {
+                Ok(_) => match pack_archive(&pack_opts, sink) {
+                    Ok(out_sz) => {
+                        mgr.finalize_job(&job_id, JobStatus::Completed, out_sz, start.elapsed().as_millis() as u64, String::new());
+                    }
+                    Err(e) => {
+                        let st = if e.to_string().contains("Cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
+                        mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
+                    }
+                },
+                Err(e) => {
+                    let st = if e.to_string().contains("Cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
+                    mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
+                }
+            }
+            mgr.gate.release();
+        });
+        id
+    }
+
     pub fn spawn_test(&self, archive_path: String, password: String, profile: crate::engine::scheduler::ResourceProfile) -> String {
         let name = std::path::Path::new(&archive_path)
             .file_name()

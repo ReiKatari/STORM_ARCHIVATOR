@@ -756,50 +756,76 @@ pub fn pack_7z_parallel(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> 
     let mut batches = make_batches(gen_small, false);
     batches.extend(make_batches(exe_small, true));
 
+    // Open output .7z file up front and stream compressed blocks straight to disk (bounds peak RAM!)
+    let mut bw = BufWriter::with_capacity(4 * 1024 * 1024, File::create(out_path)?);
+    bw.write_all(&[0u8; SIGNATURE_HEADER_SIZE as usize])?;
+    let mut offset = 0u64;
+
     if !batches.is_empty() {
+        let cap = (sched.ram_limit_mb / 64).clamp(2, 8);
+        let (tx, rx) = crossbeam_channel::bounded::<FinishedBlock>(cap);
         let first_err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
-        let compressed: Vec<Option<FinishedBlock>> = pool.install(|| {
-            batches
-                .into_par_iter()
-                .map(|(use_bcj, b)| {
-                    if first_err.lock().map(|g| g.is_some()).unwrap_or(false) {
-                        return None;
-                    }
-                    match compress_batch_single_thread(
-                        b,
-                        lzma2_opts.clone(),
-                        prop,
-                        use_bcj,
-                        &done_files,
-                        &done_bytes,
-                        files_total,
-                        total_bytes,
-                        &progress,
-                    ) {
-                        Ok(blk) => Some(blk),
-                        Err(e) => {
-                            if let Ok(mut g) = first_err.lock() {
-                                if g.is_none() {
-                                    *g = Some(e);
+        let err_ref = &first_err;
+        let lzma2_ref = &lzma2_opts;
+        let done_files_ref = &done_files;
+        let done_bytes_ref = &done_bytes;
+        let progress_ref = &progress;
+
+        let pipe_res = std::thread::scope(|scope| -> Result<()> {
+            let prod = scope.spawn(move || {
+                pool.install(|| {
+                    batches.into_par_iter().for_each(|(use_bcj, b)| {
+                        if err_ref.lock().map(|g| g.is_some()).unwrap_or(false) {
+                            return;
+                        }
+                        match compress_batch_single_thread(
+                            b,
+                            lzma2_ref.clone(),
+                            prop,
+                            use_bcj,
+                            done_files_ref,
+                            done_bytes_ref,
+                            files_total,
+                            total_bytes,
+                            progress_ref,
+                        ) {
+                            Ok(blk) => {
+                                let _ = tx.send(blk);
+                            }
+                            Err(e) => {
+                                if let Ok(mut g) = err_ref.lock() {
+                                    if g.is_none() {
+                                        *g = Some(e);
+                                    }
                                 }
                             }
-                            None
                         }
-                    }
-                })
-                .collect()
+                    });
+                });
+                drop(tx);
+            });
+
+            for mut blk in rx.iter() {
+                if let Some(data) = blk.payload.take() {
+                    bw.write_all(&data)?;
+                    offset += data.len() as u64;
+                }
+                all_blocks.push(blk);
+            }
+            let _ = prod.join();
+            Ok(())
         });
+        pipe_res?;
         if let Some(e) = first_err.into_inner().ok().flatten() {
+            drop(bw);
+            let _ = fs::remove_file(out_path);
             return Err(e);
-        }
-        for blk in compressed.into_iter().flatten() {
-            all_blocks.push(blk);
         }
     }
 
-    // 2. Compress large files with multi-threaded Lzma2WriterMt using full thread budget
+    // 2. Compress large files with multi-threaded Lzma2WriterMt and flush each block straight to disk
     for (use_bcj, lf) in large_files {
-        let blk = compress_large_file_mt(
+        let mut blk = compress_large_file_mt(
             lf,
             lzma2_opts.clone(),
             prop,
@@ -811,19 +837,11 @@ pub fn pack_7z_parallel(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> 
             total_bytes,
             &progress,
         )?;
-        all_blocks.push(blk);
-    }
-
-    // 3. Write output .7z file sequentially: SignatureHeader placeholder -> LZMA2 blocks -> COPY blocks -> Header
-    let mut bw = BufWriter::with_capacity(4 * 1024 * 1024, File::create(out_path)?);
-    bw.write_all(&[0u8; SIGNATURE_HEADER_SIZE as usize])?;
-    let mut offset = 0u64;
-
-    for blk in &mut all_blocks {
         if let Some(data) = blk.payload.take() {
             bw.write_all(&data)?;
             offset += data.len() as u64;
         }
+        all_blocks.push(blk);
     }
 
     // Stream stored (COPY) files directly without buffering all of them in RAM

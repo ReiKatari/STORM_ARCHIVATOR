@@ -463,7 +463,7 @@
     const stText = busy ? t("status_busy") : t("status_ready");
     $("liveStatusText").textContent = stText;
     $("footState").textContent = stText;
-    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.3"}`;
+    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.4"}`;
 
     let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
     if (active.length > 0) {
@@ -485,7 +485,7 @@
   }
 
   function renderAboutAndSystem() {
-    const ver = state.system.version || "1.3.3";
+    const ver = state.system.version || "1.3.4";
     const modeLbl = state.system.portable ? t("foot_portable") : t("foot_installed");
     const dataDir = state.system.data_dir || "";
     const pathLine = $("sysDataDirLine");
@@ -544,9 +544,8 @@
   function applySettingsModalSize() {
     const modal = $("settingsModal");
     if (!modal) return;
-    const scale = getScaleFactor();
-    const vw = window.innerWidth / scale;
-    const vh = window.innerHeight / scale;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
     const minW = Math.min(540, Math.max(320, vw - 24));
     const minH = Math.min(420, Math.max(320, vh - 24));
     const maxW = Math.max(minW, vw - 32);
@@ -560,6 +559,7 @@
   function applyAppearance() {
     const s = state.settings;
     document.body.className = `theme-${s.theme || "midnight"}${s.sidebar_collapsed ? " sidebar-collapsed" : ""}`;
+    if (window.StormCharts && window.StormCharts.syncStormCanvas) window.StormCharts.syncStormCanvas();
     $("btnToggleSidebar")?.classList.toggle("active", Boolean(s.sidebar_collapsed));
 
     const acc = String(s.accent || "#8B5CF6").toUpperCase();
@@ -576,8 +576,8 @@
     const lang = getActiveLang();
     window.STORM_I18N.setLang(lang);
 
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.3"}`;
-    $("aboutVersion").textContent = state.system.version || "1.3.3";
+    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.4"}`;
+    $("aboutVersion").textContent = state.system.version || "1.3.4";
     $("statCores").textContent = String(state.system.logical_cores || "-");
     $("statFormats").textContent = `${state.allExts.length}+`;
     $("statProfile").textContent = profileLabel(s.resource_profile || "balanced");
@@ -723,6 +723,9 @@
 
   async function openArchive(path, encoding) {
     if (!path) return;
+    if (!encoding && (!state.archive || state.archive.path !== path)) {
+      state.curEncoding = "auto";
+    }
     try {
       const info = await api("/api/archive/open", {
         method: "POST",
@@ -777,12 +780,140 @@
     });
   }
 
+  let expVirtualRows = [];
+  let expVirtualBound = false;
+  let expVirtualRaf = null;
+  let expRowHeight = 34;
+
+  function renderVirtualSlice() {
+    const body = $("expTableBody");
+    if (!body) return;
+    const wrap = body.closest(".table-wrap");
+    const total = expVirtualRows.length;
+    const q = ($("expSearch")?.value || "").trim();
+    const showTreeName = !q && state.treeMode;
+
+    if (!wrap || total <= 120) {
+      // Fast direct path for small/medium directories
+      const html = [];
+      for (let i = 0; i < total; i++) {
+        html.push(buildEntryRowHtml(expVirtualRows[i], i, showTreeName));
+      }
+      body.innerHTML = html.join("");
+      return;
+    }
+
+    const scrollTop = wrap.scrollTop || 0;
+    const viewH = wrap.clientHeight || 540;
+    const overscan = 18;
+    const start = Math.max(0, Math.floor(scrollTop / expRowHeight) - overscan);
+    const visibleCount = Math.ceil(viewH / expRowHeight) + overscan * 2;
+    const end = Math.min(total, start + visibleCount);
+
+    const html = [];
+    if (start > 0) {
+      html.push(`<tr class="virt-spacer" style="height:${start * expRowHeight}px;pointer-events:none;"><td colspan="7" style="padding:0;border:none;"></td></tr>`);
+    }
+    for (let i = start; i < end; i++) {
+      html.push(buildEntryRowHtml(expVirtualRows[i], i, showTreeName));
+    }
+    if (end < total) {
+      html.push(`<tr class="virt-spacer" style="height:${(total - end) * expRowHeight}px;pointer-events:none;"><td colspan="7" style="padding:0;border:none;"></td></tr>`);
+    }
+    body.innerHTML = html.join("");
+  }
+
+  function buildEntryRowHtml(e, idx, showTreeName) {
+    if (e.__upDir) {
+      return `<tr data-vidx="${idx}" data-up="1"><td colspan="7"><span class="cell-name"><strong>..</strong></span></td></tr>`;
+    }
+    const sel = state.selectedEntries.has(e.path) ? " class=\"selected\"" : "";
+    const iconSvg = e.is_dir
+      ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`
+      : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+    const lock = e.encrypted ? ` [${t("tag_encrypted")}]` : "";
+    return `<tr${sel} data-vidx="${idx}">
+      <td><span class="cell-name">${iconSvg}<span>${escapeHtml(showTreeName ? (e.name || e.path) : e.path)}${escapeHtml(lock)}</span></span></td>
+      <td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td>
+      <td class="mono">${e.is_dir ? "-" : fmtBytes(e.packed_size)}</td>
+      <td class="mono">${e.is_dir || !e.size ? "-" : e.ratio.toFixed(1) + "%"}</td>
+      <td><span class="pill-tag">${escapeHtml(e.method)}</span></td>
+      <td class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>
+      <td class="mono">${e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : "-"}</td>
+    </tr>`;
+  }
+
+  function ensureExpTableDelegation() {
+    if (expVirtualBound) return;
+    const body = $("expTableBody");
+    if (!body) return;
+    expVirtualBound = true;
+    const wrap = body.closest(".table-wrap");
+    if (wrap) {
+      wrap.addEventListener("scroll", () => {
+        if (expVirtualRows.length <= 120) return;
+        if (expVirtualRaf) return;
+        expVirtualRaf = requestAnimationFrame(() => {
+          expVirtualRaf = null;
+          renderVirtualSlice();
+        });
+      }, { passive: true });
+    }
+    body.addEventListener("click", (ev) => {
+      const tr = ev.target.closest("tr[data-vidx]");
+      if (!tr) return;
+      const idx = Number(tr.dataset.vidx);
+      const e = expVirtualRows[idx];
+      if (!e) return;
+      if (e.__upDir) {
+        const parts = state.archiveDir.split("/").filter(Boolean);
+        parts.pop();
+        state.archiveDir = parts.join("/");
+        renderArchiveEntries();
+        return;
+      }
+      if (ev.ctrlKey) {
+        if (state.selectedEntries.has(e.path)) state.selectedEntries.delete(e.path);
+        else state.selectedEntries.add(e.path);
+        tr.classList.toggle("selected", state.selectedEntries.has(e.path));
+      } else {
+        state.selectedEntries.clear();
+        state.selectedEntries.add(e.path);
+        body.querySelectorAll("tr.selected").forEach((r) => r.classList.remove("selected"));
+        tr.classList.add("selected");
+      }
+      if (!e.is_dir) loadPreview(e.path);
+    });
+    body.addEventListener("dblclick", (ev) => {
+      const tr = ev.target.closest("tr[data-vidx]");
+      if (!tr) return;
+      const idx = Number(tr.dataset.vidx);
+      const e = expVirtualRows[idx];
+      if (!e) return;
+      if (e.__upDir) {
+        const parts = state.archiveDir.split("/").filter(Boolean);
+        parts.pop();
+        state.archiveDir = parts.join("/");
+        renderArchiveEntries();
+      } else if (e.is_dir) {
+        state.archiveDir = e.path.replace(/\/+$/, "");
+        renderArchiveEntries();
+      } else {
+        openOrRunEntry(e.path, false);
+      }
+    });
+  }
+
   function renderArchiveEntries() {
+    ensureExpTableDelegation();
     renderCrumbs();
     const body = $("expTableBody");
     if (!body) return;
-    body.innerHTML = "";
-    if (!state.archive) return;
+    if (!state.archive) {
+      expVirtualRows = [];
+      body.innerHTML = "";
+      return;
+    }
 
     // Update sort header indicators
     document.querySelectorAll("#view-explorer th[data-sort]").forEach((th) => {
@@ -846,61 +977,12 @@
     });
 
     if (!q && state.treeMode && state.archiveDir) {
-      const upTr = document.createElement("tr");
-      upTr.innerHTML = `<td colspan="7"><span class="cell-name"><strong>..</strong></span></td>`;
-      upTr.addEventListener("dblclick", () => {
-        const parts = state.archiveDir.split("/").filter(Boolean);
-        parts.pop();
-        state.archiveDir = parts.join("/");
-        renderArchiveEntries();
-      });
-      upTr.addEventListener("click", () => {
-        const parts = state.archiveDir.split("/").filter(Boolean);
-        parts.pop();
-        state.archiveDir = parts.join("/");
-        renderArchiveEntries();
-      });
-      body.appendChild(upTr);
+      rows.unshift({ __upDir: true, is_dir: true, path: ".." });
     }
-
-    const filtered = rows.slice(0, 1500);
-    filtered.forEach((e) => {
-      const tr = document.createElement("tr");
-      if (state.selectedEntries.has(e.path)) tr.classList.add("selected");
-      const iconSvg = e.is_dir
-        ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`
-        : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
-      const lock = e.encrypted ? ` [${t("tag_encrypted")}]` : "";
-      tr.innerHTML = `
-        <td><span class="cell-name">${iconSvg}<span>${escapeHtml((!q && state.treeMode) ? (e.name || e.path) : e.path)}${escapeHtml(lock)}</span></span></td>
-        <td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td>
-        <td class="mono">${e.is_dir ? "-" : fmtBytes(e.packed_size)}</td>
-        <td class="mono">${e.is_dir || !e.size ? "-" : e.ratio.toFixed(1) + "%"}</td>
-        <td><span class="pill-tag">${escapeHtml(e.method)}</span></td>
-        <td class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>
-        <td class="mono">${e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : "-"}</td>
-      `;
-      tr.addEventListener("click", (ev) => {
-        if (ev.ctrlKey) {
-          if (state.selectedEntries.has(e.path)) state.selectedEntries.delete(e.path);
-          else state.selectedEntries.add(e.path);
-        } else {
-          state.selectedEntries.clear();
-          state.selectedEntries.add(e.path);
-        }
-        renderArchiveEntries();
-        if (!e.is_dir) loadPreview(e.path);
-      });
-      tr.addEventListener("dblclick", () => {
-        if (e.is_dir) {
-          state.archiveDir = e.path.replace(/\/+$/, "");
-          renderArchiveEntries();
-        } else {
-          openOrRunEntry(e.path, false);
-        }
-      });
-      body.appendChild(tr);
-    });
+    expVirtualRows = rows;
+    const wrap = body.closest(".table-wrap");
+    if (wrap) wrap.scrollTop = 0;
+    renderVirtualSlice();
   }
 
   function buildStreamUrl(entryPath) {
@@ -1024,7 +1106,7 @@
     } else if (isPdf || isHtml) {
       const f = document.createElement("iframe");
       f.src = url;
-      if (isHtml) f.setAttribute("sandbox", "");
+      f.setAttribute("sandbox", "");
       body.appendChild(f);
     } else {
       const pre = document.createElement("pre");
@@ -1081,8 +1163,16 @@
     }
   }
 
+  let previewAbortCtrl = null;
+  let previewReqSeq = 0;
+
   async function loadPreview(entryPath) {
     if (!state.archive) return;
+    if (previewAbortCtrl) {
+      try { previewAbortCtrl.abort(); } catch {}
+    }
+    previewAbortCtrl = new AbortController();
+    const mySeq = ++previewReqSeq;
     state.curPreview = entryPath;
     $("previewMeta").textContent = t("preview_loading");
     $("btnPreviewExpand")?.classList.remove("hidden");
@@ -1090,6 +1180,7 @@
     try {
       const p = await api("/api/archive/preview", {
         method: "POST",
+        signal: previewAbortCtrl.signal,
         body: JSON.stringify({
           archive_path: state.archive.path,
           entry_path: entryPath,
@@ -1097,6 +1188,7 @@
           encoding: state.curEncoding || "auto",
         }),
       });
+      if (mySeq !== previewReqSeq) return;
       const dims = p.width && p.height ? ` | ${p.width}x${p.height}` : "";
       $("previewMeta").textContent = `${p.kind.toUpperCase()}${dims} | ${fmtBytes(p.size)}`;
       const box = $("previewBody");
@@ -1134,6 +1226,8 @@
         box.textContent = p.content + (p.truncated ? `\n\n... [${t("preview_truncated")}]` : "");
       }
     } catch (e) {
+      if (e && e.name === "AbortError") return;
+      if (mySeq !== previewReqSeq) return;
       $("previewMeta").textContent = t("preview_err");
       const box = $("previewBody");
       box.classList.remove("preview-media");
@@ -1637,10 +1731,9 @@
   function persistSettingsModalSize() {
     const m = $("settingsModal");
     if (!m) return;
-    const scale = getScaleFactor();
     const rect = m.getBoundingClientRect();
-    const w = Math.round(rect.width / scale);
-    const h = Math.round(rect.height / scale);
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
     if (w >= 480 && h >= 360) {
       saveSettingsPatch({ settings_modal_w: w, settings_modal_h: h });
     }
@@ -1659,22 +1752,21 @@
         const rect = modal.getBoundingClientRect();
         const startW = rect.width, startH = rect.height;
         const onMove = (ev) => {
-          const scale = getScaleFactor();
-          const dx = (ev.clientX - startX) / scale;
-          const dy = (ev.clientY - startY) / scale;
-          const vw = window.innerWidth / scale;
-          const vh = window.innerHeight / scale;
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
           const minW = Math.min(540, Math.max(320, vw - 24));
           const minH = Math.min(420, Math.max(320, vh - 24));
           const limW = Math.max(minW, vw - 32);
           const limH = Math.max(minH, vh - 24);
-          let nw = startW / scale;
-          let nh = startH / scale;
-          if (dir === "se" && isRtl) nw = startW / scale - dx * 2;
-          else if (dir.includes("e")) nw = startW / scale + dx * 2;
-          else if (dir.includes("w")) nw = startW / scale - dx * 2;
-          if (dir.includes("s")) nh = startH / scale + dy * 2;
-          else if (dir.includes("n")) nh = startH / scale - dy * 2;
+          let nw = startW;
+          let nh = startH;
+          if (dir === "se" && isRtl) nw = startW - dx * 2;
+          else if (dir.includes("e")) nw = startW + dx * 2;
+          else if (dir.includes("w")) nw = startW - dx * 2;
+          if (dir.includes("s")) nh = startH + dy * 2;
+          else if (dir.includes("n")) nh = startH - dy * 2;
           modal.style.width = `${Math.round(Math.max(minW, Math.min(limW, nw)))}px`;
           modal.style.height = `${Math.round(Math.max(minH, Math.min(limH, nh)))}px`;
         };
@@ -1732,6 +1824,13 @@
         } else if (msg.type === "telemetry") {
           state.telemetry = { cpu_pct: msg.cpu_pct || 0, ram_mb: msg.ram_mb || 0 };
           renderFooter();
+        } else if (msg.type === "resync") {
+          api("/api/bootstrap").then((b) => {
+            state.jobs = b.jobs || [];
+            state.vrunSessions = b.vrun_sessions || [];
+            renderJobs();
+            renderVrunBar();
+          }).catch(() => {});
         }
       } catch {}
     };
@@ -1755,6 +1854,24 @@
 
     state.curPackFmt = state.settings.default_format || "zip";
     state.curPackProfile = state.settings.resource_profile || "balanced";
+
+    // Sync Quick Pack defaults with user AppSettings
+    const defLvl = Math.max(0, Math.min(6, Number(state.settings.default_level ?? 3)));
+    if ($("packLevel")) $("packLevel").value = String(defLvl);
+    if ($("packLevelLbl")) $("packLevelLbl").textContent = String(defLvl);
+    if ($("chkAutoStore")) $("chkAutoStore").checked = state.settings.smart_auto_store !== false;
+    if ($("chkAes256")) $("chkAes256").checked = state.settings.aes256_default !== false;
+    if ($("chkVerifyAfter")) $("chkVerifyAfter").checked = state.settings.verify_after_pack !== false;
+    if ($("chkSolid")) $("chkSolid").checked = state.curPackFmt === "7z" || defLvl >= 5;
+
+    if ($("btnExportDiag")) {
+      $("btnExportDiag").addEventListener("click", async () => {
+        try {
+          const res = await api("/api/diagnostics/export", { method: "POST" });
+          if (res.ok && res.path) toast(`${t("diag_exported")}: ${res.path}`);
+        } catch (e) { toast(e.message, "err"); }
+      });
+    }
 
     const rc = $("recentChips");
     (state.settings.recent_archives || []).slice(0, 6).forEach((rp) => {
