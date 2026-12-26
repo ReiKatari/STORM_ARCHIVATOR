@@ -148,7 +148,9 @@ impl ParallelZstdReader {
             }
         }
         let file2 = File::open(path)?;
-        Ok(Self::Fallback(Box::new(zstd::stream::read::Decoder::new(file2)?)))
+        let mut dec = zstd::stream::read::Decoder::new(file2)?;
+        let _ = dec.window_log_max(27);
+        Ok(Self::Fallback(Box::new(dec)))
     }
 }
 
@@ -228,12 +230,51 @@ impl Read for ParallelZstdReader {
     }
 }
 
-pub fn compress_file_zstd_parallel(src: &Path, dst: &Path, level: i32, sched: SchedulerConfig, smart: bool) -> Result<u64> {
+/// Map UI compression level (0..6) to full Zstandard range (1..19).
+#[inline]
+pub fn map_ui_level_to_zstd(ui_level: u32) -> i32 {
+    match ui_level {
+        0 | 1 => 1,
+        2 => 3,
+        3 => 6,
+        4 => 11,
+        5 => 16,
+        _ => 19,
+    }
+}
+
+/// Build a multithreaded Long-Distance-Matching Zstd streaming encoder (64-128 MB window)
+/// for Maximum/Ultra TAR.ZST & .zst compression with >1 GB/s decompression speed.
+pub fn build_ldm_zstd_encoder<'a, W: Write>(
+    out: W,
+    ui_level: u32,
+    threads: usize,
+) -> Result<zstd::stream::write::Encoder<'a, W>> {
+    let zlvl = map_ui_level_to_zstd(ui_level);
+    let mut enc = zstd::stream::write::Encoder::new(out, zlvl)?;
+    let _ = enc.multithread(threads.clamp(1, 32) as u32);
+    let _ = enc.include_checksum(true);
+    let _ = enc.long_distance_matching(true);
+    let wlog = if ui_level >= 6 { 27 } else { 26 }; // 128 MB on Ultra, 64 MB on Good/Max
+    let _ = enc.window_log(wlog);
+    Ok(enc)
+}
+
+pub fn compress_file_zstd_parallel(src: &Path, dst: &Path, ui_level: u32, sched: SchedulerConfig, smart: bool) -> Result<u64> {
     let mut r = io::BufReader::with_capacity(2 * 1024 * 1024, crate::engine::zip_fast::open_seq_read(src)?);
     let f = File::create(dst)?;
-    let mut w = ParallelZstdWriter::new(io::BufWriter::with_capacity(2 * 1024 * 1024, f), level, sched, smart)?;
-    io::copy(&mut r, &mut w)?;
-    let mut inner = w.finish().map_err(|e| anyhow!("{e}"))?;
-    inner.flush()?;
+    let bw = io::BufWriter::with_capacity(2 * 1024 * 1024, f);
+    if ui_level >= 4 {
+        let mut enc = build_ldm_zstd_encoder(bw, ui_level, sched.threads)?;
+        io::copy(&mut r, &mut enc)?;
+        let mut inner = enc.finish()?;
+        inner.flush()?;
+    } else {
+        let zlvl = map_ui_level_to_zstd(ui_level);
+        let mut w = ParallelZstdWriter::new(bw, zlvl, sched, smart)?;
+        io::copy(&mut r, &mut w)?;
+        let mut inner = w.finish().map_err(|e| anyhow!("{e}"))?;
+        inner.flush()?;
+    }
     Ok(std::fs::metadata(dst)?.len())
 }

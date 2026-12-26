@@ -129,10 +129,9 @@ def bench_workload(name: str, corpus: Path, corpus_bytes: int, work: Path) -> li
         ("STORM ARCHIVATOR", "TAR.GZ", "Turbo (lvl 2)", "storm", "tar.gz", "turbo", "2"),
         ("STORM ARCHIVATOR", "7Z", "Turbo (lvl 1)", "storm", "7z", "turbo", "1"),
         ("STORM ARCHIVATOR", "7Z", "Balanced (lvl 3)", "storm", "7z", "balanced", "3"),
+        ("STORM ARCHIVATOR", "RAR5", "Turbo (lvl 1)", "storm", "rar", "turbo", "1"),
+        ("STORM ARCHIVATOR", "RAR5", "Balanced (lvl 3)", "storm", "rar", "turbo", "3"),
     ]
-    if WINRAR_EXE.exists():
-        cases.append(("STORM ARCHIVATOR", "RAR5", "Turbo (lvl 1)", "storm", "rar", "turbo", "1"))
-        cases.append(("STORM ARCHIVATOR", "RAR5", "Balanced (lvl 3)", "storm", "rar", "turbo", "3"))
 
     for tool, fmt_lbl, prof_lbl, kind, fmt, prof, lvl in cases:
         arch = out_dir / f"storm_{prof}_l{lvl}_{fmt.replace('.', '_')}.{fmt}"

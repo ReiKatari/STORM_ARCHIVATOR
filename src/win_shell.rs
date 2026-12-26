@@ -241,7 +241,7 @@ fn register_win11_sparse_package() -> Result<()> {
          $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
          $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
          $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
-         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.2.0')) {{ \
+         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.3.0')) {{ \
            Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
            $pkg = $null; \
          }} \
@@ -282,7 +282,7 @@ pub fn ensure_win11_sparse_package(_lang: &str) -> Result<()> {
              $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
              $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
              $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
-             if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.2.0')) {{ \
+             if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '1.3.3.0')) {{ \
                Get-AppxPackage -Name 'STORM.Archivator.ShellExtension' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; \
                $pkg = $null; \
              }} \

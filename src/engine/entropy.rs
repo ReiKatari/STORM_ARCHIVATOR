@@ -66,6 +66,75 @@ pub fn should_auto_store(path: &Path, sample: &[u8]) -> bool {
     h > 7.72
 }
 
+/// Strongly incompressible media/archive extensions (video, lossy audio, modern archives).
+const STRICT_INCOMPRESSIBLE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "jxl", "webp", "avif", "heic", "heif",
+    "mp4", "m4v", "mkv", "avi", "mov", "webm", "wmv", "flv", "ts", "mts", "m2ts", "vob",
+    "mp3", "m4a", "aac", "ogg", "oga", "opus", "wma",
+    "7z", "rar", "xz", "txz", "zst", "zstd", "tzst", "br", "brotli", "lzma", "zpaq", "woff2",
+];
+
+/// Level-aware Smart Auto-Store probe:
+/// - Level 1..3 (Turbo/Balanced) on Deflate/ZIP: uses fast 3-point entropy + trial deflate.
+/// - Level 4 (Good) or strong codecs (7Z/Zstd/XZ/Brotli/RAR5): skips only strictly incompressible
+///   containers (`STRICT_INCOMPRESSIBLE_EXTS` with entropy > 7.65 or generic entropy > 7.88).
+/// - Level 5..6 (Maximum/Ultra): NEVER auto-stores unless median entropy > 7.95 on already-packed video/archives.
+pub fn should_auto_store_for_level(
+    path: &Path,
+    file: &mut File,
+    size: u64,
+    level: u32,
+    strong_codec: bool,
+) -> bool {
+    if size < 4096 {
+        return false;
+    }
+    if level >= 5 {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !STRICT_INCOMPRESSIBLE_EXTS.contains(&ext.as_str()) {
+            return false;
+        }
+        let offsets = [
+            (size * 15) / 100,
+            (size * 50) / 100,
+            ((size * 85) / 100).min(size.saturating_sub(4096)),
+        ];
+        let mut hs = [0.0f64; 3];
+        let mut buf = [0u8; 4096];
+        for (i, off) in offsets.iter().enumerate() {
+            if file.seek(SeekFrom::Start(*off)).is_ok() {
+                let n = file.read(&mut buf).unwrap_or(0);
+                hs[i] = shannon_entropy(&buf[..n]);
+            }
+        }
+        let _ = file.seek(SeekFrom::Start(0));
+        hs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        return hs[1] > 7.94;
+    }
+    if strong_codec || level >= 4 {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let strict_known = STRICT_INCOMPRESSIBLE_EXTS.contains(&ext.as_str());
+        let offsets = [
+            (size * 15) / 100,
+            (size * 50) / 100,
+            ((size * 85) / 100).min(size.saturating_sub(4096)),
+        ];
+        let mut hs = [0.0f64; 3];
+        let mut buf = [0u8; 4096];
+        for (i, off) in offsets.iter().enumerate() {
+            if file.seek(SeekFrom::Start(*off)).is_ok() {
+                let n = file.read(&mut buf).unwrap_or(0);
+                hs[i] = shannon_entropy(&buf[..n]);
+            }
+        }
+        let _ = file.seek(SeekFrom::Start(0));
+        hs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median = hs[1];
+        return if strict_known { median > 7.60 } else { median > 7.88 };
+    }
+    should_auto_store_file(path, file, size)
+}
+
 /// Multi-point Auto-Store probe for large files (>= 64 KB).
 /// Samples 3 strategic 4 KB windows (15%, 50%, 85%) to avoid uncompressed headers/TOCs at offset 0,
 /// computes median entropy, and runs a 16 KB level-1 trial deflate on borderline files (>= 1 MB).
@@ -615,7 +684,7 @@ pub fn format_catalog() -> Vec<FormatDescriptor> {
     vec![
         mk("core", "ZIP / ZIP64 (HyperZIP v2)", &["zip", "zipx", "z01", "sfx"], true, true, "native"),
         mk("core", "7-Zip (LZMA2/Zstd/PPMd)", &["7z", "cb7"], true, true, "native"),
-        mk("core", "RAR / RAR4 / RAR5", &["rar", "r00", "r01", "cbr"], true, false, "native"),
+        mk("core", "RAR / RAR4 / RAR5 (Native + UnRAR)", &["rar", "r00", "r01", "cbr"], true, true, "native"),
         mk("core", "TAR & Streams", &["tar", "tar.zst", "tzst", "tar.gz", "tgz", "tar.xz", "txz", "tar.bz2", "tbz2", "tbz", "tar.lz4", "tlz4", "tar.br", "tbr", "tar.sz", "tar.lzma", "tlz", "tar.lz", "tar.z", "taz", "ova", "gem", "crate"], true, true, "native"),
         mk("core", "Single-File Codecs", &["zst", "zstd", "gz", "gzip", "svgz", "xz", "bz2", "bzip2", "lz4", "br", "brotli", "lzma", "lz", "sz", "z", "pmd"], true, true, "native"),
         mk("classic", "ARCH / Lithtech LTAR", &["arch", "arch00", "arch01", "arch05", "arch06"], true, false, "native"),

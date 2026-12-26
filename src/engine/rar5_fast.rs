@@ -11,7 +11,8 @@ use crc32fast::Hasher;
 use memmap2::Mmap;
 use rayon::prelude::*;
 
-use crate::engine::entropy::should_auto_store_file;
+use crate::engine::entropy::{should_auto_store_file, should_auto_store_for_level};
+use crate::engine::rar5_compress::compress_rar5_v50;
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::security::{normalize_archive_name, safe_join_extract, smart_extract_target};
 use crate::engine::zip_fast::{collect_sources, open_seq_read, DiskItem, ProgressSink};
@@ -319,9 +320,10 @@ fn rar5_level_args(level: u32) -> (&'static str, &'static str) {
         0 => ("-m0", "-md128k"),
         1 => ("-m1", "-md256k"),
         2 => ("-m2", "-md512k"),
-        3 => ("-m3", "-md1m"),
-        4 => ("-m4", "-md4m"),
-        _ => ("-m5", "-md16m"),
+        3 => ("-m3", "-md2m"),
+        4 => ("-m4", "-md8m"),
+        5 => ("-m5", "-md64m"),
+        _ => ("-m5", "-md128m"),
     }
 }
 
@@ -453,7 +455,40 @@ fn determine_common_anchor(opts: &PackOptions) -> Option<PathBuf> {
     None
 }
 
-fn pack_rar5_native_store(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
+fn write_rar5_compressed_block<W: Write>(
+    writer: &mut W,
+    archive_name: &str,
+    unpacked_size: u64,
+    crc: u32,
+    comp_info: u64,
+    packed: &[u8],
+) -> Result<()> {
+    let clean = archive_name.trim_start_matches('/');
+    let name_bytes = clean.as_bytes();
+    let mut body = Vec::with_capacity(48 + name_bytes.len());
+    encode_vint(2, &mut body); // File header
+    encode_vint(0x02, &mut body); // Header flags: data area present
+    encode_vint(packed.len() as u64, &mut body); // Packed data size
+    encode_vint(0x04, &mut body); // File flags: CRC32 present
+    encode_vint(unpacked_size, &mut body); // Unpacked size
+    encode_vint(0x20, &mut body); // Windows FILE_ATTRIBUTE_ARCHIVE
+    body.extend_from_slice(&crc.to_le_bytes());
+    encode_vint(comp_info, &mut body); // Compression info (v50 + method + dict_power)
+    encode_vint(0, &mut body); // Host OS: Windows
+    encode_vint(name_bytes.len() as u64, &mut body);
+    body.extend_from_slice(name_bytes);
+
+    let mut hdr = Vec::with_capacity(body.len() + 14);
+    finalize_rar5_header(&body, &mut hdr);
+    writer.write_all(&hdr)?;
+    writer.write_all(packed)?;
+    Ok(())
+}
+
+/// Pure-Rust parallel RAR5 v50 compressor (NO WinRAR dependency!).
+/// Compresses all compressible files across CPU cores using LZ77 + Canonical Huffman (`Method=1..5`),
+/// and automatically stores incompressible files (`Method=0`) with AVX2 CRC32.
+fn pack_rar5_native_compressed(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     if !opts.password.is_empty() || opts.split_mb > 0 {
         return Err(anyhow!(
             "Encrypted or split .rar creation requires WinRAR (Rar.exe) installed on the system."
@@ -470,24 +505,177 @@ fn pack_rar5_native_store(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -
         fs::create_dir_all(parent)?;
     }
 
+    let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
+    let pool = sched.build_pool()?;
+    let level = opts.level;
+    let smart_store = opts.smart_auto_store;
+
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for item in items {
+        if item.is_dir {
+            dirs.push(item);
+        } else {
+            files.push(item);
+        }
+    }
+
+    enum PreparedRarItem {
+        StoreDisk(DiskItem),
+        Ready {
+            name: String,
+            unpacked_size: u64,
+            crc: u32,
+            comp_info: u64, // 0 = Store, non-zero = RAR5 v50 compressed
+            data: Vec<u8>,
+        },
+    }
+
+    let max_inmem_compress: u64 = if sched.ram_limit_mb >= 512 {
+        96 * 1024 * 1024
+    } else {
+        48 * 1024 * 1024
+    };
+
+    let (small_files, huge_files): (Vec<DiskItem>, Vec<DiskItem>) =
+        files.into_iter().partition(|i| i.size <= max_inmem_compress);
+
     let mut bw = BufWriter::with_capacity(STREAM_BUF_SIZE, File::create(&abs_out)?);
     bw.write_all(RAR5_MAGIC)?;
     bw.write_all(&build_rar5_main_header())?;
+    for d in &dirs {
+        write_rar5_dir_block(&mut bw, &d.archive_name)?;
+    }
 
-    let mut done_files = 0usize;
-    let mut done_bytes = 0u64;
-    for item in &items {
+    let done_files = AtomicUsize::new(0);
+    let done_bytes = AtomicU64::new(0);
+    let first_err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+
+    // Parallel Rayon compression pipeline for all files <= max_inmem_compress
+    if !small_files.is_empty() {
+        let cap = (sched.threads * 2).clamp(4, 32);
+        let (tx, rx) = crossbeam_channel::bounded::<PreparedRarItem>(cap);
+        let prog_p = progress.clone();
+        let err_ref = &first_err;
+
+        let pipe_res = std::thread::scope(|scope| -> Result<()> {
+            let prod = scope.spawn(move || {
+                pool.install(|| {
+                    small_files.into_par_iter().for_each(|item| {
+                        if err_ref.lock().map(|g| g.is_some()).unwrap_or(false) {
+                            return;
+                        }
+                        if !prog_p.check_control() {
+                            if let Ok(mut g) = err_ref.lock() {
+                                if g.is_none() {
+                                    *g = Some(anyhow!("Cancelled"));
+                                }
+                            }
+                            return;
+                        }
+                        if item.size == 0 || level == 0 {
+                            let _ = tx.send(PreparedRarItem::StoreDisk(item));
+                            return;
+                        }
+                        if smart_store {
+                            let is_store = open_seq_read(&item.full_path)
+                                .map(|mut f| should_auto_store_for_level(&item.full_path, &mut f, item.size, level, true))
+                                .unwrap_or(false);
+                            if is_store {
+                                let _ = tx.send(PreparedRarItem::StoreDisk(item));
+                                return;
+                            }
+                        }
+                        let raw = match fs::read(&item.full_path) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                if let Ok(mut g) = err_ref.lock() {
+                                    if g.is_none() {
+                                        *g = Some(anyhow!("RAR5 read error {}: {e}", item.full_path.display()));
+                                    }
+                                }
+                                return;
+                            }
+                        };
+                        let crc = crc32fast::hash(&raw);
+                        let unpacked_size = raw.len() as u64;
+                        if let Some((packed, comp_info)) = compress_rar5_v50(&raw, level) {
+                            let _ = tx.send(PreparedRarItem::Ready {
+                                name: item.archive_name,
+                                unpacked_size,
+                                crc,
+                                comp_info,
+                                data: packed,
+                            });
+                        } else {
+                            let _ = tx.send(PreparedRarItem::Ready {
+                                name: item.archive_name,
+                                unpacked_size,
+                                crc,
+                                comp_info: 0,
+                                data: raw,
+                            });
+                        }
+                    });
+                });
+                drop(tx);
+            });
+
+            for prep in rx.iter() {
+                match prep {
+                    PreparedRarItem::StoreDisk(item) => {
+                        write_rar5_store_block(&mut bw, &item)?;
+                        let df = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+                        let db = done_bytes.fetch_add(item.size, Ordering::Relaxed) + item.size;
+                        progress.on_progress(db, total_bytes, df, files_total, &item.archive_name);
+                    }
+                    PreparedRarItem::Ready {
+                        name,
+                        unpacked_size,
+                        crc,
+                        comp_info,
+                        data,
+                    } => {
+                        write_rar5_compressed_block(&mut bw, &name, unpacked_size, crc, comp_info, &data)?;
+                        let df = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+                        let db = done_bytes.fetch_add(unpacked_size, Ordering::Relaxed) + unpacked_size;
+                        progress.on_progress(db, total_bytes, df, files_total, &name);
+                    }
+                }
+            }
+            let _ = prod.join();
+            Ok(())
+        });
+        pipe_res?;
+        if let Some(e) = first_err.into_inner().ok().flatten() {
+            return Err(e);
+        }
+    }
+
+    // Huge files (> 48/96 MB): compress sequentially if compressible or stream Store
+    for item in huge_files {
         if !progress.check_control() {
             return Err(anyhow!("Cancelled"));
         }
-        if item.is_dir {
-            write_rar5_dir_block(&mut bw, &item.archive_name)?;
+        let is_store = level == 0
+            || (smart_store
+                && open_seq_read(&item.full_path)
+                    .map(|mut f| should_auto_store_for_level(&item.full_path, &mut f, item.size, level, true))
+                    .unwrap_or(false));
+        if is_store || item.size > 256 * 1024 * 1024 {
+            write_rar5_store_block(&mut bw, &item)?;
         } else {
-            write_rar5_store_block(&mut bw, item)?;
-            done_files += 1;
-            done_bytes += item.size;
-            progress.on_progress(done_bytes, total_bytes, done_files, files_total, &item.archive_name);
+            let raw = fs::read(&item.full_path)?;
+            let crc = crc32fast::hash(&raw);
+            if let Some((packed, comp_info)) = compress_rar5_v50(&raw, level) {
+                write_rar5_compressed_block(&mut bw, &item.archive_name, raw.len() as u64, crc, comp_info, &packed)?;
+            } else {
+                write_rar5_compressed_block(&mut bw, &item.archive_name, raw.len() as u64, crc, 0, &raw)?;
+            }
         }
+        let df = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+        let db = done_bytes.fetch_add(item.size, Ordering::Relaxed) + item.size;
+        progress.on_progress(db, total_bytes, df, files_total, &item.archive_name);
     }
 
     bw.write_all(&build_rar5_end_header())?;
@@ -499,18 +687,22 @@ fn pack_rar5_native_store(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -
 }
 
 /// High-speed parallel RAR5 packer:
-/// - When WinRAR (Rar.exe) is installed: parallel Rayon Smart Auto-Store + LPT byte-balanced Rar.exe shards + native Rust RAR5 block merger
-/// - When WinRAR is absent: native pure-Rust RAR5 Store writer (100% compliant RAR5 archive with CRC32, readable by WinRAR/unrar/7-Zip)
+/// - When WinRAR (Rar.exe) is installed: parallel Rayon Smart Auto-Store + LPT byte-balanced Rar.exe shards + native Rust RAR5 block merger (or solid `-s -md64m/128m` on Maximum/Ultra)
+/// - When WinRAR is absent: pure-Rust parallel RAR5 v50 LZ77 + Canonical Huffman compressor (`Method=1..5`, 100% compliant with WinRAR/UnRAR/7-Zip)
 pub fn pack_rar5_fast(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let Some(rar_exe_str) = detect_external_winrar() else {
-        return pack_rar5_native_store(opts, progress);
+        return pack_rar5_native_compressed(opts, progress);
     };
     let rar_exe = PathBuf::from(rar_exe_str);
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
 
-    // Fallback to tuned single Rar.exe for solid, encrypted, split-volume, or ambiguous roots
-    if opts.solid || !opts.password.is_empty() || opts.split_mb > 0 {
-        return pack_rar5_single_fallback(&rar_exe, opts, &sched);
+    // Fallback to tuned single Rar.exe for solid, Maximum/Ultra solid, encrypted, split-volume, or ambiguous roots
+    if opts.solid || opts.level >= 5 || !opts.password.is_empty() || opts.split_mb > 0 {
+        let mut eff = opts.clone();
+        if eff.level >= 5 {
+            eff.solid = true;
+        }
+        return pack_rar5_single_fallback(&rar_exe, &eff, &sched);
     }
     let Some(anchor) = determine_common_anchor(opts) else {
         return pack_rar5_single_fallback(&rar_exe, opts, &sched);
@@ -1096,8 +1288,8 @@ mod tests {
             separate_archives: false,
         };
 
-        let sz = pack_rar5_native_store(&opts, Arc::new(NoopProgress)).expect("native rar5 pack");
-        assert!(sz > 8192, "expected non-trivial rar5 size, got {sz}");
+        let sz = pack_rar5_native_compressed(&opts, Arc::new(NoopProgress)).expect("native rar5 pack");
+        assert!(sz > 64 && sz < 2048, "expected genuinely compressed rar5 size << 8192, got {sz}");
 
         // Verify with official unrar library
         let mut names = Vec::new();

@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Version = "1.3.2"
+$Version = "1.3.3"
 $PropsPath = "F:\STORM ALL PROJECTS\.storm-secrets\storm_signing.properties"
 if (-not (Test-Path $PropsPath)) {
     throw "Signing properties not found at $PropsPath"

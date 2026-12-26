@@ -19,7 +19,9 @@ use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::engine::crc_combine::{crc32_combine, crc32_fast};
-use crate::engine::entropy::{should_auto_store, should_auto_store_file, shannon_entropy, ArchiveFormat};
+use crate::engine::entropy::{
+    should_auto_store, should_auto_store_for_level, shannon_entropy, ArchiveFormat,
+};
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::security::{
     decode_filename_bytes, is_excluded, normalize_archive_name, safe_join_extract,
@@ -647,8 +649,14 @@ fn pack_zip_hyper(
     let store_only = opts.level == 0 || opts.method.eq_ignore_ascii_case("store");
     let level_ld = map_zip_level_to_libdeflate(opts.level);
     let level_zl = map_zip_level_to_zlib(opts.level);
-    let level_zstd = (opts.level as i32 * 2 + 1).clamp(1, 19);
+    let level_zstd = crate::engine::zstd_fast::map_ui_level_to_zstd(opts.level);
     let smart_store = opts.smart_auto_store;
+    // On Maximum/Ultra (lvl 5-6), keep files up to 24 MB in Path A so libdeflater lvl 9/12 runs single-pass!
+    let inmem_limit = if opts.level >= 5 && sched.ram_limit_mb >= 256 {
+        24 * 1024 * 1024
+    } else {
+        FAST_INMEM_LIMIT
+    };
 
     let bytes_done = Arc::new(AtomicU64::new(0));
     let files_done = Arc::new(AtomicUsize::new(0));
@@ -671,7 +679,7 @@ fn pack_zip_hyper(
     let (mut small_files, large_files): (Vec<&DiskItem>, Vec<&DiskItem>) = items
         .iter()
         .filter(|i| !i.is_dir)
-        .partition(|i| i.size < FAST_INMEM_LIMIT);
+        .partition(|i| i.size < inmem_limit);
 
     // Sort small files by path for NTFS MFT spatial read locality
     small_files.sort_unstable_by(|a, b| a.full_path.cmp(&b.full_path));
@@ -718,10 +726,16 @@ fn pack_zip_hyper(
                                 return;
                             }
                             let crc = crc32_fast(in_buf);
-                            let (method, payload) = if store_only
-                                || in_buf.is_empty()
-                                || (smart_store && should_auto_store(&item.full_path, &in_buf[..in_buf.len().min(4096)]))
-                            {
+                            let auto_skip = if smart_store {
+                                if opts.level >= 5 {
+                                    in_buf.len() >= 4096 && shannon_entropy(&in_buf[..in_buf.len().min(8192)]) > 7.92
+                                } else {
+                                    should_auto_store(&item.full_path, &in_buf[..in_buf.len().min(4096)])
+                                }
+                            } else {
+                                false
+                            };
+                            let (method, payload) = if store_only || in_buf.is_empty() || auto_skip {
                                 (METHOD_STORED, in_buf.clone())
                             } else if use_zstd {
                                 if let Some(zc) = zcomp.as_mut() {
@@ -816,7 +830,7 @@ fn pack_zip_hyper(
                             let _ = mtx.send(MedResult::Compress(*item));
                             return;
                         };
-                        let stored = store_only || (smart_store && should_auto_store_file(&item.full_path, &mut f, item.size));
+                        let stored = store_only || (smart_store && should_auto_store_for_level(&item.full_path, &mut f, item.size, opts.level, use_zstd));
                         if stored {
                             let mut buf = Vec::with_capacity(item.size as usize);
                             if f.read_to_end(&mut buf).is_ok() {
@@ -883,7 +897,7 @@ fn pack_zip_hyper(
             return Err(anyhow!("Cancelled"));
         }
         let mut src = open_seq_read(&item.full_path)?;
-        let auto_store_hit = smart_store && should_auto_store_file(&item.full_path, &mut src, item.size);
+        let auto_store_hit = smart_store && should_auto_store_for_level(&item.full_path, &mut src, item.size, opts.level, use_zstd);
 
         if store_only || auto_store_hit || item.size < STRIPED_THRESHOLD {
             // 2-stage overlapped Reader -> Writer pipeline with recycled 4 MB buffers!
@@ -979,6 +993,10 @@ fn pack_zip_hyper(
             let mut cw = CountingWriter { inner: &mut writer.out, count: 0 };
             let mut enc = zstd::stream::write::Encoder::new(&mut cw, level_zstd)?;
             let _ = enc.multithread(sched.threads.max(1) as u32);
+            if opts.level >= 5 {
+                let _ = enc.long_distance_matching(true);
+                let _ = enc.window_log(26);
+            }
             let mut hasher = crc32fast::Hasher::new();
             let mut buf = vec![0u8; 4 * 1024 * 1024];
             let mut uncomp = 0u64;
@@ -1218,9 +1236,16 @@ fn pack_zip_special(
         _ => CompressionMethod::Deflated,
     };
     let lvl = match method {
-        CompressionMethod::Zstd => (opts.level as i64 * 2 + 1).clamp(1, 19),
+        CompressionMethod::Zstd => crate::engine::zstd_fast::map_ui_level_to_zstd(opts.level) as i64,
         CompressionMethod::Stored => 0,
-        _ => (opts.level as i64).clamp(1, 9),
+        _ => match opts.level {
+            0 => 0,
+            1 => 1,
+            2 => 3,
+            3 => 5,
+            4 => 7,
+            _ => 9,
+        },
     };
 
     let mut bytes_done = 0u64;

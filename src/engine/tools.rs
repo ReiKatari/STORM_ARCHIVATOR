@@ -228,8 +228,8 @@ pub fn run_live_benchmark(include_external: bool) -> Result<Vec<BenchmarkRow>> {
         let _ = fs::remove_dir_all(&ed);
     }
 
-    // STORM RAR5 benchmarks (Turbo lvl 1 & Balanced lvl 3 - native Store + LPT shards + hybrid Mmap extract)
-    if detect_external_winrar().is_some() {
+    // STORM RAR5 benchmarks (Turbo lvl 1 & Balanced lvl 3 - pure-Rust RAR5 v50 or parallel Rar.exe + hybrid Mmap extract)
+    {
         for (lvl, prof_label) in [(1u32, "Turbo"), (3u32, "Balanced")] {
             let arch = out_dir.join(format!("storm_rar5_{lvl}.rar"));
             let ed = ext_dir.join(format!("storm_rar5_{lvl}"));

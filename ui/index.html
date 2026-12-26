@@ -128,6 +128,7 @@
             </div>
             <div class="toolbar">
               <button class="btn-3d primary sm" id="btnOpenArch" type="button" data-i18n="btn_open_arch">Open Archive</button>
+              <button class="btn-3d primary sm hidden" id="btnRunEntry" type="button" data-i18n="btn_run_entry">Run</button>
               <button class="btn-3d emerald sm hidden" id="btnExtractSmart" type="button" data-i18n="btn_smart_extract">Smart Extract</button>
               <button class="btn-3d sm hidden" id="btnExtractTo" type="button" data-i18n="btn_extract_to">Extract To...</button>
               <button class="btn-3d sm hidden" id="btnTestArch" type="button" data-i18n="btn_test">Test CRC</button>
@@ -177,6 +178,7 @@
               </div>
             </div>
             <div class="exp-vault-strip hidden" id="expVaultBadge"></div>
+            <div class="exp-vrun-strip hidden" id="expVrunBar"></div>
 
             <div class="split-pane" id="expSplit">
               <div class="table-wrap">
@@ -196,9 +198,13 @@
                 </table>
               </div>
               <div class="card preview-pane">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                   <strong style="font-size:12.5px;" data-i18n="preview_title">Quick Preview</strong>
                   <span class="pill-tag mono" id="previewMeta">-</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;" id="previewActions">
+                  <button class="btn-3d sm hidden" id="btnPreviewExpand" type="button" data-i18n="btn_preview_expand">Fullscreen</button>
+                  <button class="btn-3d sm hidden" id="btnPreviewRunOs" type="button" data-i18n="btn_open_os">Open in OS</button>
                 </div>
                 <div class="preview-body" id="previewBody" data-i18n="preview_hint"></div>
               </div>
@@ -834,7 +840,7 @@
             <img class="about-icon" src="/icon.png" alt="STORM ARCHIVATOR" width="64" height="64" />
             <div class="about-header-copy">
               <div class="about-title"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
-              <div class="about-version-line tabular" id="aboutVersion">1.3.2</div>
+              <div class="about-version-line tabular" id="aboutVersion">1.3.3</div>
               <p class="about-desc" data-i18n="about_desc"></p>
               <div class="about-head-actions">
                 <button class="btn-3d primary sm" id="btnCheckUpdates" type="button">
@@ -892,7 +898,7 @@
         <div class="storm-upd-ver-card">
           <div class="storm-upd-ver-col">
             <span class="storm-upd-kicker" data-i18n="upd_current">CURRENT</span>
-            <strong class="storm-upd-ver tabular" id="updCurVer">1.3.2</strong>
+            <strong class="storm-upd-ver tabular" id="updCurVer">1.3.3</strong>
           </div>
           <div class="storm-upd-arrow">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
@@ -1053,6 +1059,30 @@
       <div class="modal-foot">
         <button class="btn-3d" id="btnSaveKeyCancel" type="button" data-i18n="btn_cancel">Cancel</button>
         <button class="btn-3d primary" id="btnSaveKeyCommit" type="button" data-i18n="btn_save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Zero-Disk Pure-RAM Archive Viewer & Media Studio Modal -->
+  <div class="modal-backdrop hidden" id="viewerBackdrop">
+    <div class="modal-card viewer-modal-card">
+      <div class="modal-head" style="justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+          <h3 id="viewerTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">-</h3>
+          <span class="pill-tag ok" data-i18n="vrun_zero_disk_badge">0 B on disk (RAM)</span>
+          <span class="pill-tag mono" id="viewerMeta">-</span>
+        </div>
+        <div class="toolbar" id="viewerZoomControls" style="gap:5px;">
+          <button class="btn-3d sm" id="btnViewerZoomOut" type="button">-</button>
+          <button class="btn-3d sm mono" id="btnViewerZoomFit" type="button" data-i18n="viewer_fit">Fit</button>
+          <button class="btn-3d sm" id="btnViewerZoomIn" type="button">+</button>
+          <button class="btn-3d sm" id="btnViewerRotate" type="button" data-i18n="viewer_rotate">Rotate</button>
+        </div>
+      </div>
+      <div class="modal-body viewer-stage" id="viewerBody"></div>
+      <div class="modal-foot" style="justify-content:space-between;">
+        <button class="btn-3d sm" id="btnViewerOpenOs" type="button" data-i18n="btn_open_os">Open in OS</button>
+        <button class="btn-3d primary" id="btnViewerClose" type="button" data-i18n="btn_close">Close</button>
       </div>
     </div>
   </div>

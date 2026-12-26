@@ -15,8 +15,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
@@ -36,6 +36,7 @@ const WM_TRAY_ICON: u32 = WM_APP + 42;
 const WM_UPDATE_TOOLTIP: u32 = WM_APP + 43;
 const WM_EXIT_TRAY_THREAD: u32 = WM_APP + 44;
 const WM_REFRESH_MENU: u32 = WM_APP + 45;
+const WM_SHOW_BALLOON: u32 = WM_APP + 46;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TME_LEAVE: u32 = 0x0000_0002;
 const VK_ESCAPE: u16 = 0x001B;
@@ -80,6 +81,8 @@ struct TraySharedState {
     colors: TrayThemeColors,
     language: String,
     tooltip: String,
+    balloon_title: String,
+    balloon_body: String,
 }
 
 pub struct TrayHandle {
@@ -112,6 +115,16 @@ impl TrayHandle {
         }
         if self.hwnd != 0 {
             unsafe { PostMessageW(self.hwnd as HWND, WM_UPDATE_TOOLTIP, 0, 0); }
+        }
+    }
+
+    pub fn show_balloon(&self, title: &str, body: &str) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.balloon_title = title.to_string();
+            s.balloon_body = body.to_string();
+        }
+        if self.hwnd != 0 {
+            unsafe { PostMessageW(self.hwnd as HWND, WM_SHOW_BALLOON, 0, 0); }
         }
     }
 
@@ -388,6 +401,25 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             0
         }
+        WM_SHOW_BALLOON => {
+            if !ptr.is_null() {
+                let ctx = &mut *ptr;
+                if let Ok(s) = ctx.shared.lock() {
+                    let t_w = to_wide(&s.balloon_title);
+                    let b_w = to_wide(&s.balloon_body);
+                    ctx.nid.szInfoTitle.fill(0);
+                    ctx.nid.szInfo.fill(0);
+                    let tn = t_w.len().min(ctx.nid.szInfoTitle.len() - 1);
+                    let bn = b_w.len().min(ctx.nid.szInfo.len() - 1);
+                    ctx.nid.szInfoTitle[..tn].copy_from_slice(&t_w[..tn]);
+                    ctx.nid.szInfo[..bn].copy_from_slice(&b_w[..bn]);
+                    ctx.nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+                    ctx.nid.uFlags = NIF_INFO;
+                    Shell_NotifyIconW(NIM_MODIFY, &ctx.nid);
+                }
+            }
+            0
+        }
         WM_REFRESH_MENU => {
             if !ptr.is_null() {
                 InvalidateRect((*ptr).menu_hwnd, ptr::null(), 1);
@@ -425,6 +457,8 @@ where
         colors: theme_tray_colors(theme, accent),
         language: lang.to_string(),
         tooltip: "STORM ARCHIVATOR".to_string(),
+        balloon_title: String::new(),
+        balloon_body: String::new(),
     }));
     let (tx, rx) = std::sync::mpsc::channel::<isize>();
     let shared_t = shared.clone();

@@ -179,8 +179,7 @@ pub fn pack_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Resu
         "tar" => pack_tar(opts, progress, |w| Ok(w)),
         "tar.zst" | "tzst" => {
             let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
-            let lvl = (opts.level as i32 * 2 + 1).clamp(1, 19);
-            pack_tar_zst(opts, lvl, sched.threads, progress)
+            pack_tar_zst(opts, opts.level, sched.threads, progress)
         }
         "tar.gz" | "tgz" => {
             let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
@@ -216,9 +215,17 @@ pub fn pack_archive(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Resu
             Ok(fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0))
         }
         "tar.br" | "tbr" => {
-            let q = opts.level.clamp(1, 9);
+            let q = match opts.level {
+                0 | 1 => 1,
+                2 => 2,
+                3 => 4,
+                4 => 6,
+                5 => 9,
+                _ => 11,
+            };
+            let lgwin = if opts.level >= 5 { 24 } else { 22 };
             let f = File::create(&out_path)?;
-            let enc = brotli::CompressorWriter::new(BufWriter::with_capacity(BUF_SZ, f), 65536, q, 22);
+            let enc = brotli::CompressorWriter::new(BufWriter::with_capacity(BUF_SZ, f), 65536, q, lgwin);
             let mut finished = write_tar_into(opts, enc, progress)?;
             finished.flush()?;
             drop(finished);
@@ -261,7 +268,11 @@ pub fn test_archive(path: &Path, password: &str, profile: crate::engine::schedul
         ArchiveFormat::TarLz4 => test_tar_mem(crate::engine::lz4_fast::ParallelLz4Reader::open(path, SchedulerConfig::from_profile(profile, 0, 512))?, progress),
         ArchiveFormat::TarBr => test_tar_mem(brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, File::open(path)?), 65536), progress),
         ArchiveFormat::TarSnappy => test_tar_mem(snap::read::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?)), progress),
-        ArchiveFormat::Zst => test_stream_mem(zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))?),
+        ArchiveFormat::Zst => {
+            let mut dec = zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))?;
+            let _ = dec.window_log_max(27);
+            test_stream_mem(dec)
+        }
         ArchiveFormat::Gz => test_stream_mem(MultiGzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
         ArchiveFormat::Xz => test_stream_mem(xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
         ArchiveFormat::Bz2 => test_stream_mem(bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(path)?))),
@@ -380,12 +391,17 @@ fn test_7z_mem(path: &Path, password: &str, progress: Arc<dyn ProgressSink>) -> 
     Ok((count.load(std::sync::atomic::Ordering::Relaxed), errs.into_inner().unwrap_or_default()))
 }
 
-/// Extract a single file inside an archive into memory for live Preview Pane.
-pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Option<&str>) -> Result<PreviewPayload> {
-    const MAX_PREVIEW: usize = 2 * 1024 * 1024;
+/// Extract a single archive entry's bytes into memory (used by Quick Preview, Zero-Disk RAM Streaming, and Virtual Run).
+pub fn extract_entry_bytes(
+    path: &Path,
+    entry_path: &str,
+    password: &str,
+    encoding: Option<&str>,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, u64, bool)> {
     let fmt = detect_format(path);
-    let (bytes, full_size, truncated) = match fmt {
-        ArchiveFormat::Zip => extract_zip_entry_bytes(path, entry_path, password, encoding, MAX_PREVIEW)?,
+    match fmt {
+        ArchiveFormat::Zip => extract_zip_entry_bytes(path, entry_path, password, encoding, max_bytes),
         ArchiveFormat::SevenZ => {
             let pw = if password.is_empty() { sevenz_rust2::Password::empty() } else { sevenz_rust2::Password::from(password) };
             let f = File::open(path)?;
@@ -400,22 +416,22 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
                 .ok_or_else(|| anyhow!("Entry not found: {entry_path}"))?;
             let target_sz = archive.files[file_idx].size;
             if target_sz == 0 || !archive.files[file_idx].has_stream {
-                (Vec::new(), 0, false)
+                Ok((Vec::new(), 0, false))
             } else if let Some(bi) = archive.stream_map.file_block_index.get(file_idx).copied().flatten() {
                 let mut found = None;
                 let dec = sevenz_rust2::BlockDecoder::new(4, bi, &archive, &pw, &mut cur);
                 let _ = dec.for_each_entries(&mut |entry, r| {
                     if normalize_archive_name(&entry.name).to_ascii_lowercase() == target {
                         let mut buf = Vec::new();
-                        let _ = r.take(MAX_PREVIEW as u64).read_to_end(&mut buf);
-                        found = Some((buf, entry.size, entry.size > MAX_PREVIEW as u64));
+                        let _ = r.take(max_bytes as u64).read_to_end(&mut buf);
+                        found = Some((buf, entry.size, entry.size > max_bytes as u64));
                         return Ok(false);
                     }
                     Ok(true)
                 });
-                found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))?
+                found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))
             } else {
-                (Vec::new(), 0, false)
+                Ok((Vec::new(), 0, false))
             }
         }
         ArchiveFormat::Rar => {
@@ -432,20 +448,20 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
                 if norm == target && !header.entry().is_directory() {
                     let sz = header.entry().unpacked_size;
                     let (mut data, _) = header.read().map_err(|e| anyhow!("RAR preview read error: {e}"))?;
-                    let trunc = data.len() > MAX_PREVIEW || sz > MAX_PREVIEW as u64;
-                    if data.len() > MAX_PREVIEW {
-                        data.truncate(MAX_PREVIEW);
+                    let trunc = data.len() > max_bytes || sz > max_bytes as u64;
+                    if data.len() > max_bytes {
+                        data.truncate(max_bytes);
                     }
                     found = Some((data, sz, trunc));
                     break;
                 }
                 cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
             }
-            found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))?
+            found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))
         }
         ArchiveFormat::Tar | ArchiveFormat::TarZst | ArchiveFormat::TarGz | ArchiveFormat::TarXz
         | ArchiveFormat::TarBz2 | ArchiveFormat::TarLz4 | ArchiveFormat::TarBr | ArchiveFormat::TarSnappy => {
-            preview_tar_mem(path, fmt, entry_path, MAX_PREVIEW)?
+            preview_tar_mem(path, fmt, entry_path, max_bytes)
         }
         _ => {
             let tmp = std::env::temp_dir().join(format!("storm_prev_{}", rand::random::<u64>()));
@@ -480,15 +496,22 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
                 let f = File::open(&fp)?;
                 let sz = f.metadata()?.len();
                 let mut buf = Vec::new();
-                f.take(MAX_PREVIEW as u64).read_to_end(&mut buf)?;
-                (buf, sz, sz > MAX_PREVIEW as u64)
+                f.take(max_bytes as u64).read_to_end(&mut buf)?;
+                Ok((buf, sz, sz > max_bytes as u64))
             } else {
-                return Err(anyhow!("Could not preview entry: {entry_path}"));
+                Err(anyhow!("Could not extract entry: {entry_path}"))
             };
             let _ = fs::remove_dir_all(&tmp);
             data
         }
-    };
+    }
+}
+
+/// Extract a single file inside an archive into memory for live Preview Pane.
+/// Never truncates images (reads up to 64 MB and cleanly downscales large bitmaps for crisp, complete preview).
+pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Option<&str>) -> Result<PreviewPayload> {
+    const MAX_TEXT_PREVIEW: usize = 2 * 1024 * 1024;
+    const MAX_IMAGE_PREVIEW: usize = 64 * 1024 * 1024;
 
     let file_name = entry_path.rsplit('/').next().unwrap_or(entry_path).to_string();
     let ext = Path::new(&file_name)
@@ -497,27 +520,89 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
         .unwrap_or("")
         .to_ascii_lowercase();
 
+    let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" | "avif");
+    let is_video = matches!(ext.as_str(), "mp4" | "m4v" | "webm" | "mov" | "ogv");
+    let is_audio = matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "oga" | "flac" | "m4a" | "aac" | "opus");
+    let is_pdf = ext == "pdf";
+    let is_html = matches!(ext.as_str(), "html" | "htm");
+
+    // For video/audio/pdf, avoid base64-encoding megabytes into JSON: UI streams directly via `/api/archive/stream` (0 bytes on disk!)
+    if is_video || is_audio || is_pdf {
+        let info = list_archive(path, encoding, password)?;
+        let target = normalize_archive_name(entry_path).to_ascii_lowercase();
+        let full_size = info
+            .entries
+            .iter()
+            .find(|e| normalize_archive_name(&e.path).to_ascii_lowercase() == target)
+            .map(|e| e.size)
+            .unwrap_or(0);
+        let kind = if is_video { "video" } else if is_audio { "audio" } else { "pdf" };
+        return Ok(PreviewPayload {
+            entry_path: entry_path.to_string(),
+            file_name,
+            size: full_size,
+            kind: kind.to_string(),
+            mime: crate::engine::vrun::mime_for_ext(&ext).to_string(),
+            content: String::new(),
+            truncated: false,
+            width: 0,
+            height: 0,
+            streamable: true,
+        });
+    }
+
+    let max_bytes = if is_image { MAX_IMAGE_PREVIEW } else { MAX_TEXT_PREVIEW };
+    let (bytes, full_size, truncated) = extract_entry_bytes(path, entry_path, password, encoding, max_bytes)?;
+
     use base64::Engine;
-    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg") {
-        let mime = match ext.as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "svg" => "image/svg+xml",
-            "ico" => "image/x-icon",
-            other => match other {
-                "png" => "image/png",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                _ => "image/bmp",
-            },
-        };
+    if is_image {
+        let mut mime = crate::engine::vrun::mime_for_ext(&ext).to_string();
+        let mut width = 0u32;
+        let mut height = 0u32;
+        let mut out_bytes = bytes;
+
+        // Keep vector SVG and small animated GIF intact; decode & cleanly normalize/resize large raster images
+        if ext != "svg" && !(ext == "gif" && out_bytes.len() <= 8 * 1024 * 1024) {
+            if let Ok(dyn_img) = image::load_from_memory(&out_bytes) {
+                width = dyn_img.width();
+                height = dyn_img.height();
+                let needs_reencode = out_bytes.len() > 1_500_000
+                    || width > 1800
+                    || height > 1800
+                    || matches!(ext.as_str(), "bmp" | "ico");
+                if needs_reencode {
+                    let resized = if width > 1600 || height > 1600 {
+                        dyn_img.resize(1600, 1600, image::imageops::FilterType::Triangle)
+                    } else {
+                        dyn_img
+                    };
+                    let mut enc_buf = Vec::with_capacity(256 * 1024);
+                    let mut cur = std::io::Cursor::new(&mut enc_buf);
+                    let has_alpha = resized.color().has_alpha();
+                    if has_alpha {
+                        if resized.write_to(&mut cur, image::ImageFormat::Png).is_ok() && !enc_buf.is_empty() {
+                            out_bytes = enc_buf;
+                            mime = "image/png".to_string();
+                        }
+                    } else if resized.to_rgb8().write_to(&mut cur, image::ImageFormat::Jpeg).is_ok() && !enc_buf.is_empty() {
+                        out_bytes = enc_buf;
+                        mime = "image/jpeg".to_string();
+                    }
+                }
+            }
+        }
+
         return Ok(PreviewPayload {
             entry_path: entry_path.to_string(),
             file_name,
             size: full_size,
             kind: "image".to_string(),
-            mime: mime.to_string(),
-            content: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            mime,
+            content: base64::engine::general_purpose::STANDARD.encode(&out_bytes),
             truncated,
+            width,
+            height,
+            streamable: true,
         });
     }
 
@@ -528,10 +613,13 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
             entry_path: entry_path.to_string(),
             file_name,
             size: full_size,
-            kind: "text".to_string(),
-            mime: "text/plain".to_string(),
+            kind: if is_html { "html".to_string() } else { "text".to_string() },
+            mime: if is_html { "text/html".to_string() } else { "text/plain".to_string() },
             content: text,
             truncated,
+            width: 0,
+            height: 0,
+            streamable: is_html,
         })
     } else {
         // Produce crisp 4 KB hex dump
@@ -561,6 +649,9 @@ pub fn preview_entry(path: &Path, entry_path: &str, password: &str, encoding: Op
             mime: "application/octet-stream".to_string(),
             content: dump,
             truncated: bytes.len() > limit || truncated,
+            width: 0,
+            height: 0,
+            streamable: false,
         })
     }
 }
@@ -981,22 +1072,24 @@ fn pack_7z(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let mut comp_methods = Vec::new();
     match method_lower.as_str() {
         "store" => comp_methods.push(sevenz_rust2::EncoderConfiguration::new(sevenz_rust2::EncoderMethod::COPY)),
-        "zstd" => comp_methods.push(sevenz_rust2::encoder_options::ZstandardOptions::from_level(opts.level.clamp(1, 19)).into()),
-        "bzip2" => comp_methods.push(sevenz_rust2::encoder_options::Bzip2Options::from_level(opts.level.clamp(1, 9)).into()),
-        "deflate" => comp_methods.push(sevenz_rust2::encoder_options::DeflateOptions::from_level(opts.level.clamp(1, 9)).into()),
-        "brotli" => comp_methods.push(sevenz_rust2::encoder_options::BrotliOptions::from_quality_window(opts.level.clamp(1, 11), 22).into()),
+        "zstd" => comp_methods.push(sevenz_rust2::encoder_options::ZstandardOptions::from_level(crate::engine::zstd_fast::map_ui_level_to_zstd(opts.level) as u32).into()),
+        "bzip2" => comp_methods.push(sevenz_rust2::encoder_options::Bzip2Options::from_level(match opts.level { 0 | 1 => 1, 2 => 3, 3 => 5, 4 => 7, _ => 9 }).into()),
+        "deflate" => comp_methods.push(sevenz_rust2::encoder_options::DeflateOptions::from_level(match opts.level { 0 => 0, 1 => 1, 2 => 3, 3 => 5, 4 => 7, _ => 9 }).into()),
+        "brotli" => comp_methods.push(sevenz_rust2::encoder_options::BrotliOptions::from_quality_window(match opts.level { 0 | 1 => 1, 2 => 3, 3 => 5, 4 => 7, 5 => 9, _ => 11 }, if opts.level >= 5 { 24 } else { 22 }).into()),
         "lz4" => comp_methods.push(sevenz_rust2::encoder_options::Lz4Options::default().into()),
-        "ppmd" => comp_methods.push(sevenz_rust2::encoder_options::PpmdOptions::from_level(opts.level.clamp(0, 9)).into()),
+        "ppmd" => comp_methods.push(sevenz_rust2::encoder_options::PpmdOptions::from_level(match opts.level { 0 | 1 => 1, 2 => 3, 3 => 5, 4 => 7, 5 => 8, _ => 9 }).into()),
         _ => {
             let (preset, dict_size) = match opts.level {
                 0 | 1 => (1u32, 512 * 1024u32),
                 2 => (1u32, 1024 * 1024u32),
-                3 => (2u32, 2 * 1024 * 1024u32),
-                l => (l.clamp(4, 9), 4 * 1024 * 1024u32),
+                3 => (3u32, 4 * 1024 * 1024u32),
+                4 => (5u32, 16 * 1024 * 1024u32),
+                5 => (7u32, 32 * 1024 * 1024u32),
+                _ => (9u32, 64 * 1024 * 1024u32),
             };
             let mt_threads = sched.threads.min(16) as u32;
             let chunk_size = (target_block_bytes / mt_threads.max(1) as u64)
-                .clamp(dict_size as u64, 4 * 1024 * 1024);
+                .clamp(dict_size as u64, (dict_size as u64 * 2).max(4 * 1024 * 1024));
             let mut lzma2 = sevenz_rust2::encoder_options::Lzma2Options::from_level_mt(preset, mt_threads, chunk_size);
             lzma2.set_dictionary_size(dict_size);
             comp_methods.push(lzma2.into());
@@ -1910,20 +2003,43 @@ where
     Ok(fs::metadata(out_path).map(|m| m.len()).unwrap_or(0))
 }
 
-fn pack_tar_zst(opts: &PackOptions, level: i32, _threads: usize, progress: Arc<dyn ProgressSink>) -> Result<u64> {
+fn pack_tar_zst(opts: &PackOptions, ui_level: u32, threads: usize, progress: Arc<dyn ProgressSink>) -> Result<u64> {
     let out_path = Path::new(&opts.output_path);
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
     let f = File::create(out_path)?;
-    let enc = crate::engine::zstd_fast::ParallelZstdWriter::new(
-        BufWriter::with_capacity(BUF_SZ, f),
-        level,
-        sched,
-        opts.smart_auto_store,
-    )?;
-    let finished = write_tar_into(opts, enc, progress)?;
-    let mut inner = finished.finish()?;
-    inner.flush()?;
+    let bw = BufWriter::with_capacity(BUF_SZ, f);
+    if ui_level >= 4 {
+        // Long-Distance-Matching multithreaded solid TAR.ZST (64-128 MB window, >1 GB/s unpack!)
+        let enc = crate::engine::zstd_fast::build_ldm_zstd_encoder(bw, ui_level, threads)?;
+        let finished = write_tar_into(opts, enc, progress)?;
+        let mut inner = finished.finish()?;
+        inner.flush()?;
+    } else {
+        let zlvl = crate::engine::zstd_fast::map_ui_level_to_zstd(ui_level);
+        let enc = crate::engine::zstd_fast::ParallelZstdWriter::new(
+            bw,
+            zlvl,
+            sched,
+            opts.smart_auto_store,
+        )?;
+        let finished = write_tar_into(opts, enc, progress)?;
+        let mut inner = finished.finish()?;
+        inner.flush()?;
+    }
     Ok(fs::metadata(out_path).map(|m| m.len()).unwrap_or(0))
+}
+
+fn map_ui_level_to_xz(ui_level: u32) -> u32 {
+    const LZMA_PRESET_EXTREME: u32 = 1 << 31;
+    match ui_level {
+        0 => 0,
+        1 => 1,
+        2 => 3,
+        3 => 5,
+        4 => 6,
+        5 => 8,
+        _ => 9 | LZMA_PRESET_EXTREME,
+    }
 }
 
 fn pack_tar_xz(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u64> {
@@ -1931,7 +2047,7 @@ fn pack_tar_xz(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> Result<u6
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
     let stream = xz2::stream::MtStreamBuilder::new()
         .threads(sched.threads.max(1) as u32)
-        .preset(opts.level.clamp(0, 9))
+        .preset(map_ui_level_to_xz(opts.level))
         .encoder()?;
     let f = File::create(out_path)?;
     let enc = xz2::write::XzEncoder::new_stream(BufWriter::with_capacity(BUF_SZ, f), stream);
@@ -2052,7 +2168,7 @@ fn pack_single_stream(opts: &PackOptions, fmt: &str, progress: Arc<dyn ProgressS
             return crate::engine::zstd_fast::compress_file_zstd_parallel(
                 src_path,
                 out_path,
-                (opts.level as i32 * 2 + 1).clamp(1, 19),
+                opts.level,
                 sched,
                 opts.smart_auto_store,
             );
@@ -2072,7 +2188,7 @@ fn pack_single_stream(opts: &PackOptions, fmt: &str, progress: Arc<dyn ProgressS
         "xz" => {
             let stream = xz2::stream::MtStreamBuilder::new()
                 .threads(sched.threads.max(1) as u32)
-                .preset(opts.level.clamp(0, 9))
+                .preset(map_ui_level_to_xz(opts.level))
                 .encoder()?;
             let mut enc = xz2::write::XzEncoder::new_stream(f, stream);
             std::io::copy(&mut src, &mut enc)?;
@@ -2094,7 +2210,16 @@ fn pack_single_stream(opts: &PackOptions, fmt: &str, progress: Arc<dyn ProgressS
             );
         }
         "br" => {
-            let mut enc = brotli::CompressorWriter::new(f, 65536, opts.level.clamp(1, 9), 22);
+            let q = match opts.level {
+                0 | 1 => 1,
+                2 => 2,
+                3 => 4,
+                4 => 6,
+                5 => 9,
+                _ => 11,
+            };
+            let lgwin = if opts.level >= 5 { 24 } else { 22 };
+            let mut enc = brotli::CompressorWriter::new(f, 65536, q, lgwin);
             std::io::copy(&mut src, &mut enc)?;
             enc.flush()?;
         }

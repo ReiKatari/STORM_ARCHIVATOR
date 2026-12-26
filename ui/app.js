@@ -96,6 +96,11 @@
     fsSelected: new Set(),
     fsPath: "",
     jobs: [],
+    vrunSessions: [],
+    curPreview: null,
+    viewerZoom: 1,
+    viewerRot: 0,
+    viewerEntry: null,
     benchRows: [],
     telemetry: { cpu_pct: 0, ram_mb: 0 },
     updateInfo: null,
@@ -399,6 +404,9 @@
       if ($("packOutPath").value) {
         $("packOutPath").value = $("packOutPath").value.replace(/\.(tar\.\w+|\w+)$/i, `.${v}`);
       }
+      if ($("chkSolid")) {
+        if (v === "7z") $("chkSolid").checked = true;
+      }
       renderFooter();
     });
     mountDropdown("ddPackProfile", profiles, state.curPackProfile, (v) => { state.curPackProfile = v; });
@@ -438,6 +446,9 @@
         $("packLevel").value = String(it.v);
         $("packLevelLbl").textContent = String(it.v);
         updateRangeBg($("packLevel"));
+        if (it.v >= 5 && $("chkSolid") && (state.curPackFmt === "7z" || state.curPackFmt === "rar")) {
+          $("chkSolid").checked = true;
+        }
         renderLevelPresets();
       };
       box.appendChild(b);
@@ -452,7 +463,7 @@
     const stText = busy ? t("status_busy") : t("status_ready");
     $("liveStatusText").textContent = stText;
     $("footState").textContent = stText;
-    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.2"}`;
+    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.3"}`;
 
     let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
     if (active.length > 0) {
@@ -474,7 +485,7 @@
   }
 
   function renderAboutAndSystem() {
-    const ver = state.system.version || "1.3.2";
+    const ver = state.system.version || "1.3.3";
     const modeLbl = state.system.portable ? t("foot_portable") : t("foot_installed");
     const dataDir = state.system.data_dir || "";
     const pathLine = $("sysDataDirLine");
@@ -565,8 +576,8 @@
     const lang = getActiveLang();
     window.STORM_I18N.setLang(lang);
 
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.2"}`;
-    $("aboutVersion").textContent = state.system.version || "1.3.2";
+    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.3"}`;
+    $("aboutVersion").textContent = state.system.version || "1.3.3";
     $("statCores").textContent = String(state.system.logical_cores || "-");
     $("statFormats").textContent = `${state.allExts.length}+`;
     $("statProfile").textContent = profileLabel(s.resource_profile || "balanced");
@@ -729,7 +740,7 @@
       $("expLoaded").style.display = "flex";
       renderArchiveHeaderStats();
 
-      ["btnExtractSmart", "btnExtractTo", "btnTestArch", "btnAnalyzeArch", "btnScanArch", "btnSearchArch", "btnExportList"].forEach((id) => $(id).classList.remove("hidden"));
+      ["btnRunEntry", "btnExtractSmart", "btnExtractTo", "btnTestArch", "btnAnalyzeArch", "btnScanArch", "btnSearchArch", "btnExportList"].forEach((id) => $(id).classList.remove("hidden"));
       ["btnCommentArch", "btnRenameEntry", "btnAddEntry", "btnDelEntry"].forEach((id) => $(id).classList.toggle("hidden", !info.supports_write || info.format !== "zip"));
       renderArchiveEntries();
       renderFooter();
@@ -884,15 +895,198 @@
         if (e.is_dir) {
           state.archiveDir = e.path.replace(/\/+$/, "");
           renderArchiveEntries();
+        } else {
+          openOrRunEntry(e.path, false);
         }
       });
       body.appendChild(tr);
     });
   }
 
+  function buildStreamUrl(entryPath) {
+    if (!state.archive) return "";
+    const qs = new URLSearchParams({
+      archive: state.archive.path,
+      entry: entryPath,
+      password: $("expPassword").value || "",
+      encoding: state.curEncoding || "auto",
+    });
+    if (state.token) qs.set("token", state.token);
+    return `/api/archive/stream?${qs.toString()}`;
+  }
+
+  function extOfEntry(entryPath) {
+    const fn = String(entryPath || "").split("/").pop() || "";
+    const dot = fn.lastIndexOf(".");
+    return dot >= 0 ? fn.slice(dot + 1).toLowerCase() : "";
+  }
+
+  function isInAppViewable(entryPath) {
+    const ext = extOfEntry(entryPath);
+    return new Set([
+      "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif",
+      "mp4", "m4v", "webm", "mov", "ogv",
+      "mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus",
+      "pdf", "html", "htm",
+      "txt", "md", "log", "json", "xml", "yaml", "yml", "toml", "ini", "cfg", "csv",
+      "rs", "js", "ts", "py", "cs", "cpp", "c", "h", "hpp", "java", "go", "css", "sh", "ps1", "bat", "sql",
+    ]).has(ext);
+  }
+
+  function renderVrunBar() {
+    const bar = $("expVrunBar");
+    if (!bar) return;
+    const list = state.vrunSessions || [];
+    if (!list.length) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    const totalB = list.reduce((a, s) => a + (s.staged_bytes || 0), 0);
+    const names = list.map((s) => s.file_name).slice(0, 3).join(", ");
+    bar.classList.remove("hidden");
+    bar.innerHTML = `<span><strong>${escapeHtml(t("vrun_active_lbl"))}:</strong> ${list.length} (${escapeHtml(names)} - ${fmtBytes(totalB)})</span><button class="btn-3d sm" type="button" id="btnVrunCleanAll">${escapeHtml(t("vrun_clean_now"))}</button>`;
+    const btn = $("btnVrunCleanAll");
+    if (btn) {
+      btn.onclick = async () => {
+        try {
+          const res = await api("/api/vrun/cleanup", { method: "POST", body: JSON.stringify({}) });
+          state.vrunSessions = res.sessions || [];
+          renderVrunBar();
+          toast(t("vrun_cleaned"));
+        } catch (e) { toast(e.message, "err"); }
+      };
+    }
+  }
+
+  function updateViewerImgTransform() {
+    const img = document.querySelector("#viewerBody img");
+    if (!img) return;
+    const zoomed = Math.abs(state.viewerZoom - 1) > 0.01;
+    img.classList.toggle("zoomed", zoomed);
+    img.style.transform = `scale(${state.viewerZoom}) rotate(${state.viewerRot}deg)`;
+    $("btnViewerZoomFit").textContent = zoomed ? `${Math.round(state.viewerZoom * 100)}%` : t("viewer_fit");
+  }
+
+  function closeViewerModal() {
+    const body = $("viewerBody");
+    if (body) body.innerHTML = "";
+    state.viewerEntry = null;
+    closeModalEl("viewerBackdrop");
+  }
+
+  async function openZeroDiskViewer(entryPath) {
+    if (!state.archive) return;
+    const ext = extOfEntry(entryPath);
+    const fn = entryPath.split("/").pop() || entryPath;
+    state.viewerEntry = entryPath;
+    state.viewerZoom = 1;
+    state.viewerRot = 0;
+    $("viewerTitle").textContent = fn;
+    const infoEntry = (state.archive.entries || []).find((x) => x.path === entryPath);
+    $("viewerMeta").textContent = infoEntry ? fmtBytes(infoEntry.size) : "-";
+
+    const body = $("viewerBody");
+    const zoomBar = $("viewerZoomControls");
+    const url = buildStreamUrl(entryPath);
+    const isImg = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif"].includes(ext);
+    const isVid = ["mp4", "m4v", "webm", "mov", "ogv"].includes(ext);
+    const isAud = ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "opus"].includes(ext);
+    const isPdf = ext === "pdf";
+    const isHtml = ext === "html" || ext === "htm";
+
+    zoomBar.classList.toggle("hidden", !isImg);
+    body.innerHTML = "";
+
+    if (isImg) {
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = fn;
+      img.onload = () => {
+        if (img.naturalWidth && img.naturalHeight) {
+          $("viewerMeta").textContent = `${img.naturalWidth}x${img.naturalHeight} | ${infoEntry ? fmtBytes(infoEntry.size) : ""}`;
+        }
+      };
+      body.appendChild(img);
+      updateViewerImgTransform();
+    } else if (isVid) {
+      const v = document.createElement("video");
+      v.controls = true;
+      v.autoplay = true;
+      v.src = url;
+      body.appendChild(v);
+    } else if (isAud) {
+      const a = document.createElement("audio");
+      a.controls = true;
+      a.autoplay = true;
+      a.src = url;
+      body.appendChild(a);
+    } else if (isPdf || isHtml) {
+      const f = document.createElement("iframe");
+      f.src = url;
+      if (isHtml) f.setAttribute("sandbox", "");
+      body.appendChild(f);
+    } else {
+      const pre = document.createElement("pre");
+      pre.textContent = t("preview_loading");
+      body.appendChild(pre);
+      try {
+        const p = await api("/api/archive/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            archive_path: state.archive.path,
+            entry_path: entryPath,
+            password: $("expPassword").value || "",
+            encoding: state.curEncoding || "auto",
+          }),
+        });
+        pre.textContent = p.content + (p.truncated ? `\n\n... [${t("preview_truncated")}]` : "");
+      } catch (e) {
+        pre.textContent = e.message;
+      }
+    }
+    openModalEl("viewerBackdrop");
+  }
+
+  async function runEntryInOs(entryPath) {
+    if (!state.archive) return;
+    try {
+      const res = await api("/api/archive/run", {
+        method: "POST",
+        body: JSON.stringify({
+          archive_path: state.archive.path,
+          entry_path: entryPath,
+          password: $("expPassword").value || "",
+          encoding: state.curEncoding || "auto",
+          with_deps: true,
+        }),
+      });
+      if (res.session) {
+        const exists = state.vrunSessions.some((s) => s.id === res.session.id);
+        if (!exists) state.vrunSessions.push(res.session);
+        renderVrunBar();
+      }
+      toast(`${t("vrun_started")}: ${entryPath.split("/").pop()}`);
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  }
+
+  function openOrRunEntry(entryPath, forceOs) {
+    if (!state.archive || !entryPath) return;
+    if (!forceOs && isInAppViewable(entryPath)) {
+      openZeroDiskViewer(entryPath);
+    } else {
+      runEntryInOs(entryPath);
+    }
+  }
+
   async function loadPreview(entryPath) {
     if (!state.archive) return;
+    state.curPreview = entryPath;
     $("previewMeta").textContent = t("preview_loading");
+    $("btnPreviewExpand")?.classList.remove("hidden");
+    $("btnPreviewRunOs")?.classList.remove("hidden");
     try {
       const p = await api("/api/archive/preview", {
         method: "POST",
@@ -903,16 +1097,47 @@
           encoding: state.curEncoding || "auto",
         }),
       });
-      $("previewMeta").textContent = `${p.kind.toUpperCase()} | ${fmtBytes(p.size)}`;
+      const dims = p.width && p.height ? ` | ${p.width}x${p.height}` : "";
+      $("previewMeta").textContent = `${p.kind.toUpperCase()}${dims} | ${fmtBytes(p.size)}`;
       const box = $("previewBody");
+      box.classList.remove("preview-media");
       if (p.kind === "image") {
-        box.innerHTML = `<img src="data:${p.mime};base64,${p.content}" alt="${escapeHtml(p.file_name)}" />`;
+        box.classList.add("preview-media");
+        box.innerHTML = "";
+        const img = document.createElement("img");
+        img.src = `data:${p.mime};base64,${p.content}`;
+        img.alt = p.file_name;
+        img.title = t("btn_preview_expand");
+        img.onclick = () => openZeroDiskViewer(entryPath);
+        box.appendChild(img);
+      } else if (p.kind === "video") {
+        box.classList.add("preview-media");
+        box.innerHTML = "";
+        const v = document.createElement("video");
+        v.controls = true;
+        v.preload = "metadata";
+        v.src = buildStreamUrl(entryPath);
+        box.appendChild(v);
+      } else if (p.kind === "audio") {
+        box.classList.add("preview-media");
+        box.innerHTML = `<div style="font-size:12px;color:var(--muted);text-align:center;">${escapeHtml(p.file_name)}</div>`;
+        const a = document.createElement("audio");
+        a.controls = true;
+        a.src = buildStreamUrl(entryPath);
+        box.appendChild(a);
+      } else if (p.kind === "pdf") {
+        box.classList.add("preview-media");
+        box.innerHTML = `<div style="font-size:12.5px;color:var(--muted);text-align:center;">${escapeHtml(t("viewer_pdf_hint"))}</div><button class="btn-3d primary sm" type="button" id="btnPreviewOpenPdf">${escapeHtml(t("btn_preview_expand"))}</button>`;
+        const b = $("btnPreviewOpenPdf");
+        if (b) b.onclick = () => openZeroDiskViewer(entryPath);
       } else {
         box.textContent = p.content + (p.truncated ? `\n\n... [${t("preview_truncated")}]` : "");
       }
     } catch (e) {
       $("previewMeta").textContent = t("preview_err");
-      $("previewBody").textContent = e.message;
+      const box = $("previewBody");
+      box.classList.remove("preview-media");
+      box.textContent = e.message;
     }
   }
 
@@ -1397,11 +1622,12 @@
       stormCloseSelectMenu();
       return true;
     }
-    const order = ["exitConfirmModal", "saveKeyModal", "exportBackdrop", "searchBackdrop", "renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
+    const order = ["exitConfirmModal", "viewerBackdrop", "saveKeyModal", "exportBackdrop", "searchBackdrop", "renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
     for (const id of order) {
       const el = $(id);
       if (el && !el.classList.contains("hidden")) {
-        closeModalEl(id);
+        if (id === "viewerBackdrop") closeViewerModal();
+        else closeModalEl(id);
         return true;
       }
     }
@@ -1500,6 +1726,9 @@
         if (msg.type === "jobs") {
           state.jobs = msg.jobs || [];
           renderJobs();
+        } else if (msg.type === "vrun") {
+          state.vrunSessions = msg.sessions || [];
+          renderVrunBar();
         } else if (msg.type === "telemetry") {
           state.telemetry = { cpu_pct: msg.cpu_pct || 0, ram_mb: msg.ram_mb || 0 };
           renderFooter();
@@ -1519,8 +1748,10 @@
     state.formatCatalog = boot.format_catalog || [];
     state.assocSelected = new Set(state.settings.associated_extensions || state.recExts);
     state.jobs = boot.jobs || [];
+    state.vrunSessions = boot.vrun_sessions || [];
     state.drives = boot.drives || ["C:\\"];
     state.telemetry = boot.telemetry || { cpu_pct: 0, ram_mb: 0 };
+    renderVrunBar();
 
     state.curPackFmt = state.settings.default_format || "zip";
     state.curPackProfile = state.settings.resource_profile || "balanced";
@@ -1588,6 +1819,18 @@
     $("fmtMatrixSearch").oninput = renderFormatsMatrix;
     $("assocSearch").oninput = renderAssocGrid;
     $("btnTopSettings").onclick = openSettings;
+    $("btnRunEntry").onclick = () => {
+      const first = Array.from(state.selectedEntries)[0] || state.curPreview;
+      if (first) openOrRunEntry(first, false);
+    };
+    $("btnPreviewExpand").onclick = () => { if (state.curPreview) openZeroDiskViewer(state.curPreview); };
+    $("btnPreviewRunOs").onclick = () => { if (state.curPreview) runEntryInOs(state.curPreview); };
+    $("btnViewerClose").onclick = closeViewerModal;
+    $("btnViewerOpenOs").onclick = () => { if (state.viewerEntry) runEntryInOs(state.viewerEntry); };
+    $("btnViewerZoomIn").onclick = () => { state.viewerZoom = Math.min(5, +(state.viewerZoom + 0.25).toFixed(2)); updateViewerImgTransform(); };
+    $("btnViewerZoomOut").onclick = () => { state.viewerZoom = Math.max(0.25, +(state.viewerZoom - 0.25).toFixed(2)); updateViewerImgTransform(); };
+    $("btnViewerZoomFit").onclick = () => { state.viewerZoom = 1; state.viewerRot = 0; updateViewerImgTransform(); };
+    $("btnViewerRotate").onclick = () => { state.viewerRot = (state.viewerRot + 90) % 360; updateViewerImgTransform(); };
     $("btnToggleTree").onclick = () => { state.treeMode = !state.treeMode; state.archiveDir = ""; renderArchiveEntries(); };
     document.querySelectorAll("#view-explorer th[data-sort]").forEach((th) => {
       th.onclick = () => {
@@ -1682,13 +1925,16 @@
       api("/api/window", { method: "POST", body: JSON.stringify({ action: "exit" }) }).catch(() => {});
     };
 
-    ["exitConfirmModal", "saveKeyModal", "settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop", "searchBackdrop", "exportBackdrop"].forEach((id) => {
+    ["exitConfirmModal", "viewerBackdrop", "saveKeyModal", "settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop", "searchBackdrop", "exportBackdrop"].forEach((id) => {
       const bd = $(id);
       if (!bd) return;
       let startedOutside = false;
       bd.addEventListener("pointerdown", (e) => { startedOutside = e.target === bd; });
       bd.addEventListener("click", (e) => {
-        if (e.target === bd && startedOutside) closeModalEl(id);
+        if (e.target === bd && startedOutside) {
+          if (id === "viewerBackdrop") closeViewerModal();
+          else closeModalEl(id);
+        }
         startedOutside = false;
       });
     });

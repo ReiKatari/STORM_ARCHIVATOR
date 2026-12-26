@@ -571,20 +571,19 @@ fn sevenz_multi_block_parallel_and_7z_interop() {
 
 #[test]
 fn rar5_parallel_extract_and_speed_verify() {
-    let rar_exe = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
-    if !rar_exe.exists() {
-        return;
-    }
     let base = make_temp_dir("rar5_par");
     let src = base.join("src");
     fs::create_dir_all(src.join("data")).unwrap();
     fs::create_dir_all(src.join("media")).unwrap();
     fs::create_dir_all(src.join("пустая_папка")).unwrap();
     let mut expected = Vec::new();
+    let mut raw_total = 0u64;
     for i in 0..12 {
         let p = src.join(format!("data/part_{i:02}.txt"));
         let line = format!("WinRAR RAR5 parallel multi-handle extraction payload #{i} 0123456789\n");
-        fs::write(&p, line.repeat(6000)).unwrap(); // ~420 KB each (~5 MB total)
+        let data = line.repeat(6000); // ~420 KB each (~5 MB total)
+        raw_total += data.len() as u64;
+        fs::write(&p, &data).unwrap();
         expected.push((format!("data/part_{i:02}.txt"), sha256_file(&p)));
     }
     // Large >= 5 MB file (exercises dedicated shard worker)
@@ -597,6 +596,7 @@ fn rar5_parallel_extract_and_speed_verify() {
             f.write_all(line).unwrap();
             w += line.len();
         }
+        raw_total += w as u64;
     }
     expected.push(("data/large_trace.log".into(), sha256_file(&big_p)));
     // Incompressible .mp4 (exercises native Rust Store writer + Mmap AVX2 CRC extractor)
@@ -607,25 +607,45 @@ fn rar5_parallel_extract_and_speed_verify() {
         st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         *b = (st >> 32) as u8;
     }
+    raw_total += rnd.len() as u64;
     fs::write(&mp4_p, &rnd).unwrap();
     expected.push(("media/clip.mp4".into(), sha256_file(&mp4_p)));
-    // Cyrillic filename (exercises UTF-8 BOM -scfl listfile)
+    // Cyrillic filename (exercises UTF-8 BOM -scfl listfile / native UTF-8 RAR5 header)
     let cyr_p = src.join("data/тест_кириллицы.txt");
-    fs::write(&cyr_p, "Проверка кириллицы в RAR5 ".repeat(200)).unwrap();
+    let cyr_data = "Проверка кириллицы в RAR5 ".repeat(200);
+    raw_total += cyr_data.len() as u64;
+    fs::write(&cyr_p, &cyr_data).unwrap();
     expected.push(("data/тест_кириллицы.txt".into(), sha256_file(&cyr_p)));
 
     let unrar_exe = Path::new(r"C:\Program Files\WinRAR\UnRAR.exe");
     let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
-    for lvl in [1u32, 3u32] {
+    for lvl in [1u32, 3u32, 5u32, 6u32] {
         let arch = base.join(format!("multi_lvl{lvl}.rar"));
         let mut p = default_pack(&src, &arch, "rar");
         p.level = lvl;
         p.solid = false;
-        pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+        let out_sz = pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+        // Must genuinely compress the ~10 MB text payload (2 MB random .mp4 + <1 MB compressed text << 5 MB)
+        assert!(
+            out_sz < (raw_total / 2),
+            "RAR5 lvl {lvl} did not genuinely compress! out_sz={out_sz}, raw_total={raw_total}"
+        );
 
         let info = list_archive(&arch, None, "").unwrap();
         assert_eq!(info.format, "rar");
         assert_eq!(info.file_count, 15, "Expected 15 files in RAR5 lvl {lvl}");
+        let big_entry = info
+            .entries
+            .iter()
+            .find(|e| e.path.ends_with("large_trace.log"))
+            .expect("Missing large_trace.log in RAR5 listing");
+        assert!(
+            big_entry.packed_size < big_entry.size / 10,
+            "large_trace.log in RAR5 lvl {lvl} should compress >10x, got {} -> {}",
+            big_entry.size,
+            big_entry.packed_size
+        );
 
         let (checked, errs) = test_archive(&arch, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
         assert!(errs.is_empty(), "RAR5 test errors (lvl {lvl}): {errs:?}");
@@ -645,6 +665,264 @@ fn rar5_parallel_extract_and_speed_verify() {
         verify_tree(&ext, &expected);
         assert!(ext.join("пустая_папка").is_dir());
     }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn ultra_compression_all_formats_and_bcj() {
+    let base = make_temp_dir("ultra_all");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("bin")).unwrap();
+    fs::create_dir_all(src.join("docs")).unwrap();
+
+    // Structured text + JSON with long-range repetition (rewards deep dictionaries & LDM)
+    let mut txt = Vec::with_capacity(2 * 1024 * 1024);
+    for i in 0..8000u32 {
+        let s = format!(
+            "record={i:05} module=storm_engine_v133 status=OK payload=alpha_beta_gamma_delta_{:03}\n",
+            i % 128
+        );
+        txt.extend_from_slice(s.as_bytes());
+    }
+    let txt_p = src.join("docs/report.log");
+    fs::write(&txt_p, &txt).unwrap();
+
+    // Synthetic x86 PE-like executable with dense E8/E9 relative calls (exercises 7Z BCJ x86 + LZMA2!)
+    let mut exe_buf = vec![0u8; 512 * 1024];
+    exe_buf[0] = b'M';
+    exe_buf[1] = b'Z';
+    let mut pos = 64usize;
+    let target_fn: i32 = 0x0001_2340;
+    while pos + 16 < exe_buf.len() {
+        exe_buf[pos] = 0x55; // push ebp
+        exe_buf[pos + 1] = 0x89;
+        exe_buf[pos + 2] = 0xE5;
+        exe_buf[pos + 3] = 0xE8; // call rel32
+        let rel = target_fn.wrapping_sub((pos + 8) as i32);
+        exe_buf[pos + 4..pos + 8].copy_from_slice(&rel.to_le_bytes());
+        exe_buf[pos + 8] = 0xE9; // jmp rel32
+        let rel2 = (target_fn + 0x200).wrapping_sub((pos + 13) as i32);
+        exe_buf[pos + 9..pos + 13].copy_from_slice(&rel2.to_le_bytes());
+        exe_buf[pos + 13] = 0x5D;
+        exe_buf[pos + 14] = 0xC3;
+        exe_buf[pos + 15] = 0x90;
+        pos += 16;
+    }
+    let exe_p = src.join("bin/demo_app.exe");
+    fs::write(&exe_p, &exe_buf).unwrap();
+
+    let expected = vec![
+        ("docs/report.log".into(), sha256_file(&txt_p)),
+        ("bin/demo_app.exe".into(), sha256_file(&exe_p)),
+    ];
+    let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
+
+    // 1. 7Z: lvl 0 (COPY), lvl 1 (Fast), lvl 6 (Ultra 64MB Bt4 + BCJ x86)
+    let a7_0 = base.join("lvl0.7z");
+    let mut p0 = default_pack(&src, &a7_0, "7z");
+    p0.level = 0;
+    pack_archive(&p0, Arc::new(NoopProgress)).unwrap();
+    if sevenz.exists() {
+        let st = Command::new(sevenz).args(["t", a7_0.to_str().unwrap()]).status().unwrap();
+        assert!(st.success(), "7z.exe rejected STORM 7Z lvl 0 COPY!");
+    }
+    extract_archive(&default_extract(&a7_0, &base.join("ext_7z_0")), Arc::new(NoopProgress)).unwrap();
+    verify_tree(&base.join("ext_7z_0"), &expected);
+
+    let a7_1 = base.join("lvl1.7z");
+    let mut p1 = default_pack(&src, &a7_1, "7z");
+    p1.level = 1;
+    p1.solid = true;
+    let sz_7z_1 = pack_archive(&p1, Arc::new(NoopProgress)).unwrap();
+
+    let a7_6 = base.join("lvl6.7z");
+    let mut p6 = default_pack(&src, &a7_6, "7z");
+    p6.level = 6;
+    p6.solid = true;
+    let sz_7z_6 = pack_archive(&p6, Arc::new(NoopProgress)).unwrap();
+    assert!(
+        sz_7z_6 < sz_7z_1,
+        "7Z Ultra lvl 6 ({sz_7z_6}) should beat lvl 1 ({sz_7z_1})"
+    );
+    if sevenz.exists() {
+        let st = Command::new(sevenz).args(["t", a7_6.to_str().unwrap()]).status().unwrap();
+        assert!(st.success(), "7z.exe rejected STORM 7Z Ultra BCJ x86 archive!");
+    }
+    extract_archive(&default_extract(&a7_6, &base.join("ext_7z_6")), Arc::new(NoopProgress)).unwrap();
+    verify_tree(&base.join("ext_7z_6"), &expected);
+
+    // 2. ZIP (Deflate lvl 6 & ZIP+Zstd lvl 6)
+    let az_1 = base.join("lvl1.zip");
+    let mut pz1 = default_pack(&src, &az_1, "zip");
+    pz1.level = 1;
+    let sz_zip_1 = pack_archive(&pz1, Arc::new(NoopProgress)).unwrap();
+
+    let az_6 = base.join("lvl6.zip");
+    let mut pz6 = default_pack(&src, &az_6, "zip");
+    pz6.level = 6;
+    let sz_zip_6 = pack_archive(&pz6, Arc::new(NoopProgress)).unwrap();
+    assert!(sz_zip_6 <= sz_zip_1, "ZIP lvl 6 ({sz_zip_6}) should be <= lvl 1 ({sz_zip_1})");
+    if sevenz.exists() {
+        let st = Command::new(sevenz).args(["t", az_6.to_str().unwrap()]).status().unwrap();
+        assert!(st.success(), "7z.exe rejected STORM ZIP lvl 6!");
+    }
+    extract_archive(&default_extract(&az_6, &base.join("ext_zip_6")), Arc::new(NoopProgress)).unwrap();
+    verify_tree(&base.join("ext_zip_6"), &expected);
+
+    let azz = base.join("zstd6.zip");
+    let mut pzz = default_pack(&src, &azz, "zip");
+    pzz.method = "zstd".to_string();
+    pzz.level = 6;
+    pack_archive(&pzz, Arc::new(NoopProgress)).unwrap();
+    extract_archive(&default_extract(&azz, &base.join("ext_zip_z6")), Arc::new(NoopProgress)).unwrap();
+    verify_tree(&base.join("ext_zip_z6"), &expected);
+
+    // 3. TAR.ZST (LDM 128 MB on lvl 6), TAR.XZ (extreme lvl 6), TAR.BR (q=11), TAR.GZ, TAR.BZ2
+    for fmt in ["tar.zst", "tar.xz", "tar.br", "tar.gz", "tar.bz2"] {
+        let a_low = base.join(format!("low.{fmt}"));
+        let a_hi = base.join(format!("ultra.{fmt}"));
+        let mut pl = default_pack(&src, &a_low, fmt);
+        pl.level = 1;
+        let sz_low = pack_archive(&pl, Arc::new(NoopProgress)).unwrap();
+
+        let mut ph = default_pack(&src, &a_hi, fmt);
+        ph.level = 6;
+        let sz_hi = pack_archive(&ph, Arc::new(NoopProgress)).unwrap();
+        if fmt == "tar.bz2" {
+            // BWT block size 900 KB vs 100 KB can vary slightly across mixed text+binary boundaries; verify >10x ratio
+            assert!(
+                sz_hi < 120_000,
+                "tar.bz2 lvl 6 should achieve >10x compression on 1.19 MB corpus, got {sz_hi}"
+            );
+        } else {
+            assert!(
+                sz_hi <= sz_low,
+                "{fmt} lvl 6 ({sz_hi}) should be <= lvl 1 ({sz_low})"
+            );
+        }
+
+        let (_, errs) = test_archive(&a_hi, "", ResourceProfile::Turbo, Arc::new(NoopProgress)).unwrap();
+        assert!(errs.is_empty(), "{fmt} lvl 6 test errors: {errs:?}");
+
+        let ext_dir = base.join(format!("ext_ultra_{}", fmt.replace('.', "_")));
+        extract_archive(&default_extract(&a_hi, &ext_dir), Arc::new(NoopProgress)).unwrap();
+        verify_tree(&ext_dir, &expected);
+
+        if (fmt == "tar.gz" || fmt == "tar.bz2" || fmt == "tar.xz") && sevenz.exists() {
+            let st = Command::new(sevenz).args(["t", a_hi.to_str().unwrap()]).status().unwrap();
+            assert!(st.success(), "7z.exe rejected STORM Ultra {fmt}!");
+        }
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn large_png_preview_not_truncated() {
+    use base64::Engine;
+    use storm_archivator_core::engine::codecs::preview_entry;
+
+    let base = make_temp_dir("large_png_preview");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+
+    // Generate a valid 2400x1600 high-detail RGBA PNG (> 3 MB, exceeding old 2 MB truncation limit)
+    let w = 2400u32;
+    let h = 1600u32;
+    let mut img = image::RgbaImage::new(w, h);
+    let mut st: u64 = 0x1337_C0DE_ABCD_9876;
+    for y in 0..h {
+        for x in 0..w {
+            st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let n = (st >> 40) as u8;
+            let r = ((x * 255 / w) as u8).wrapping_add(n & 0x3F);
+            let g = ((y * 255 / h) as u8).wrapping_add((n >> 1) & 0x3F);
+            let b = (((x ^ y) & 0xFF) as u8).wrapping_add((n >> 2) & 0x3F);
+            img.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+        }
+    }
+    let png_path = src.join("big_screenshot.png");
+    img.save(&png_path).unwrap();
+    let png_size = fs::metadata(&png_path).unwrap().len();
+    assert!(
+        png_size > 2_500_000,
+        "Test PNG should exceed old 2 MB limit, got {png_size} bytes"
+    );
+
+    for fmt in ["zip", "7z", "rar"] {
+        let arch = base.join(format!("shot.{fmt}"));
+        let mut p = default_pack(&src, &arch, fmt);
+        p.level = 1;
+        pack_archive(&p, Arc::new(NoopProgress)).unwrap();
+
+        let prev = preview_entry(&arch, "big_screenshot.png", "", None).unwrap();
+        assert_eq!(prev.kind, "image", "Expected image kind for {fmt}");
+        assert!(!prev.truncated, "Large PNG must NOT be truncated in {fmt}!");
+        assert!(prev.streamable, "Image preview should be streamable in {fmt}");
+        assert_eq!(prev.width, w, "Original width mismatch in {fmt}");
+        assert_eq!(prev.height, h, "Original height mismatch in {fmt}");
+
+        let raw_preview = base64::engine::general_purpose::STANDARD
+            .decode(&prev.content)
+            .expect("Valid base64 preview payload");
+        let decoded = image::load_from_memory(&raw_preview)
+            .expect("Preview image bytes must decode cleanly without truncation!");
+        assert!(decoded.width() >= 600 && decoded.width() <= 1600);
+        assert!(decoded.height() >= 400 && decoded.height() <= 1600);
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn vrun_zero_footprint_and_stream_cache() {
+    use storm_archivator_core::engine::vrun::{RamStreamCache, VirtualRunManager};
+
+    let base = make_temp_dir("vrun_zero");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("app")).unwrap();
+    let bat_data = b"@echo off\r\necho STORM ZERO FOOTPRINT\r\n";
+    let dll_data = b"FAKE_SIBLING_DLL_PAYLOAD_1234567890";
+    let media_data = b"VIRTUAL_STREAM_PAYLOAD_".repeat(500);
+    fs::write(src.join("app/run.bat"), bat_data).unwrap();
+    fs::write(src.join("app/helper.dll"), dll_data).unwrap();
+    fs::write(src.join("notes.txt"), &media_data).unwrap();
+
+    let arch = base.join("bundle.zip");
+    pack_archive(&default_pack(&src, &arch, "zip"), Arc::new(NoopProgress)).unwrap();
+
+    // 1. Tier 1 Pure-RAM Stream Cache: exact bytes, zero disk files
+    let cache = RamStreamCache::new();
+    let entry1 = cache.get_or_load(&arch, "notes.txt", "", None).unwrap();
+    assert_eq!(entry1.bytes.as_slice(), media_data.as_slice());
+    // Second fetch hits RAM cache
+    let entry2 = cache.get_or_load(&arch, "notes.txt", "", None).unwrap();
+    assert_eq!(entry2.bytes.len(), media_data.len());
+
+    // 2. Tier 2 Ephemeral Sandbox with sibling DLL co-staging + FILE_ATTRIBUTE_TEMPORARY + instant cleanup
+    let vrun = VirtualRunManager::new(None);
+    let (sess, staged_bat) = vrun.stage_ephemeral(&arch, "app/run.bat", "", None, true).unwrap();
+    assert!(staged_bat.exists());
+    let staged_dir = PathBuf::from(&sess.staged_dir);
+    assert!(staged_dir.join("app/helper.dll").exists(), "Sibling DLL should be co-staged");
+    assert_eq!(sess.staged_files, 2);
+    assert!(sess.ram_cached);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let attrs = fs::metadata(&staged_bat).unwrap().file_attributes();
+        assert_ne!(
+            attrs & 0x100,
+            0,
+            "Staged ephemeral file should have FILE_ATTRIBUTE_TEMPORARY (0x100), got {attrs:#x}"
+        );
+    }
+
+    assert!(vrun.cleanup_session(&sess.id));
+    assert!(!staged_dir.exists(), "Sandbox directory must be completely removed after cleanup");
+    assert!(vrun.list_sessions().is_empty());
+
     let _ = fs::remove_dir_all(&base);
 }
 

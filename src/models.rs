@@ -492,6 +492,7 @@ pub enum UserEvent {
     TrayThemeChanged(String, String),
     TrayLangChanged(String),
     TrayTooltip(String),
+    TrayBalloon(String, String),
     TaskbarProgress(u64, u64),
     EvalJs(String),
     CliAction(String, Vec<String>),
@@ -513,10 +514,16 @@ pub struct PreviewPayload {
     pub entry_path: String,
     pub file_name: String,
     pub size: u64,
-    pub kind: String, // "text" | "image" | "hex" | "binary"
+    pub kind: String, // "text" | "image" | "video" | "audio" | "pdf" | "html" | "hex" | "binary"
     pub mime: String,
     pub content: String,
     pub truncated: bool,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub streamable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

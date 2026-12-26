@@ -8,10 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use crc32fast::Hasher;
-use lzma_rust2::{EncodeMode, Lzma2Options, Lzma2Writer, Lzma2WriterMt, LzmaOptions, MfType};
+use lzma_rust2::{
+    filter::bcj::BcjWriter, EncodeMode, Lzma2Options, Lzma2Writer, Lzma2WriterMt, LzmaOptions,
+    MfType,
+};
 use rayon::prelude::*;
 
-use crate::engine::entropy::should_auto_store_file;
+use crate::engine::entropy::should_auto_store_for_level;
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::zip_fast::{collect_sources, open_seq_read, DiskItem, ProgressSink};
 use crate::models::PackOptions;
@@ -81,6 +84,13 @@ fn lzma2_dict_prop(dict_size: u32) -> u8 {
     }
 }
 
+fn is_x86_executable_ext(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+        "exe" | "dll" | "sys" | "ocx" | "pyd" | "scr" | "cpl" | "drv" | "efi" | "so"
+    )
+}
+
 fn lzma2_options_for_level(level: u32) -> (Lzma2Options, u8) {
     let lzma = match level {
         0 | 1 => LzmaOptions::new(
@@ -94,26 +104,55 @@ fn lzma2_options_for_level(level: u32) -> (Lzma2Options, u8) {
             4,
         ),
         2 => LzmaOptions::new(
-            512 * 1024,
+            1024 * 1024,
             LzmaOptions::LC_DEFAULT,
             LzmaOptions::LP_DEFAULT,
             LzmaOptions::PB_DEFAULT,
             EncodeMode::Fast,
             48,
             MfType::Hc4,
-            6,
+            8,
         ),
         3 => LzmaOptions::new(
-            1024 * 1024,
+            4 * 1024 * 1024,
             LzmaOptions::LC_DEFAULT,
             LzmaOptions::LP_DEFAULT,
             LzmaOptions::PB_DEFAULT,
             EncodeMode::Fast,
             64,
             MfType::Hc4,
-            8,
+            16,
         ),
-        l => LzmaOptions::with_preset(l.clamp(4, 9)),
+        4 => LzmaOptions::new(
+            16 * 1024 * 1024,
+            LzmaOptions::LC_DEFAULT,
+            LzmaOptions::LP_DEFAULT,
+            LzmaOptions::PB_DEFAULT,
+            EncodeMode::Normal,
+            32,
+            MfType::Bt4,
+            0,
+        ),
+        5 => LzmaOptions::new(
+            32 * 1024 * 1024,
+            LzmaOptions::LC_DEFAULT,
+            LzmaOptions::LP_DEFAULT,
+            LzmaOptions::PB_DEFAULT,
+            EncodeMode::Normal,
+            64,
+            MfType::Bt4,
+            0,
+        ),
+        _ => LzmaOptions::new(
+            64 * 1024 * 1024,
+            LzmaOptions::LC_DEFAULT,
+            LzmaOptions::LP_DEFAULT,
+            LzmaOptions::PB_DEFAULT,
+            EncodeMode::Normal,
+            273,
+            MfType::Bt4,
+            0,
+        ),
     };
     let prop = lzma2_dict_prop(lzma.dict_size);
     (
@@ -149,6 +188,7 @@ struct StreamFileMeta {
 enum BlockCodec {
     Copy,
     Lzma2(u8),
+    BcjX86Lzma2(u8),
 }
 
 struct FinishedBlock {
@@ -198,23 +238,43 @@ fn build_raw_7z_header(blocks: &[FinishedBlock], empty_items: &[&DiskItem]) -> V
         write_7z_u64(&mut h, blocks.len() as u64);
         h.push(0); // external = 0
         for b in blocks {
-            write_7z_u64(&mut h, 1); // 1 coder
             match b.codec {
                 BlockCodec::Copy => {
+                    write_7z_u64(&mut h, 1);
                     h.push(0x01); // id len 1, no props
                     h.push(0x00); // COPY
                 }
                 BlockCodec::Lzma2(prop) => {
+                    write_7z_u64(&mut h, 1);
                     h.push(0x21); // id len 1 | has props (0x20)
                     h.push(0x21); // LZMA2
                     h.push(0x01); // props len 1
                     h.push(prop);
                 }
+                BlockCodec::BcjX86Lzma2(prop) => {
+                    // 2 coders: Coder 0 = LZMA2 (packed stream 0), Coder 1 = BCJ x86 (unpack post-filter)
+                    write_7z_u64(&mut h, 2);
+                    h.push(0x21);
+                    h.push(0x21);
+                    h.push(0x01);
+                    h.push(prop);
+                    h.push(0x04); // id len 4, no props
+                    h.extend_from_slice(&[0x03, 0x03, 0x01, 0x03]); // BCJ x86
+                    // BindPair: in_index=1 (BCJ in) <- out_index=0 (LZMA2 out)
+                    write_7z_u64(&mut h, 1);
+                    write_7z_u64(&mut h, 0);
+                }
             }
         }
         h.push(K_CODERS_UNPACK_SIZE);
         for b in blocks {
-            write_7z_u64(&mut h, b.total_unpack);
+            match b.codec {
+                BlockCodec::BcjX86Lzma2(_) => {
+                    write_7z_u64(&mut h, b.total_unpack);
+                    write_7z_u64(&mut h, b.total_unpack);
+                }
+                _ => write_7z_u64(&mut h, b.total_unpack),
+            }
         }
         h.push(K_END);
 
@@ -398,6 +458,7 @@ fn compress_batch_single_thread(
     batch: Vec<DiskItem>,
     opts: Lzma2Options,
     prop: u8,
+    use_bcj: bool,
     done_files: &AtomicUsize,
     done_bytes: &AtomicU64,
     files_total: usize,
@@ -406,45 +467,79 @@ fn compress_batch_single_thread(
 ) -> Result<FinishedBlock> {
     let batch_unpack: u64 = batch.iter().map(|i| i.size).sum();
     let est = (batch_unpack / 3).clamp(4096, 16 * 1024 * 1024) as usize;
-    let mut writer = Lzma2Writer::new(Vec::with_capacity(est), opts);
     let mut buf = vec![0u8; COPY_BUF_SIZE];
     let mut files_meta = Vec::with_capacity(batch.len());
 
-    for item in batch {
-        if !progress.check_control() {
-            return Err(anyhow!("Cancelled"));
-        }
-        let mut f = open_seq_read(&item.full_path)?;
-        let mut hasher = Hasher::new();
-        let mut sz = 0u64;
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
+    let packed = if use_bcj {
+        let mut writer = BcjWriter::new_x86(Lzma2Writer::new(Vec::with_capacity(est), opts), 0);
+        for item in batch {
+            if !progress.check_control() {
+                return Err(anyhow!("Cancelled"));
             }
-            hasher.update(&buf[..n]);
-            writer.write_all(&buf[..n])?;
-            sz += n as u64;
+            let mut f = open_seq_read(&item.full_path)?;
+            let mut hasher = Hasher::new();
+            let mut sz = 0u64;
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                writer.write_all(&buf[..n])?;
+                sz += n as u64;
+            }
+            let mtime = file_mtime_filetime(&item.full_path);
+            files_meta.push(StreamFileMeta {
+                name: item.archive_name.clone(),
+                size: sz,
+                crc: hasher.finalize(),
+                mtime,
+                attrs: 0x20,
+            });
+            let df = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+            let db = done_bytes.fetch_add(sz, Ordering::Relaxed) + sz;
+            progress.on_progress(db, total_bytes, df, files_total, &item.archive_name);
         }
-        let mtime = file_mtime_filetime(&item.full_path);
-        files_meta.push(StreamFileMeta {
-            name: item.archive_name.clone(),
-            size: sz,
-            crc: hasher.finalize(),
-            mtime,
-            attrs: 0x20,
-        });
-        let df = done_files.fetch_add(1, Ordering::Relaxed) + 1;
-        let db = done_bytes.fetch_add(sz, Ordering::Relaxed) + sz;
-        progress.on_progress(db, total_bytes, df, files_total, &item.archive_name);
-    }
+        let lz2 = writer.finish()?;
+        lz2.finish()?
+    } else {
+        let mut writer = Lzma2Writer::new(Vec::with_capacity(est), opts);
+        for item in batch {
+            if !progress.check_control() {
+                return Err(anyhow!("Cancelled"));
+            }
+            let mut f = open_seq_read(&item.full_path)?;
+            let mut hasher = Hasher::new();
+            let mut sz = 0u64;
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                writer.write_all(&buf[..n])?;
+                sz += n as u64;
+            }
+            let mtime = file_mtime_filetime(&item.full_path);
+            files_meta.push(StreamFileMeta {
+                name: item.archive_name.clone(),
+                size: sz,
+                crc: hasher.finalize(),
+                mtime,
+                attrs: 0x20,
+            });
+            let df = done_files.fetch_add(1, Ordering::Relaxed) + 1;
+            let db = done_bytes.fetch_add(sz, Ordering::Relaxed) + sz;
+            progress.on_progress(db, total_bytes, df, files_total, &item.archive_name);
+        }
+        writer.finish()?
+    };
 
-    let packed = writer.finish()?;
     let pack_size = packed.len() as u64;
     let pack_crc = crc32fast::hash(&packed);
     let total_unpack: u64 = files_meta.iter().map(|m| m.size).sum();
     Ok(FinishedBlock {
-        codec: BlockCodec::Lzma2(prop),
+        codec: if use_bcj { BlockCodec::BcjX86Lzma2(prop) } else { BlockCodec::Lzma2(prop) },
         pack_size,
         pack_crc,
         total_unpack,
@@ -457,6 +552,7 @@ fn compress_large_file_mt(
     item: DiskItem,
     base_opts: Lzma2Options,
     prop: u8,
+    use_bcj: bool,
     threads: usize,
     done_files: &AtomicUsize,
     done_bytes: &AtomicU64,
@@ -465,31 +561,52 @@ fn compress_large_file_mt(
     progress: &Arc<dyn ProgressSink>,
 ) -> Result<FinishedBlock> {
     let mut mt_opts = base_opts;
-    let chunk = (item.size / threads.max(1) as u64)
-        .clamp(mt_opts.lzma_options.dict_size as u64, 2 * 1024 * 1024);
+    let min_chunk = mt_opts.lzma_options.dict_size as u64;
+    let max_chunk = (min_chunk * 2).max(2 * 1024 * 1024).min(64 * 1024 * 1024);
+    let chunk = (item.size / threads.max(1) as u64).clamp(min_chunk, max_chunk);
     mt_opts.set_chunk_size(NonZeroU64::new(chunk));
 
     let est = (item.size / 3).clamp(64 * 1024, 32 * 1024 * 1024) as usize;
-    let mut writer = Lzma2WriterMt::new(Vec::with_capacity(est), mt_opts, threads.clamp(1, 16) as u32)
+    let lz_mt = Lzma2WriterMt::new(Vec::with_capacity(est), mt_opts, threads.clamp(1, 16) as u32)
         .map_err(|e| anyhow!("LZMA2 MT init error: {e}"))?;
 
     let mut f = open_seq_read(&item.full_path)?;
     let mut buf = vec![0u8; 512 * 1024];
     let mut hasher = Hasher::new();
     let mut sz = 0u64;
-    loop {
-        if !progress.check_control() {
-            return Err(anyhow!("Cancelled"));
+    let packed = if use_bcj {
+        let mut writer = BcjWriter::new_x86(lz_mt, 0);
+        loop {
+            if !progress.check_control() {
+                return Err(anyhow!("Cancelled"));
+            }
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            writer.write_all(&buf[..n])?;
+            sz += n as u64;
         }
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
+        let inner = writer.finish()?;
+        inner.finish()?
+    } else {
+        let mut writer = lz_mt;
+        loop {
+            if !progress.check_control() {
+                return Err(anyhow!("Cancelled"));
+            }
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            writer.write_all(&buf[..n])?;
+            sz += n as u64;
         }
-        hasher.update(&buf[..n]);
-        writer.write_all(&buf[..n])?;
-        sz += n as u64;
-    }
-    let packed = writer.finish()?;
+        writer.finish()?
+    };
+
     let pack_size = packed.len() as u64;
     let pack_crc = crc32fast::hash(&packed);
     let mtime = file_mtime_filetime(&item.full_path);
@@ -499,7 +616,7 @@ fn compress_large_file_mt(
     progress.on_progress(db, total_bytes, df, files_total, &item.archive_name);
 
     Ok(FinishedBlock {
-        codec: BlockCodec::Lzma2(prop),
+        codec: if use_bcj { BlockCodec::BcjX86Lzma2(prop) } else { BlockCodec::Lzma2(prop) },
         pack_size,
         pack_crc,
         total_unpack: sz,
@@ -539,13 +656,16 @@ pub fn pack_7z_parallel(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> 
 
     let mut stored_files = Vec::new();
     let mut comp_files = Vec::new();
-    if opts.smart_auto_store && method_lower != "store" {
+    if method_lower == "store" || opts.level == 0 {
+        stored_files = non_empty_files;
+    } else if opts.smart_auto_store {
+        let lvl = opts.level;
         let classified: Vec<(bool, DiskItem)> = pool.install(|| {
             non_empty_files
                 .into_par_iter()
                 .map(|item| {
                     let is_store = open_seq_read(&item.full_path)
-                        .map(|mut f| should_auto_store_file(&item.full_path, &mut f, item.size))
+                        .map(|mut f| should_auto_store_for_level(&item.full_path, &mut f, item.size, lvl, true))
                         .unwrap_or(false);
                     (is_store, item)
                 })
@@ -558,8 +678,6 @@ pub fn pack_7z_parallel(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> 
                 comp_files.push(item);
             }
         }
-    } else if method_lower == "store" {
-        stored_files = non_empty_files;
     } else {
         comp_files = non_empty_files;
     }
@@ -569,58 +687,81 @@ pub fn pack_7z_parallel(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> 
     let done_bytes = AtomicU64::new(0);
 
     let mut all_blocks: Vec<FinishedBlock> = Vec::new();
+    let enable_bcj = opts.level >= 3;
+    let use_solid = opts.solid || opts.level >= 4;
+    let large_threshold = if opts.level >= 5 {
+        32 * 1024 * 1024
+    } else {
+        LARGE_MT_FILE_THRESHOLD
+    };
 
-    // 1. Compress all small/medium compressible files in parallel across K single-threaded LZMA2 blocks
-    let mut large_files = Vec::new();
-    let mut small_files = Vec::new();
+    // Split executables (for BCJ x86 pre-filter) vs general data, and large vs small/medium
+    let mut large_files: Vec<(bool, DiskItem)> = Vec::new();
+    let mut exe_small: Vec<DiskItem> = Vec::new();
+    let mut gen_small: Vec<DiskItem> = Vec::new();
     for item in comp_files {
-        if item.size >= LARGE_MT_FILE_THRESHOLD {
-            large_files.push(item);
+        let is_exe = enable_bcj && is_x86_executable_ext(&item.full_path);
+        if item.size >= large_threshold {
+            large_files.push((is_exe, item));
+        } else if is_exe {
+            exe_small.push(item);
         } else {
-            small_files.push(item);
+            gen_small.push(item);
         }
     }
 
-    // Sort small/medium files by (extension, size) for strong solid compression ratio
-    small_files.sort_unstable_by(|a, b| {
-        let ea = a.full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let eb = b.full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        ea.cmp(&eb).then_with(|| a.size.cmp(&b.size))
-    });
-
-    if !small_files.is_empty() {
-        let batches: Vec<Vec<DiskItem>> = if opts.solid {
-            let total_small: u64 = small_files.iter().map(|i| i.size).sum();
-            let k = if total_small >= 1024 * 1024 {
-                sched.threads.clamp(2, 16).min(small_files.len())
+    let make_batches = |mut list: Vec<DiskItem>, use_bcj: bool| -> Vec<(bool, Vec<DiskItem>)> {
+        if list.is_empty() {
+            return Vec::new();
+        }
+        list.sort_unstable_by(|a, b| {
+            let ea = a.full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let eb = b.full_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            ea.cmp(&eb).then_with(|| a.size.cmp(&b.size))
+        });
+        if use_solid {
+            let total_sz: u64 = list.iter().map(|i| i.size).sum();
+            let k = if opts.level >= 6 {
+                // Ultra: huge unified solid blocks (up to 256 MB per block) for max cross-file ratio
+                ((total_sz / (256 * 1024 * 1024)) as usize + 1).clamp(1, 4).min(list.len())
+            } else if opts.level == 5 {
+                // Maximum: large solid blocks (up to 128 MB)
+                ((total_sz / (128 * 1024 * 1024)) as usize + 1).clamp(1, 6).min(list.len())
+            } else if total_sz >= 1024 * 1024 {
+                sched.threads.clamp(2, 16).min(list.len())
             } else {
                 1
             };
-            let target = (total_small / k as u64).max(1);
+            let target = (total_sz / k as u64).max(1);
             let mut out_batches = Vec::with_capacity(k);
             let mut cur = Vec::new();
             let mut cur_sz = 0u64;
-            for item in small_files {
+            for item in list {
                 if cur_sz > 0 && out_batches.len() + 1 < k && cur_sz + item.size > target {
-                    out_batches.push(std::mem::take(&mut cur));
+                    out_batches.push((use_bcj, std::mem::take(&mut cur)));
                     cur_sz = 0;
                 }
                 cur_sz += item.size;
                 cur.push(item);
             }
             if !cur.is_empty() {
-                out_batches.push(cur);
+                out_batches.push((use_bcj, cur));
             }
             out_batches
         } else {
-            small_files.into_iter().map(|i| vec![i]).collect()
-        };
+            list.into_iter().map(|i| (use_bcj, vec![i])).collect()
+        }
+    };
 
+    let mut batches = make_batches(gen_small, false);
+    batches.extend(make_batches(exe_small, true));
+
+    if !batches.is_empty() {
         let first_err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
         let compressed: Vec<Option<FinishedBlock>> = pool.install(|| {
             batches
                 .into_par_iter()
-                .map(|b| {
+                .map(|(use_bcj, b)| {
                     if first_err.lock().map(|g| g.is_some()).unwrap_or(false) {
                         return None;
                     }
@@ -628,6 +769,7 @@ pub fn pack_7z_parallel(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> 
                         b,
                         lzma2_opts.clone(),
                         prop,
+                        use_bcj,
                         &done_files,
                         &done_bytes,
                         files_total,
@@ -655,12 +797,13 @@ pub fn pack_7z_parallel(opts: &PackOptions, progress: Arc<dyn ProgressSink>) -> 
         }
     }
 
-    // 2. Compress large files (>= 8 MB) with multi-threaded Lzma2WriterMt using full thread budget
-    for lf in large_files {
+    // 2. Compress large files with multi-threaded Lzma2WriterMt using full thread budget
+    for (use_bcj, lf) in large_files {
         let blk = compress_large_file_mt(
             lf,
             lzma2_opts.clone(),
             prop,
+            use_bcj,
             sched.threads,
             &done_files,
             &done_bytes,

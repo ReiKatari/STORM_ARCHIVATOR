@@ -21,9 +21,16 @@ impl<W: Write> ParallelBz2Writer<W> {
     pub fn new(out: W, level: u32, sched: SchedulerConfig) -> Result<Self> {
         let threads = sched.threads.clamp(1, 32);
         let pool = sched.build_pool()?;
+        let bz_lvl = match level {
+            0 | 1 => 1,
+            2 => 3,
+            3 => 5,
+            4 => 7,
+            _ => 9,
+        };
         Ok(Self {
             out: Some(out),
-            level: bzip2::Compression::new(level.clamp(1, 9)),
+            level: bzip2::Compression::new(bz_lvl),
             threads,
             cur: Vec::with_capacity(BZ2_BLOCK_SIZE),
             batch: Vec::with_capacity(threads),

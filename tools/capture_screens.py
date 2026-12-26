@@ -124,15 +124,18 @@ def run_dom_audit(page, label: str, check_ru_dates: bool = False) -> list[str]:
             if not v_ok:
                 issues.append(f"[{label}] settings/security missing site-bound Key Vault controls")
 
-    # Verify Explorer & Pack vault controls exist
+    # Verify Explorer & Pack vault + Zero-Disk Virtual Run controls exist
     ev_ok = page.evaluate("""() => Boolean(
         document.getElementById('btnVaultPick') &&
         document.getElementById('btnSaveKeyQuick') &&
         document.getElementById('btnPackVaultPick') &&
-        document.getElementById('saveKeyModal')
+        document.getElementById('saveKeyModal') &&
+        document.getElementById('btnRunEntry') &&
+        document.getElementById('btnPreviewExpand') &&
+        document.getElementById('viewerBackdrop')
     )""")
     if not ev_ok:
-        issues.append(f"[{label}] missing Explorer/Pack Key Vault controls")
+        issues.append(f"[{label}] missing Explorer/Pack Key Vault or Zero-Disk Virtual Run controls")
 
     # Test hover preview on appearance tab
     page.evaluate("""() => {
@@ -262,6 +265,38 @@ def main() -> None:
             page.wait_for_timeout(450)
             page.evaluate("document.getElementById('toast-box').innerHTML = '';")
             page.screenshot(path=str(SHOTS / "main_explorer.png"))
+
+            # Verify Image Quick Preview + Zero-Disk Studio Lightbox (switch to List view so assets/icon.png is clickable!)
+            page.evaluate("document.getElementById('btnToggleTree')?.click()")
+            page.wait_for_timeout(200)
+            page.evaluate("""() => {
+                const rows = Array.from(document.querySelectorAll('#expTableBody tr'));
+                const imgRow = rows.find(r => r.textContent.includes('icon.png'));
+                if (imgRow) imgRow.click();
+            }""")
+            page.wait_for_timeout(550)
+            img_check = page.evaluate("""() => {
+                const img = document.querySelector('#previewBody img');
+                return img ? { complete: img.complete, nw: img.naturalWidth, nh: img.naturalHeight } : null;
+            }""")
+            if not img_check or not img_check["complete"] or img_check["nw"] <= 0:
+                audit_issues.append(f"[1400x860@1x] Image Quick Preview failed to render cleanly: {img_check}")
+            else:
+                page.evaluate("document.getElementById('btnPreviewExpand')?.click()")
+                page.wait_for_timeout(450)
+                lb_ok = page.evaluate("""() => {
+                    const vb = document.getElementById('viewerBackdrop');
+                    const vimg = document.querySelector('#viewerBody img');
+                    return Boolean(vb && !vb.classList.contains('hidden') && vimg && vimg.complete && vimg.naturalWidth > 0);
+                }""")
+                if not lb_ok:
+                    audit_issues.append("[1400x860@1x] Zero-Disk Studio Lightbox failed to render full image via /api/archive/stream")
+                page.screenshot(path=str(WORK / "qa_image_lightbox.png"))
+                page.evaluate("document.getElementById('btnViewerClose')?.click()")
+                page.wait_for_timeout(200)
+            # Switch back to Tree view for subsequent checks
+            page.evaluate("document.getElementById('btnToggleTree')?.click()")
+            page.wait_for_timeout(180)
 
             # QA screenshot of Quick Pack view (shows presets, HyperZIP, localized checkboxes, 3 sections, dates!)
             page.evaluate("window.__stormSwitchView('pack')")

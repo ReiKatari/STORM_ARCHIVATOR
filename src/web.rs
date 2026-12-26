@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Query, Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::header::{
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE,
+    SET_COOKIE,
+};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -30,6 +33,7 @@ use crate::engine::entropy::{detect_format, format_catalog, ArchiveFormat, ALL_A
 use crate::engine::jobs::JobManager;
 use crate::engine::scheduler::ResourceProfile;
 use crate::engine::tools::{analyze_archive, compare_archives, compute_hashes, run_live_benchmark, scan_archive_defender, search_archive_content};
+use crate::engine::vrun::{RamStreamCache, VirtualRunManager};
 use crate::engine::zip_fast::{
     add_files_to_zip, delete_zip_entries, join_split_volumes, rename_zip_entry, repair_zip,
     set_zip_comment, split_file_into_volumes,
@@ -47,7 +51,7 @@ const UI_GUIDE_JS: &str = include_str!("../ui/guide.js");
 const UI_APP_JS: &str = include_str!("../ui/app.js");
 const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon_128.png");
 
-const INDEX_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';";
+const INDEX_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';";
 
 pub type EventCb = Arc<dyn Fn(UserEvent) + Send + Sync>;
 
@@ -61,6 +65,8 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub last_update: Arc<Mutex<Option<UpdateInfo>>>,
     pub unlocked_passwords: Arc<Mutex<HashMap<PathBuf, VaultMatch>>>,
+    pub vrun: Arc<VirtualRunManager>,
+    pub stream_cache: Arc<RamStreamCache>,
     pub headless: bool,
 }
 
@@ -264,6 +270,7 @@ async fn api_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
         "format_catalog": format_catalog(),
         "telemetry": { "cpu_pct": cpu_pct, "ram_mb": ram_mb },
         "jobs": state.jobs.snapshot(),
+        "vrun_sessions": state.vrun.list_sessions(),
         "drives": list_drives(),
         "update": state.last_update.lock().ok().and_then(|u| u.clone()),
     }))
@@ -437,6 +444,138 @@ async fn api_archive_preview(State(state): State<AppState>, Json(req): Json<Prev
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
+}
+
+#[derive(Deserialize)]
+struct StreamQuery {
+    archive: String,
+    entry: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    encoding: String,
+}
+
+/// Zero-disk pure-RAM archive entry streamer with HTTP 206 Partial Content Range seeking
+/// (powers full-res image Lightbox, HTML5 video/audio players, and PDF/HTML viewer with 0 bytes on disk).
+async fn api_archive_stream(
+    State(state): State<AppState>,
+    Query(q): Query<StreamQuery>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let p = PathBuf::from(&q.archive);
+    let enc = if q.encoding.is_empty() || q.encoding == "auto" { None } else { Some(q.encoding.clone()) };
+    let st_bg = state.clone();
+    let entry_q = q.entry.clone();
+    let pw_q = q.password.clone();
+    let range_hdr = headers.get(RANGE).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+
+    let loaded = tokio::task::spawn_blocking(move || {
+        let (pw, _) = auto_resolve_and_record_password(&st_bg, &p, &pw_q);
+        st_bg.stream_cache.get_or_load(&p, &entry_q, &pw, enc.as_deref())
+    })
+    .await;
+
+    let cached = match loaded {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+
+    let total = cached.bytes.len();
+    if let Some(rh) = range_hdr {
+        if let Some(spec) = rh.strip_prefix("bytes=") {
+            let first = spec.split(',').next().unwrap_or("");
+            let mut parts = first.split('-');
+            let s_str = parts.next().unwrap_or("").trim();
+            let e_str = parts.next().unwrap_or("").trim();
+            let (start, end) = if s_str.is_empty() {
+                let suffix: usize = e_str.parse().unwrap_or(0);
+                (total.saturating_sub(suffix), total.saturating_sub(1))
+            } else {
+                let s: usize = s_str.parse().unwrap_or(0);
+                let e: usize = if e_str.is_empty() {
+                    total.saturating_sub(1)
+                } else {
+                    e_str.parse().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1))
+                };
+                (s, e)
+            };
+            if total > 0 && start <= end && start < total {
+                let slice = cached.bytes[start..=end].to_vec();
+                let len = slice.len();
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(CONTENT_TYPE, &cached.mime)
+                    .header(ACCEPT_RANGES, "bytes")
+                    .header(CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                    .header(CONTENT_LENGTH, len.to_string())
+                    .header(CACHE_CONTROL, "no-store")
+                    .body(Body::from(slice))
+                    .unwrap();
+            }
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, &cached.mime)
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CONTENT_LENGTH, total.to_string())
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(cached.bytes.as_ref().clone()))
+        .unwrap()
+}
+
+#[derive(Deserialize)]
+struct RunEntryReq {
+    archive_path: String,
+    entry_path: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    encoding: String,
+    #[serde(default = "default_true")]
+    with_deps: bool,
+}
+
+async fn api_archive_run(State(state): State<AppState>, Json(req): Json<RunEntryReq>) -> impl IntoResponse {
+    if state.headless {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Disabled in headless mode" }))).into_response();
+    }
+    let p = PathBuf::from(&req.archive_path);
+    let enc = if req.encoding.is_empty() || req.encoding == "auto" { None } else { Some(req.encoding) };
+    let st_bg = state.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let (pw, _) = auto_resolve_and_record_password(&st_bg, &p, &req.password);
+        st_bg.vrun.launch_entry(&p, &req.entry_path, &pw, enc.as_deref(), req.with_deps)
+    })
+    .await;
+    match res {
+        Ok(Ok(session)) => (StatusCode::OK, Json(json!({ "ok": true, "session": session }))).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_vrun_sessions(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "sessions": state.vrun.list_sessions() }))
+}
+
+#[derive(Deserialize)]
+struct VRunCleanupReq {
+    #[serde(default)]
+    id: String,
+}
+
+async fn api_vrun_cleanup(State(state): State<AppState>, Json(req): Json<VRunCleanupReq>) -> impl IntoResponse {
+    let removed = if req.id.trim().is_empty() {
+        state.stream_cache.clear();
+        state.vrun.cleanup_all()
+    } else {
+        usize::from(state.vrun.cleanup_session(req.id.trim()))
+    };
+    Json(json!({ "ok": true, "removed": removed, "sessions": state.vrun.list_sessions() }))
 }
 
 #[derive(Deserialize)]
@@ -1417,6 +1556,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/fs/list", get(api_fs_list))
         .route("/api/archive/open", post(api_archive_open))
         .route("/api/archive/preview", post(api_archive_preview))
+        .route("/api/archive/stream", get(api_archive_stream))
+        .route("/api/archive/run", post(api_archive_run))
+        .route("/api/vrun/sessions", get(api_vrun_sessions))
+        .route("/api/vrun/cleanup", post(api_vrun_cleanup))
         .route("/api/archive/delete", post(api_zip_delete))
         .route("/api/archive/rename", post(api_zip_rename))
         .route("/api/archive/comment", post(api_zip_comment))
