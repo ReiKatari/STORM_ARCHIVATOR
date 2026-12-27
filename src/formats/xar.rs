@@ -254,29 +254,51 @@ pub fn extract_xar_raw_toc(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         if it.length == 0 && it.size > 0 {
             return Err(anyhow!("XAR entry {} missing heap offset/length", it.path));
         }
-        if heap_off.saturating_add(it.offset).saturating_add(it.length) > file_len {
+        let start = heap_off
+            .checked_add(it.offset)
+            .ok_or_else(|| anyhow!("XAR entry {} offset overflow", it.path))?;
+        let end = start
+            .checked_add(it.length)
+            .ok_or_else(|| anyhow!("XAR entry {} end overflow", it.path))?;
+        if end > file_len {
             return Err(anyhow!("XAR entry {} exceeds file bounds", it.path));
         }
         if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
-        f.seek(SeekFrom::Start(heap_off + it.offset))?;
-        let mut raw = vec![0u8; it.length as usize];
-        if !raw.is_empty() {
-            f.read_exact(&mut raw)?;
-        }
+        f.seek(SeekFrom::Start(start))?;
+        let mut src = (&mut f).take(it.length);
         let mut out = BufWriter::with_capacity(BUF_SZ, File::create(&target)?);
         let enc = it.encoding.to_ascii_lowercase();
+        let max_out = if it.size > 0 {
+            it.size
+        } else {
+            it.length.saturating_mul(64).max(16 * 1024 * 1024).min(4 * 1024 * 1024 * 1024)
+        };
         let written = if enc.is_empty() || enc.contains("octet-stream") {
-            out.write_all(&raw)?;
-            raw.len() as u64
+            std::io::copy(&mut src, &mut out)?
         } else if enc.contains("gzip") || enc.contains("zlib") {
-            let mut dec = flate2::read::ZlibDecoder::new(&raw[..]);
-            std::io::copy(&mut dec, &mut out)?
+            let mut dec = flate2::read::ZlibDecoder::new(src).take(max_out.saturating_add(1));
+            let n = std::io::copy(&mut dec, &mut out)?;
+            if n > max_out {
+                let _ = fs::remove_file(&target);
+                return Err(anyhow!("XAR entry {} exceeded declared size (Zip-Bomb guard)", it.path));
+            }
+            n
         } else if enc.contains("bzip2") {
-            let mut dec = bzip2::read::BzDecoder::new(&raw[..]);
-            std::io::copy(&mut dec, &mut out)?
+            let mut dec = bzip2::read::BzDecoder::new(src).take(max_out.saturating_add(1));
+            let n = std::io::copy(&mut dec, &mut out)?;
+            if n > max_out {
+                let _ = fs::remove_file(&target);
+                return Err(anyhow!("XAR entry {} exceeded declared size (Zip-Bomb guard)", it.path));
+            }
+            n
         } else if enc.contains("lzma") || enc.contains("xz") {
-            let mut dec = xz2::read::XzDecoder::new(&raw[..]);
-            std::io::copy(&mut dec, &mut out)?
+            let mut dec = xz2::read::XzDecoder::new(src).take(max_out.saturating_add(1));
+            let n = std::io::copy(&mut dec, &mut out)?;
+            if n > max_out {
+                let _ = fs::remove_file(&target);
+                return Err(anyhow!("XAR entry {} exceeded declared size (Zip-Bomb guard)", it.path));
+            }
+            n
         } else {
             return Err(anyhow!("Unsupported XAR encoding '{enc}' for {}", it.path));
         };

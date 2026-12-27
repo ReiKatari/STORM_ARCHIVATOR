@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Version = "1.3.4"
+$Version = "1.3.6"
 $PropsPath = "F:\STORM ALL PROJECTS\.storm-secrets\storm_signing.properties"
 if (-not (Test-Path $PropsPath)) {
     throw "Signing properties not found at $PropsPath"
@@ -29,6 +29,14 @@ $ReleaseShellDll = Join-Path $Root "shell_ext\target\release\storm_shell_ext.dll
 if (-not (Test-Path $ReleaseExe)) { throw "Release exe missing: $ReleaseExe" }
 if (-not (Test-Path $ReleaseSfx)) { throw "Release SFX stub missing: $ReleaseSfx" }
 if (-not (Test-Path $ReleaseShellDll)) { throw "Release shell extension DLL missing: $ReleaseShellDll" }
+
+# Verify embedded PE FileVersion matches $Version (prevents shipping stale binaries!)
+foreach ($pe in @($ReleaseExe, $ReleaseShellDll)) {
+    $fv = (Get-Item $pe).VersionInfo.FileVersion
+    if ($fv -and -not $fv.StartsWith($Version)) {
+        throw "Stale binary detected: $(Split-Path -Leaf $pe) has FileVersion='$fv', expected '$Version.*'. Rebuild release first!"
+    }
+}
 
 $StageDir = Join-Path $Root "WORK\stage"
 $FilesDir = Join-Path $Root "Files"
@@ -164,13 +172,19 @@ Copy-Item $SetupSrc $SetupDst -Force
 # 5. Sign Setup.exe
 Invoke-StormSign -FilePath $SetupDst -Description "STORM ARCHIVATOR"
 
-# Verify signatures (fail-closed!) & report sizes + SHA-256
+# Verify signatures (fail-closed!) & report sizes + SHA-256 + write manifest
+$ShaLines = @()
 foreach ($f in @($SetupDst, $PortableZip)) {
     $sz = [math]::Round((Get-Item $f).Length / 1MB, 2)
     $bytes = (Get-Item $f).Length
     $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-    Write-Host "[ASSET] $(Split-Path -Leaf $f) | ${sz} MB ($bytes bytes) | SHA256: $hash"
+    $leaf = Split-Path -Leaf $f
+    Write-Host "[ASSET] $leaf | ${sz} MB ($bytes bytes) | SHA256: $hash"
+    $ShaLines += "$hash *$leaf"
 }
+$ShaManifest = Join-Path $FilesDir "STORM_ARCHIVATOR_${Version}.sha256"
+Set-Content -Path $ShaManifest -Value $ShaLines -Encoding ASCII
+Write-Host "[MANIFEST] Wrote $ShaManifest"
 foreach ($bin in @($StagedExe, $StagedSfx, $StagedShellDll, $StagedMsix, $SetupDst)) {
     $sig = Get-AuthenticodeSignature $bin
     $ts = if ($sig.TimeStamperCertificate) { "Timestamped" } else { "NoTimestamp" }

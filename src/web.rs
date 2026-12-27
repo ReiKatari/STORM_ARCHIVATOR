@@ -46,6 +46,7 @@ use crate::win_shell;
 const UI_INDEX_HTML: &str = include_str!("../ui/index.html");
 const UI_STYLES_CSS: &str = include_str!("../ui/styles.css");
 const UI_I18N_JS: &str = include_str!("../ui/i18n.js");
+const UI_UNIFORM_GRID_JS: &str = include_str!("../ui/storm_uniform_icon_grid.js");
 const UI_CHARTS_JS: &str = include_str!("../ui/charts.js");
 const UI_GUIDE_JS: &str = include_str!("../ui/guide.js");
 const UI_APP_JS: &str = include_str!("../ui/app.js");
@@ -155,7 +156,7 @@ fn check_auth(req: &Request, state: &AppState) -> bool {
         }
     }
     if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
-        if origin != "null" && !is_localhost_authority(origin) {
+        if !is_localhost_authority(origin) && !(state.headless && origin == "null") {
             return false;
         }
     }
@@ -556,15 +557,20 @@ async fn api_archive_stream(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
 
+    let safe_mime = HeaderValue::from_str(&cached.mime)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let safe_etag = HeaderValue::from_str(&cached.etag)
+        .unwrap_or_else(|_| HeaderValue::from_static("\"0\""));
+
     if let Some(inm) = inm_hdr {
         if inm.trim() == cached.etag && range_hdr.is_none() {
             return Response::builder()
                 .status(StatusCode::NOT_MODIFIED)
-                .header(ETAG, &cached.etag)
+                .header(ETAG, safe_etag)
                 .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
                 .header("X-Content-Type-Options", "nosniff")
                 .body(Body::empty())
-                .unwrap();
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
     }
 
@@ -593,16 +599,16 @@ async fn api_archive_stream(
                     let len = end - start + 1;
                     return Response::builder()
                         .status(StatusCode::PARTIAL_CONTENT)
-                        .header(CONTENT_TYPE, &cached.mime)
+                        .header(CONTENT_TYPE, safe_mime)
                         .header(ACCEPT_RANGES, "bytes")
                         .header(CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
                         .header(CONTENT_LENGTH, len.to_string())
-                        .header(ETAG, &cached.etag)
+                        .header(ETAG, safe_etag)
                         .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
                         .header("X-Content-Type-Options", "nosniff")
                         .header(CACHE_CONTROL, "no-store")
                         .body(zero_copy_arc_body(cached.bytes.clone(), start, end + 1))
-                        .unwrap();
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
                 }
                 _ => {
                     return Response::builder()
@@ -611,7 +617,7 @@ async fn api_archive_stream(
                         .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
                         .header("X-Content-Type-Options", "nosniff")
                         .body(Body::empty())
-                        .unwrap();
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
                 }
             }
         }
@@ -619,15 +625,15 @@ async fn api_archive_stream(
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(CONTENT_TYPE, &cached.mime)
+        .header(CONTENT_TYPE, safe_mime)
         .header(ACCEPT_RANGES, "bytes")
         .header(CONTENT_LENGTH, total.to_string())
-        .header(ETAG, &cached.etag)
+        .header(ETAG, safe_etag)
         .header("Content-Security-Policy", STREAM_SANDBOX_CSP)
         .header("X-Content-Type-Options", "nosniff")
         .header(CACHE_CONTROL, "no-store")
         .body(zero_copy_arc_body(cached.bytes.clone(), 0, total))
-        .unwrap()
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[derive(Deserialize)]
@@ -1211,6 +1217,7 @@ async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Valu
             };
         }
         if let Some(v) = patch.get("close_to_tray").and_then(|x| x.as_bool()) { s.close_to_tray = v; }
+        if let Some(v) = patch.get("sync_ecosystem_profile").and_then(|x| x.as_bool()) { s.sync_ecosystem_profile = v; }
         if let Some(v) = patch.get("auto_check_updates").and_then(|x| x.as_bool()) { s.auto_check_updates = v; }
         if let Some(v) = patch.get("default_format").and_then(|x| x.as_str()) { s.default_format = v.to_string(); }
         if let Some(v) = patch.get("default_level").and_then(|x| x.as_u64()) { s.default_level = v as u32; }
@@ -1700,10 +1707,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/fonts/{name}", get(api_font_file))
         .route("/ui/styles.css", get(|| serve_asset("text/css; charset=utf-8", UI_STYLES_CSS.as_bytes())))
         .route("/ui/i18n.js", get(|| serve_asset("application/javascript; charset=utf-8", UI_I18N_JS.as_bytes())))
+        .route("/ui/storm_uniform_icon_grid.js", get(|| serve_asset("application/javascript; charset=utf-8", UI_UNIFORM_GRID_JS.as_bytes())))
         .route("/ui/charts.js", get(|| serve_asset("application/javascript; charset=utf-8", UI_CHARTS_JS.as_bytes())))
         .route("/ui/guide.js", get(|| serve_asset("application/javascript; charset=utf-8", UI_GUIDE_JS.as_bytes())))
         .route("/ui/app.js", get(|| serve_asset("application/javascript; charset=utf-8", UI_APP_JS.as_bytes())))
         .route("/icon.png", get(|| serve_asset("image/png", ICON_PNG_BYTES)))
+        .route("/favicon.ico", get(|| serve_asset("image/png", ICON_PNG_BYTES)))
         .route("/assets/guide/{name}", get(api_guide_img))
         .route("/api/bootstrap", get(api_bootstrap))
         .route("/api/fs/list", get(api_fs_list))

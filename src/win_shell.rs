@@ -249,7 +249,8 @@ fn sync_win11_sparse_package(strict: bool) -> Result<()> {
          $pkg = $pm.FindPackagesForUser('') | Where-Object {{ $_.Id.Name -eq 'STORM.Archivator.ShellExtension' }} | Select-Object -First 1; \
          $curVer = if ($pkg) {{ \"$($pkg.Id.Version.Major).$($pkg.Id.Version.Minor).$($pkg.Id.Version.Build).$($pkg.Id.Version.Revision)\" }} else {{ '' }}; \
          $curLoc = if ($pkg -and $pkg.EffectiveExternalLocation) {{ $pkg.EffectiveExternalLocation.Path.TrimEnd('\\') }} else {{ '' }}; \
-         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '{SHELL_EXT_VERSION}')) {{ \
+         $statusOk = if ($pkg) {{ try {{ $pkg.Status.VerifyIsOK() }} catch {{ $false }} }} else {{ $false }}; \
+         if ($pkg -and ($curLoc -ne '{dir_esc}' -or $curVer -ne '{SHELL_EXT_VERSION}' -or (-not $statusOk))) {{ \
            Get-CimInstance Win32_Process -Filter \"Name='dllhost.exe'\" -ErrorAction SilentlyContinue | \
              Where-Object {{ $_.CommandLine -like '*{SHELL_EXT_CLSID_BRACED}*' }} | \
              ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}; \
@@ -320,12 +321,14 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
             reg_set_sz(base, Some("MUIVerb"), "STORM ARCHIVATOR")?;
             reg_set_sz(base, Some("Icon"), &format!("{exe},0"))?;
             reg_set_sz(base, Some("SubCommands"), "")?;
+            reg_set_sz(base, Some("MultiSelectModel"), "Player")?;
 
             let mut idx = 0usize;
             let mut add = |label: &str, cmd_args: String| -> Result<()> {
                 let k = format!(r"{base}\shell\{idx:02}_item");
                 reg_set_sz(&k, Some("MUIVerb"), label)?;
                 reg_set_sz(&k, Some("Icon"), &format!("{exe},0"))?;
+                reg_set_sz(&k, Some("MultiSelectModel"), "Player")?;
                 reg_set_sz(&format!(r"{k}\command"), None, &format!("\"{exe}\" {cmd_args}"))?;
                 idx += 1;
                 Ok(())

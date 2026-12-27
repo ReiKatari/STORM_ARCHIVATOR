@@ -20,8 +20,8 @@
     },
     {
       id: "day", name: "DAY", swatch: "#f4f6fb", isLight: true,
-      bg: "#f4f6fb", bg2: "#e9eef7", surface: "#ffffff", surface2: "rgba(238, 243, 252, 0.92)",
-      text: "#111827", muted: "#4b5565", border: "rgba(100, 116, 139, 0.28)",
+      bg: "#f4f6fb", bg2: "#e9eef7", surface: "#ffffff", surface2: "rgba(244, 247, 253, 0.96)",
+      text: "#0f172a", muted: "#334155", border: "rgba(15, 23, 42, 0.18)",
     },
     {
       id: "fantasy", name: "FANTASY", swatch: "#1a1530", isLight: false,
@@ -55,10 +55,32 @@
     "#84CC16", "#F59E0B", "#F97316", "#EF4444", "#F43F5E", "#EC4899", "#E2E8F0",
   ];
 
+  // Canonical STORM HYPER VELVET 2.0.0 Harmonized Jewel Button Gradients (WCAG AA >= 4.5:1, uniform #ffffff)
+  const ACCENT_BUTTON_GRADIENTS = {
+    "#8B5CF6": { top: "#7c3aed", bot: "#6d28d9", fg: "#ffffff" },
+    "#06B6D4": { top: "#0e7490", bot: "#155e75", fg: "#ffffff" },
+    "#3B82F6": { top: "#2563eb", bot: "#1d4ed8", fg: "#ffffff" },
+    "#6366F1": { top: "#4f46e5", bot: "#4338ca", fg: "#ffffff" },
+    "#14B8A6": { top: "#0f766e", bot: "#115e59", fg: "#ffffff" },
+    "#10B981": { top: "#047857", bot: "#065f46", fg: "#ffffff" },
+    "#84CC16": { top: "#4d7c0f", bot: "#3f6212", fg: "#ffffff" },
+    "#F59E0B": { top: "#b45309", bot: "#92400e", fg: "#ffffff" },
+    "#F97316": { top: "#c2410c", bot: "#9a3412", fg: "#ffffff" },
+    "#EF4444": { top: "#dc2626", bot: "#b91c1c", fg: "#ffffff" },
+    "#F43F5E": { top: "#e11d48", bot: "#be123c", fg: "#ffffff" },
+    "#EC4899": { top: "#db2777", bot: "#be185d", fg: "#ffffff" },
+    "#E2E8F0": { top: "#475569", bot: "#334155", fg: "#ffffff" },
+  };
+
+  function getAccentButtonGrad(hex) {
+    const key = String(hex || "#8B5CF6").toUpperCase();
+    return ACCENT_BUTTON_GRADIENTS[key] || ACCENT_BUTTON_GRADIENTS["#8B5CF6"];
+  }
+
   const previewHover = { theme: null, accent: null, font: null };
 
-  function accentForegroundColor(hex) {
-    return String(hex || "").toUpperCase() === "#E2E8F0" ? "#0f172a" : "#ffffff";
+  function accentForegroundColor(_hex) {
+    return "#ffffff";
   }
 
   const FONTS = [
@@ -463,7 +485,7 @@
     const stText = busy ? t("status_busy") : t("status_ready");
     $("liveStatusText").textContent = stText;
     $("footState").textContent = stText;
-    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.4"}`;
+    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.6"}`;
 
     let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
     if (active.length > 0) {
@@ -485,7 +507,7 @@
   }
 
   function renderAboutAndSystem() {
-    const ver = state.system.version || "1.3.4";
+    const ver = state.system.version || "1.3.6";
     const modeLbl = state.system.portable ? t("foot_portable") : t("foot_installed");
     const dataDir = state.system.data_dir || "";
     const pathLine = $("sysDataDirLine");
@@ -524,9 +546,12 @@
     preview.style.setProperty("--prev-text", themeObj.text);
     preview.style.setProperty("--prev-muted", themeObj.muted);
     preview.style.setProperty("--prev-border", themeObj.border);
+    const prevGrad = getAccentButtonGrad(accentHex);
     preview.style.setProperty("--prev-accent", accentHex);
     preview.style.setProperty("--prev-accent-rgb", hexToRgb(accentHex));
-    preview.style.setProperty("--prev-accent-fg", accentForegroundColor(accentHex));
+    preview.style.setProperty("--prev-accent-fg", prevGrad.fg);
+    preview.style.setProperty("--prev-btn-top", prevGrad.top);
+    preview.style.setProperty("--prev-btn-bot", prevGrad.bot);
     preview.style.setProperty("--prev-font", fontObj.family);
 
     const fontSample = $("previewFontSample");
@@ -563,9 +588,12 @@
     $("btnToggleSidebar")?.classList.toggle("active", Boolean(s.sidebar_collapsed));
 
     const acc = String(s.accent || "#8B5CF6").toUpperCase();
+    const grad = getAccentButtonGrad(acc);
     document.documentElement.style.setProperty("--accent", acc);
     document.documentElement.style.setProperty("--accent-rgb", hexToRgb(acc));
-    document.documentElement.style.setProperty("--accent-fg", accentForegroundColor(acc));
+    document.documentElement.style.setProperty("--accent-fg", grad.fg);
+    document.documentElement.style.setProperty("--s-btn-top", grad.top);
+    document.documentElement.style.setProperty("--s-btn-bot", grad.bot);
 
     const rawFont = s.font === "Orbitron" ? "Rajdhani" : (s.font || "Century Gothic");
     const fontObj = FONTS.find((f) => f.id === rawFont) || FONTS[0];
@@ -576,8 +604,8 @@
     const lang = getActiveLang();
     window.STORM_I18N.setLang(lang);
 
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.4"}`;
-    $("aboutVersion").textContent = state.system.version || "1.3.4";
+    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.6"}`;
+    $("aboutVersion").textContent = state.system.version || "1.3.6";
     $("statCores").textContent = String(state.system.logical_cores || "-");
     $("statFormats").textContent = `${state.allExts.length}+`;
     $("statProfile").textContent = profileLabel(s.resource_profile || "balanced");
@@ -599,6 +627,9 @@
     renderBenchTable();
     renderVault(state.settings.password_vault || []);
     renderFooter();
+    if (window.StormUniformIconGrid && $("emptyActionGrid")) {
+      window.StormUniformIconGrid.sync($("emptyActionGrid"), { maxLines: 3 });
+    }
   }
 
   function saveSettingsPatch(patch) {
@@ -1258,7 +1289,14 @@
       const first = state.packSources[0].replace(/[\\/]+$/, "");
       const base = first.split(/[\\/]/).pop() || "archive";
       const parent = first.slice(0, Math.max(0, first.length - base.length));
-      $("packOutPath").value = `${parent}${base}.${state.curPackFmt}`;
+      const parentClean = parent.replace(/[\\/]+$/, "");
+      const parentName = parentClean.split(/[\\/]/).pop() || "";
+      let stem = (state.packSources.length > 1 && parentName && !parentName.endsWith(":")) ? parentName : base;
+      if (state.packSources.length === 1) {
+        const dot = stem.lastIndexOf(".");
+        if (dot > 0) stem = stem.slice(0, dot);
+      }
+      $("packOutPath").value = `${parent}${stem}.${state.curPackFmt}`;
     }
   }
 
@@ -1884,6 +1922,7 @@
     });
 
     $("chkCloseToTray").checked = state.settings.close_to_tray !== false;
+    if ($("chkSyncEcoProfile")) $("chkSyncEcoProfile").checked = state.settings.sync_ecosystem_profile !== false;
     $("chkAutoCheckUpdates").checked = state.settings.auto_check_updates !== false;
     $("chkDefAutoStore").checked = state.settings.smart_auto_store !== false;
     $("chkDefSmartExt").checked = state.settings.smart_extract !== false;
@@ -2409,6 +2448,25 @@
     $("rngRam").oninput = (e) => { $("ramLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ ram_limit_mb: Number(e.target.value) }); };
     $("rngMaxJobs").oninput = (e) => { $("maxJobsLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ max_concurrent_jobs: Number(e.target.value) }); };
     $("chkCloseToTray").onchange = (e) => saveSettingsPatch({ close_to_tray: e.target.checked });
+    if ($("chkSyncEcoProfile")) $("chkSyncEcoProfile").onchange = (e) => saveSettingsPatch({ sync_ecosystem_profile: e.target.checked });
+    if ($("btnEmptyBench")) $("btnEmptyBench").onclick = () => switchView("benchmark");
+    if (window.StormUniformIconGrid && $("emptyActionGrid")) {
+      window.StormUniformIconGrid.observe($("emptyActionGrid"), { maxLines: 3 });
+    }
+    document.addEventListener("pointerdown", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest(".btn-3d") : null;
+      if (!btn || btn.disabled) return;
+      if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const r = btn.getBoundingClientRect();
+      const size = Math.max(r.width, r.height) * 0.75;
+      const dot = document.createElement("span");
+      dot.className = "hv-ripple";
+      dot.style.width = dot.style.height = `${size}px`;
+      dot.style.left = `${ev.clientX - r.left - size / 2}px`;
+      dot.style.top = `${ev.clientY - r.top - size / 2}px`;
+      btn.appendChild(dot);
+      setTimeout(() => dot.remove(), 450);
+    });
     $("chkAutoCheckUpdates").onchange = (e) => saveSettingsPatch({ auto_check_updates: e.target.checked });
     $("setLang").onchange = (e) => {
       saveSettingsPatch({ language: e.target.value });
@@ -2438,6 +2496,7 @@
           applyAppearance();
           renderAssocGrid();
           $("chkCloseToTray").checked = state.settings.close_to_tray !== false;
+          if ($("chkSyncEcoProfile")) $("chkSyncEcoProfile").checked = state.settings.sync_ecosystem_profile !== false;
           $("chkAutoCheckUpdates").checked = state.settings.auto_check_updates !== false;
           $("chkDefAutoStore").checked = state.settings.smart_auto_store !== false;
           $("chkDefSmartExt").checked = state.settings.smart_extract !== false;

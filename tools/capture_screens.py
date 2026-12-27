@@ -249,12 +249,48 @@ def main() -> None:
             except Exception:
                 browser = p.chromium.launch(headless=True)
 
-            # Pass 1: Standard 1400x860 @ 1x (README & Guide screenshots + DOM/date audit)
+            # Pass 1: Standard 1400x860 @ 1x (README & Guide screenshots + DOM/date/uniform-grid/console audit)
             page = browser.new_page(viewport={"width": 1400, "height": 860}, device_scale_factor=1)
+            runtime_errors: list[str] = []
+            page.on("pageerror", lambda err: runtime_errors.append(f"pageerror: {err}"))
+            page.on("response", lambda resp: runtime_errors.append(f"HTTP {resp.status}: {resp.url}") if resp.status >= 400 else None)
+            page.on("console", lambda msg: runtime_errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             page.wait_for_timeout(500)
             page.evaluate("window.__stormSeedDemo({ language: 'ru' })")
             page.wait_for_timeout(300)
+            # Verify STORM HYPER VELVET 3-line uniform auto-sizing icon grid on empty Explorer screen
+            grid_check = page.evaluate("""() => {
+                const g = document.getElementById('emptyActionGrid');
+                if (!g) return { ok: false, reason: 'missing emptyActionGrid' };
+                const tiles = Array.from(g.querySelectorAll('.hv-icon-tile'));
+                if (!tiles.length) return { ok: false, reason: 'no tiles' };
+                const rects = tiles.map(t => t.getBoundingClientRect());
+                const w0 = Math.round(rects[0].width), h0 = Math.round(rects[0].height);
+                const uniform = rects.every(r => Math.abs(Math.round(r.width) - w0) <= 2 && Math.abs(Math.round(r.height) - h0) <= 2);
+                const clipped = tiles.some(t => {
+                    const lbl = t.querySelector('.hv-icon-label');
+                    return lbl && lbl.scrollWidth > lbl.clientWidth + 1;
+                });
+                return { ok: uniform && !clipped && w0 > 60 && h0 > 40, uniform, clipped, w0, h0 };
+            }""")
+            if not grid_check.get("ok"):
+                audit_issues.append(f"[1400x860@1x] HYPER VELVET uniform icon grid check failed: {grid_check}")
+            # Verify zero sidebar nav-pill text clipping inside 204px HYPER COMPACT PRO sidebar
+            nav_clip = page.evaluate("""() => {
+                const sb = document.getElementById('sidebar');
+                if (!sb) return [];
+                const sr = sb.getBoundingClientRect();
+                const bad = [];
+                sb.querySelectorAll('.nav-pill').forEach(p => {
+                    if (p.scrollWidth > p.clientWidth + 1 || p.getBoundingClientRect().right > sr.right + 1) {
+                        bad.push(p.innerText.trim());
+                    }
+                });
+                return bad;
+            }""")
+            if nav_clip:
+                audit_issues.append(f"[1400x860@1x] Sidebar nav-pill clipping inside 204px sidebar: {nav_clip}")
             page.evaluate(f"window.__stormOpenArchive({json.dumps(str(demo_zip))})")
             page.wait_for_timeout(600)
             page.evaluate("""() => {
@@ -365,7 +401,31 @@ def main() -> None:
 
             # Full DOM/i18n/date/overflow audit at 1400x860@1x
             audit_issues.extend(run_dom_audit(page, "1400x860@1x", check_ru_dates=True))
+            if runtime_errors:
+                audit_issues.append(f"[1400x860@1x] Runtime JS/Console errors: {runtime_errors[:5]}")
             page.close()
+
+            # Pass 1b: Light DAY theme WCAG AA visual & overflow audit
+            page_day = browser.new_page(viewport={"width": 1400, "height": 860}, device_scale_factor=1)
+            page_day.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            page_day.wait_for_timeout(400)
+            page_day.evaluate("window.__stormSeedDemo({ language: 'ru' }); document.body.className = 'theme-day';")
+            page_day.wait_for_timeout(200)
+            page_day.evaluate(f"window.__stormOpenArchive({json.dumps(str(demo_zip))})")
+            page_day.wait_for_timeout(500)
+            page_day.screenshot(path=str(WORK / "qa_day_explorer.png"))
+            day_ok = page_day.evaluate("""() => {
+                const cs = getComputedStyle(document.body);
+                return {
+                    bg: cs.getPropertyValue('--bg').trim().toLowerCase(),
+                    text: cs.getPropertyValue('--text').trim().toLowerCase(),
+                    fw: cs.getPropertyValue('--f-width').trim(),
+                    icoViolet: cs.getPropertyValue('--ico-violet').trim().toLowerCase(),
+                };
+            }""")
+            if day_ok["text"] != "#0f172a" or day_ok["fw"] != "1px" or day_ok["icoViolet"] != "#6d28d9":
+                audit_issues.append(f"[DAY-theme] HYPER VELVET token mismatch: {day_ok}")
+            page_day.close()
 
             # Pass 2: Narrow High-DPI scenario (1150x760 @ 1.5x) reproducing user screenshot #2!
             page2 = browser.new_page(viewport={"width": 1150, "height": 760}, device_scale_factor=1.5)

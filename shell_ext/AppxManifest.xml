@@ -11,8 +11,8 @@
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
-  IgnorableNamespaces="uap uap2 uap3 rescap desktop desktop4 desktop5 uap10 com">
-  <Identity Name="STORM.Archivator.ShellExtension" Publisher="CN=STORM TEAM, O=STORM TEAM" ProcessorArchitecture="x64" Version="1.3.4.0" />
+  IgnorableNamespaces="uap uap2 uap3 rescap desktop desktop4 desktop5 desktop6 uap10 com">
+  <Identity Name="STORM.Archivator.ShellExtension" Publisher="CN=STORM TEAM, O=STORM TEAM" ProcessorArchitecture="x64" Version="1.3.6.0" />
   <Properties>
     <DisplayName>STORM ARCHIVATOR</DisplayName>
     <PublisherDisplayName>STORM TEAM</PublisherDisplayName>
@@ -22,7 +22,7 @@
     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
   </Properties>
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.18362.0" MaxVersionTested="10.0.26100.0" />
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
   <Resources>
     <Resource Language="EN-US" />
@@ -45,10 +45,10 @@
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
             <desktop5:ItemType Type="*">
-              <desktop5:Verb Id="ATopItemStormArchivator" Clsid="574f524d-4152-4348-8130-53544f524d31" />
+              <desktop5:Verb Id="ATopItemStormArchivatorFile" Clsid="574f524d-4152-4348-8130-53544f524d31" />
             </desktop5:ItemType>
             <desktop5:ItemType Type="Directory">
-              <desktop5:Verb Id="ATopItemStormArchivator" Clsid="574f524d-4152-4348-8130-53544f524d31" />
+              <desktop5:Verb Id="ATopItemStormArchivatorDir" Clsid="574f524d-4152-4348-8130-53544f524d31" />
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>

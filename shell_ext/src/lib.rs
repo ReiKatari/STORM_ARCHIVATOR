@@ -435,8 +435,8 @@ fn normalize_lang(raw: &str) -> Option<&'static str> {
     if l.starts_with("zh") {
         return Some("zh");
     }
-    let two = if l.len() >= 2 { &l[..2] } else { l.as_str() };
-    match two {
+    let two: String = l.chars().take(2).collect();
+    match two.as_str() {
         "de" => Some("de"),
         "en" => Some("en"),
         "es" => Some("es"),
@@ -565,6 +565,24 @@ fn stem_for_pack(path: &str) -> String {
     strip_archive_ext(p.file_name().and_then(|n| n.to_str()).unwrap_or("archive"))
 }
 
+fn stem_for_multi_pack(paths: &[String]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    if paths.len() == 1 {
+        return Some(truncate_label(&stem_for_pack(&paths[0]), 28));
+    }
+    let trimmed = paths[0].trim_end_matches(|c| c == '\\' || c == '/');
+    let p = if trimmed.ends_with(':') { Path::new(&paths[0]) } else { Path::new(trimmed) };
+    let parent_name = p
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    parent_name.map(|n| truncate_label(n, 28))
+}
+
 fn truncate_label(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
     if count <= max_chars {
@@ -639,9 +657,26 @@ fn launch_storm(flag: Option<&str>, paths: &[String]) -> Result<()> {
         cmd_line.push(' ');
         cmd_line.push_str(f);
     }
-    for p in paths {
-        cmd_line.push(' ');
-        cmd_line.push_str(&quote_win_arg(p));
+    let estimated_len: usize = paths.iter().map(|p| p.len() + 4).sum();
+    if paths.len() > 8 || cmd_line.len() + estimated_len > 4000 {
+        static SEQ: AtomicU32 = AtomicU32::new(1);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let list_path = std::env::temp_dir().join(format!("storm_shell_paths_{}__{}.txt", std::process::id(), seq));
+        let payload = paths.join("\r\n") + "\r\n";
+        if fs::write(&list_path, payload.as_bytes()).is_ok() {
+            cmd_line.push_str(" --paths-file ");
+            cmd_line.push_str(&quote_win_arg(&list_path.to_string_lossy()));
+        } else {
+            for p in paths {
+                cmd_line.push(' ');
+                cmd_line.push_str(&quote_win_arg(p));
+            }
+        }
+    } else {
+        for p in paths {
+            cmd_line.push(' ');
+            cmd_line.push_str(&quote_win_arg(p));
+        }
     }
     let exe_w = to_wide(&exe_str);
     let mut cmd_w = to_wide(&cmd_line);
@@ -699,6 +734,7 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
         } else {
             None
         };
+        let pack_stem = stem_for_multi_pack(&paths);
         let title = match self.kind {
             CmdKind::Open => lbl.open.to_string(),
             CmdKind::ExtractSmart => lbl.extract_smart.to_string(),
@@ -714,28 +750,28 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
             CmdKind::Test => lbl.test.to_string(),
             CmdKind::PackDialog => lbl.pack_dialog.to_string(),
             CmdKind::PackZip => {
-                if let Some(stem) = single_stem {
+                if let Some(stem) = pack_stem {
                     format!("{} \"{}.zip\"", lbl.pack_to_prefix, stem)
                 } else {
                     lbl.pack_zip.to_string()
                 }
             }
             CmdKind::PackRar => {
-                if let Some(stem) = single_stem {
+                if let Some(stem) = pack_stem {
                     format!("{} \"{}.rar\"", lbl.pack_to_prefix, stem)
                 } else {
                     lbl.pack_rar.to_string()
                 }
             }
             CmdKind::Pack7z => {
-                if let Some(stem) = single_stem {
+                if let Some(stem) = pack_stem {
                     format!("{} \"{}.7z\"", lbl.pack_to_prefix, stem)
                 } else {
                     lbl.pack_7z.to_string()
                 }
             }
             CmdKind::PackZst => {
-                if let Some(stem) = single_stem {
+                if let Some(stem) = pack_stem {
                     format!("{} \"{}.tar.zst\"", lbl.pack_to_prefix, stem)
                 } else {
                     lbl.pack_zst.to_string()

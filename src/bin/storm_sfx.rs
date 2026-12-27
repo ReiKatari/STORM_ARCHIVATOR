@@ -17,6 +17,17 @@ fn read_u64_le(b: &[u8], off: usize) -> u64 {
     ])
 }
 
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let trimmed = seg.trim_end_matches(|c| c == '.' || c == ' ');
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 fn safe_join(root: &Path, raw: &str) -> Option<PathBuf> {
     let cleaned = raw.replace('\\', "/");
     let mut out = root.to_path_buf();
@@ -24,10 +35,11 @@ fn safe_join(root: &Path, raw: &str) -> Option<PathBuf> {
         match comp {
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
-                if s.contains(':') || s.contains('\0') {
+                let sanitized = s.trim_end_matches(|c| c == '.' || c == ' ');
+                if sanitized.is_empty() || s.contains(':') || s.contains('\0') || is_windows_reserved_name(sanitized) {
                     return None;
                 }
-                out.push(seg);
+                out.push(sanitized);
             }
             Component::CurDir => {}
             _ => return None,
@@ -56,10 +68,11 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
     let mut cd_offset = read_u32_le(data, eocd + 16) as u64;
 
     if eocd >= 20 && &data[eocd - 20..eocd - 16] == b"PK\x06\x07" {
-        let e64 = read_u64_le(data, eocd - 12) as usize;
-        if e64 + 56 <= data.len() && &data[e64..e64 + 4] == b"PK\x06\x06" {
-            cd_size = read_u64_le(data, e64 + 40);
-            cd_offset = read_u64_le(data, e64 + 48);
+        if let Ok(e64) = usize::try_from(read_u64_le(data, eocd - 12)) {
+            if e64.checked_add(56).map(|end| end <= data.len()).unwrap_or(false) && &data[e64..e64 + 4] == b"PK\x06\x06" {
+                cd_size = read_u64_le(data, e64 + 40);
+                cd_offset = read_u64_le(data, e64 + 48);
+            }
         }
     }
 
@@ -130,56 +143,67 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
         if let Some(p) = target.parent() {
             let _ = fs::create_dir_all(p);
         }
-        let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target).map_err(|e| e.to_string())?);
-        let mut hasher = crc32fast::Hasher::new();
-        let mut written = 0u64;
-        let mut copy_checked = |reader: &mut dyn Read| -> Result<(), String> {
-            let mut buf = [0u8; 65536];
-            loop {
-                let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
+        let write_res: Result<(u64, u32), String> = (|| {
+            let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target).map_err(|e| e.to_string())?);
+            let mut hasher = crc32fast::Hasher::new();
+            let mut written = 0u64;
+            let mut copy_checked = |reader: &mut dyn Read| -> Result<(), String> {
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    written = written.saturating_add(n as u64);
+                    if written > uncomp_sz {
+                        return Err(format!("Decompressed size exceeds header for {name}"));
+                    }
+                    hasher.update(&buf[..n]);
+                    out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
                 }
-                written = written.saturating_add(n as u64);
-                if written > uncomp_sz {
-                    return Err(format!("Decompressed size exceeds header for {name}"));
+                Ok(())
+            };
+            match method {
+                0 => {
+                    if payload.len() as u64 != uncomp_sz {
+                        return Err(format!("Stored size mismatch for {name}"));
+                    }
+                    hasher.update(payload);
+                    out.write_all(payload).map_err(|e| e.to_string())?;
+                    written = payload.len() as u64;
                 }
-                hasher.update(&buf[..n]);
-                out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        };
-        match method {
-            0 => {
-                if payload.len() as u64 != uncomp_sz {
-                    return Err(format!("Stored size mismatch for {name}"));
+                8 => {
+                    let mut dec = flate2::read::DeflateDecoder::new(payload).take(uncomp_sz.saturating_add(1));
+                    copy_checked(&mut dec)?;
                 }
-                hasher.update(payload);
-                out.write_all(payload).map_err(|e| e.to_string())?;
-                written = payload.len() as u64;
+                93 => {
+                    let mut dec = zstd::stream::read::Decoder::new(payload)
+                        .map_err(|e| e.to_string())?
+                        .take(uncomp_sz.saturating_add(1));
+                    copy_checked(&mut dec)?;
+                }
+                other => return Err(format!("Unsupported SFX codec {other} for {name}")),
             }
-            8 => {
-                let mut dec = flate2::read::DeflateDecoder::new(payload).take(uncomp_sz.saturating_add(1));
-                copy_checked(&mut dec)?;
+            out.flush().map_err(|e| e.to_string())?;
+            if written != uncomp_sz {
+                return Err(format!("Size mismatch for {name}: expected {uncomp_sz}, got {written}"));
             }
-            93 => {
-                let mut dec = zstd::stream::read::Decoder::new(payload)
-                    .map_err(|e| e.to_string())?
-                    .take(uncomp_sz.saturating_add(1));
-                copy_checked(&mut dec)?;
+            let got_crc = hasher.finalize();
+            if got_crc != expected_crc {
+                return Err(format!("CRC32 mismatch for {name}: {got_crc:08X} != {expected_crc:08X}"));
             }
-            other => return Err(format!("Unsupported SFX codec {other} for {name}")),
+            Ok((written, got_crc))
+        })();
+        match write_res {
+            Ok((written, _)) => {
+                total_bytes += written;
+                files += 1;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&target);
+                return Err(e);
+            }
         }
-        out.flush().map_err(|e| e.to_string())?;
-        if written != uncomp_sz {
-            return Err(format!("Size mismatch for {name}: expected {uncomp_sz}, got {written}"));
-        }
-        let got_crc = hasher.finalize();
-        if got_crc != expected_crc {
-            return Err(format!("CRC32 mismatch for {name}: {got_crc:08X} != {expected_crc:08X}"));
-        }
-        total_bytes += written;
-        files += 1;
     }
     Ok((files, total_bytes))
 }

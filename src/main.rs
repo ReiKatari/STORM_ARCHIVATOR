@@ -25,9 +25,9 @@ use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, ResizeDirection, WindowBuilder};
 use tokio::sync::broadcast;
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -309,6 +309,39 @@ fn maybe_run_cli(args: &[String]) -> Option<i32> {
     }
 }
 
+fn expand_cli_paths(raw_args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut push_unique = |p: String| {
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+        }
+    };
+    let mut i = 0usize;
+    while i < raw_args.len() {
+        if raw_args[i] == "--paths-file" && i + 1 < raw_args.len() {
+            let list_path = Path::new(&raw_args[i + 1]);
+            if let Ok(content) = std::fs::read_to_string(list_path) {
+                let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+                for line in content.lines() {
+                    push_unique(line.to_string());
+                }
+            }
+            let _ = std::fs::remove_file(list_path);
+            i += 2;
+            continue;
+        }
+        push_unique(raw_args[i].clone());
+        i += 1;
+    }
+    out
+}
+
 fn parse_cli_action(args: &[String]) -> Option<(String, Vec<String>)> {
     if args.is_empty() {
         return None;
@@ -316,11 +349,168 @@ fn parse_cli_action(args: &[String]) -> Option<(String, Vec<String>)> {
     match args[0].as_str() {
         "--extract-here" | "--extract-smart" | "--extract-to-folder" | "--extract-prompt"
         | "--test" | "--pack-zip" | "--pack-rar" | "--pack-7z" | "--pack-zst" | "--pack-dialog" => {
-            Some((args[0].clone(), args[1..].to_vec()))
+            Some((args[0].clone(), expand_cli_paths(&args[1..])))
         }
-        other if Path::new(other).exists() => Some(("--open".to_string(), args.to_vec())),
+        "--paths-file" => {
+            let paths = expand_cli_paths(args);
+            if paths.is_empty() { None } else { Some(("--open".to_string(), paths)) }
+        }
+        other if Path::new(other).exists() => Some(("--open".to_string(), expand_cli_paths(args))),
         _ => None,
     }
+}
+
+fn is_coalesceable_shell_action(action: &str) -> bool {
+    matches!(
+        action,
+        "--pack-zip"
+            | "--pack-rar"
+            | "--pack-7z"
+            | "--pack-zst"
+            | "--pack-dialog"
+            | "--extract-here"
+            | "--extract-smart"
+            | "--extract-to-folder"
+            | "--extract-prompt"
+            | "--test"
+    )
+}
+
+fn fnv1a_64_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn normalize_parent_key(path: &str) -> String {
+    let trimmed = path.trim_end_matches(|c| c == '\\' || c == '/');
+    let p = if trimmed.ends_with(':') { Path::new(path) } else { Path::new(trimmed) };
+    p.parent()
+        .map(|d| d.to_string_lossy().trim_end_matches(|c| c == '\\' || c == '/').to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Coalesce simultaneous single-file launches from Windows classic context menu
+/// (where Explorer spawns one process per selected item) into a single multi-file batch.
+fn coalesce_shell_invocation_with_timings(
+    action: &str,
+    paths: Vec<String>,
+    idle_wait: Duration,
+    max_wait: Duration,
+) -> Option<Vec<String>> {
+    if paths.len() != 1 || !is_coalesceable_shell_action(action) {
+        return Some(paths);
+    }
+    if std::env::var_os("STORM_NO_SHELL_COALESCE").is_some() {
+        return Some(paths);
+    }
+
+    let parent_key = normalize_parent_key(&paths[0]);
+    let token = fnv1a_64_hex(&format!("{action}|{parent_key}"));
+    let mutex_name = to_wide(&format!("Local\\STORM_SHELL_COALESCE_{token}"));
+    let tmp_dir = std::env::temp_dir();
+    let batch_file = tmp_dir.join(format!("storm_shell_batch_{token}.txt"));
+    let open_file = tmp_dir.join(format!("storm_shell_batch_{token}.open"));
+
+    let h_mutex = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
+    if h_mutex.is_null() {
+        return Some(paths);
+    }
+
+    struct MutexHandle(*mut core::ffi::c_void);
+    impl Drop for MutexHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+    let _mh = MutexHandle(h_mutex);
+
+    let acquire = || -> bool {
+        let w = unsafe { WaitForSingleObject(h_mutex, 5000) };
+        w == WAIT_OBJECT_0 || w == WAIT_ABANDONED
+    };
+    let release = || {
+        unsafe { ReleaseMutex(h_mutex) };
+    };
+
+    if !acquire() {
+        return Some(paths);
+    }
+
+    let gate_active = std::fs::metadata(&open_file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|mt| mt.elapsed().ok())
+        .map(|age| age < Duration::from_secs(4))
+        .unwrap_or(false);
+
+    if gate_active {
+        // Follower process: append our path to the leader's batch and exit silently.
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&batch_file) {
+            use std::io::Write;
+            let _ = writeln!(f, "{}", paths[0]);
+            let _ = f.flush();
+        }
+        let _ = std::fs::write(&open_file, format!("{}", std::process::id()));
+        release();
+        return None;
+    }
+
+    // Leader process: initialize batch gate and wait briefly for sibling launches.
+    let _ = std::fs::write(&batch_file, format!("{}\n", paths[0]));
+    let _ = std::fs::write(&open_file, format!("{}", std::process::id()));
+    let mut last_len = std::fs::metadata(&batch_file).map(|m| m.len()).unwrap_or(0);
+    release();
+
+    let start = std::time::Instant::now();
+    let mut last_growth = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(25));
+        if acquire() {
+            let cur_len = std::fs::metadata(&batch_file).map(|m| m.len()).unwrap_or(last_len);
+            if cur_len > last_len {
+                last_len = cur_len;
+                last_growth = std::time::Instant::now();
+            }
+            let done = last_growth.elapsed() >= idle_wait || start.elapsed() >= max_wait;
+            if done {
+                let content = std::fs::read_to_string(&batch_file).unwrap_or_default();
+                let _ = std::fs::remove_file(&open_file);
+                let _ = std::fs::remove_file(&batch_file);
+                release();
+                let mut collected = Vec::new();
+                let mut seen = std::collections::HashSet::<String>::new();
+                for line in content.lines() {
+                    let t = line.trim();
+                    if !t.is_empty() && seen.insert(t.to_ascii_lowercase()) {
+                        collected.push(t.to_string());
+                    }
+                }
+                if collected.is_empty() {
+                    return Some(paths);
+                }
+                return Some(collected);
+            }
+            release();
+        } else if start.elapsed() >= max_wait {
+            break;
+        }
+    }
+    Some(paths)
+}
+
+fn coalesce_shell_invocation(action: &str, paths: Vec<String>) -> Option<Vec<String>> {
+    coalesce_shell_invocation_with_timings(
+        action,
+        paths,
+        Duration::from_millis(350),
+        Duration::from_millis(2500),
+    )
 }
 
 fn is_background_shell_action(action: &str) -> bool {
@@ -793,7 +983,13 @@ fn main() {
         std::process::exit(code);
     }
 
-    let init_action = parse_cli_action(&args);
+    let init_action = match parse_cli_action(&args) {
+        Some((act, paths)) => match coalesce_shell_invocation(&act, paths) {
+            Some(merged) if !merged.is_empty() => Some((act, merged)),
+            _ => return,
+        },
+        None => None,
+    };
     // If another instance is already running, hand off silently for background shell actions or bring window to front for interactive ones.
     if let Some((ref act, ref paths)) = init_action {
         if is_background_shell_action(act) {
@@ -1218,3 +1414,115 @@ fn main() {
         }
     });
 }
+
+#[cfg(test)]
+mod shell_multi_select_tests {
+    use super::*;
+
+    #[test]
+    fn expand_paths_file_reads_utf8_and_deduplicates() {
+        let dir = std::env::temp_dir().join(format!("storm_pf_test_{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list_file = dir.join("paths.txt");
+        let p1 = dir.join("файл_1.txt");
+        let p2 = dir.join("папка_данных");
+        std::fs::write(
+            &list_file,
+            format!("\u{feff}{}\r\n{}\r\n{}\r\n", p1.display(), p2.display(), p1.display()),
+        )
+        .unwrap();
+
+        let args = vec![
+            "--pack-zip".to_string(),
+            "--paths-file".to_string(),
+            list_file.to_string_lossy().to_string(),
+        ];
+        let parsed = parse_cli_action(&args).expect("parsed action");
+        assert_eq!(parsed.0, "--pack-zip");
+        assert_eq!(parsed.1.len(), 2);
+        assert_eq!(parsed.1[0], p1.to_string_lossy());
+        assert_eq!(parsed.1[1], p2.to_string_lossy());
+        assert!(!list_file.exists(), "temp paths file must be cleaned up");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_classic_shell_invocations_coalesce_into_single_archive_batch() {
+        let dir = std::env::temp_dir().join(format!("storm_coalesce_test_{}", rand::random::<u64>()));
+        std::fs::create_dir_all(dir.join("sub_folder")).unwrap();
+        let files: Vec<String> = (1..=5)
+            .map(|i| {
+                let p = dir.join(format!("file_{i}.txt"));
+                std::fs::write(&p, format!("hello {i}")).unwrap();
+                p.to_string_lossy().to_string()
+            })
+            .chain(std::iter::once(dir.join("sub_folder").to_string_lossy().to_string()))
+            .collect();
+
+        std::fs::write(dir.join("sub_folder").join("nested.txt"), "nested data").unwrap();
+
+        let barrier = Arc::new(std::sync::Barrier::new(files.len()));
+        let mut handles = Vec::new();
+        for f in files.clone() {
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                coalesce_shell_invocation_with_timings(
+                    "--pack-zip",
+                    vec![f],
+                    Duration::from_millis(180),
+                    Duration::from_millis(1500),
+                )
+            }));
+        }
+
+        let mut leaders = Vec::new();
+        let mut followers = 0usize;
+        for h in handles {
+            match h.join().unwrap() {
+                Some(batch) => leaders.push(batch),
+                None => followers += 1,
+            }
+        }
+
+        assert_eq!(leaders.len(), 1, "exactly one leader must win the batch");
+        assert_eq!(followers, files.len() - 1, "all sibling invocations must merge as followers");
+        let merged = &leaders[0];
+        assert_eq!(merged.len(), files.len(), "leader batch must contain every selected file and folder");
+
+        let settings = storm_archivator_core::models::AppSettings::default();
+        let expected_dir_name = dir.file_name().unwrap().to_string_lossy().to_string();
+        for (flag, ext) in [
+            ("--pack-zip", "zip"),
+            ("--pack-7z", "7z"),
+            ("--pack-rar", "rar"),
+            ("--pack-zst", "tar.zst"),
+        ] {
+            let (opts, parent, out_name) = build_shell_pack_options(flag, merged, &settings).unwrap();
+            assert!(!opts.separate_archives);
+            assert_eq!(opts.sources.len(), files.len());
+            assert_eq!(parent, dir);
+            assert_eq!(out_name, format!("{expected_dir_name}.{ext}"));
+
+            let out_sz = pack_archive(&opts, Arc::new(NoopProgress))
+                .unwrap_or_else(|e| panic!("pack multi-select {ext} failed: {e}"));
+            assert!(out_sz > 0, "{ext} output size must be > 0");
+            let listed = list_archive(Path::new(&opts.output_path), None, "")
+                .unwrap_or_else(|e| panic!("list packed {ext} failed: {e}"));
+            let names: Vec<String> = listed.entries.iter().map(|e| e.path.replace('\\', "/")).collect();
+            for i in 1..=5 {
+                assert!(
+                    names.iter().any(|n| n.ends_with(&format!("file_{i}.txt"))),
+                    "[{ext}] missing file_{i}.txt in single combined archive: {names:?}"
+                );
+            }
+            assert!(
+                names.iter().any(|n| n.ends_with("sub_folder/nested.txt")),
+                "[{ext}] missing nested folder file in single combined archive: {names:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+

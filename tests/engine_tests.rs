@@ -1432,3 +1432,143 @@ fn batch_convert_no_tmpdir_race() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn ecosystem_profile_roundtrip_and_sync() {
+    use storm_archivator_core::models::AppSettings;
+    use storm_archivator_core::storage;
+
+    let base = make_temp_dir("eco_profile_sync");
+    let eco_path = base.join("ecosystem_profile.json");
+    // Seed sibling app extra keys to verify non-destructive JSON merge
+    fs::write(
+        &eco_path,
+        r##"{"theme":"storm","accent":"#06B6D4","font":"Manrope","language":"de","scale":"125","sibling_custom_key":"keep_me"}"##,
+    )
+    .unwrap();
+
+    let prof = storage::read_ecosystem_profile_at(&eco_path).expect("Should parse ecosystem profile");
+    let mut s = AppSettings::default();
+    assert!(storage::apply_ecosystem_profile(&mut s, &prof));
+    assert_eq!(s.theme, "storm");
+    assert_eq!(s.accent, "#06B6D4");
+    assert_eq!(s.font, "Manrope");
+    assert_eq!(s.language, "de");
+    assert_eq!(s.scale, "125");
+    assert!((s.ui_scale - 1.25).abs() < 0.01);
+
+    // Write back updated theme and ensure sibling key is preserved
+    s.theme = "day".to_string();
+    storage::write_ecosystem_profile_at(&eco_path, &s).expect("Atomic ecosystem profile write failed");
+    let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&eco_path).unwrap()).unwrap();
+    assert_eq!(raw["theme"], "day");
+    assert_eq!(raw["sibling_custom_key"], "keep_me");
+    assert_eq!(raw["updated_by"], "STORM ARCHIVATOR");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn asar_deep_nesting_and_overflow_safe() {
+    let base = make_temp_dir("asar_hardening");
+    let p = base.join("deep.asar");
+
+    // Build ASAR with 140 nested directories (exceeds MAX_ASAR_DEPTH=128)
+    let mut json_str = String::from(r#"{"files":{"leaf":{"size":1,"offset":"0"}}}"#);
+    for i in 0..140 {
+        json_str = format!(r#"{{"files":{{"d{i}":{json_str}}}}}"#);
+    }
+    let jb = json_str.as_bytes();
+    let pad = (4 - (jb.len() % 4)) % 4;
+    let hdr_sz = (jb.len() + pad + 8) as u32;
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&4u32.to_le_bytes());
+    buf.extend_from_slice(&hdr_sz.to_le_bytes());
+    buf.extend_from_slice(&((jb.len() + pad + 4) as u32).to_le_bytes());
+    buf.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+    buf.extend_from_slice(jb);
+    buf.extend(std::iter::repeat_n(0u8, pad));
+    fs::write(&p, &buf).unwrap();
+
+    let err = list_archive(&p, None, "").expect_err("Deeply nested ASAR must return Err, not stack overflow");
+    let es = err.to_string();
+    assert!(es.contains("depth") || es.contains("recursion"), "Unexpected error: {es}");
+
+    // Build ASAR with u64::MAX offset to verify checked_add bounds check
+    let p2 = base.join("overflow.asar");
+    let jb2 = br#"{"files":{"evil.bin":{"size":10,"offset":"18446744073709551615"}}}"#;
+    let pad2 = (4 - (jb2.len() % 4)) % 4;
+    let hdr_sz2 = (jb2.len() + pad2 + 8) as u32;
+    let mut buf2 = Vec::new();
+    buf2.extend_from_slice(&4u32.to_le_bytes());
+    buf2.extend_from_slice(&hdr_sz2.to_le_bytes());
+    buf2.extend_from_slice(&((jb2.len() + pad2 + 4) as u32).to_le_bytes());
+    buf2.extend_from_slice(&(jb2.len() as u32).to_le_bytes());
+    buf2.extend_from_slice(jb2);
+    buf2.extend(std::iter::repeat_n(0u8, pad2));
+    fs::write(&p2, &buf2).unwrap();
+
+    let res = extract_archive(&default_extract(&p2, &base.join("out_ov")), Arc::new(NoopProgress));
+    assert!(res.is_err(), "Overflowing ASAR offset must return Err cleanly");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn arj_stored_crc32_verification_and_streaming() {
+    let base = make_temp_dir("arj_crc");
+    let arj_path = base.join("stored.arj");
+
+    fn build_arj_block(hdr_body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x60, 0xEA]);
+        out.extend_from_slice(&(hdr_body.len() as u16).to_le_bytes());
+        out.extend_from_slice(hdr_body);
+        out.extend_from_slice(&crc32fast::hash(hdr_body).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // no extended header
+        out
+    }
+
+    // Main archive header (30-byte basic + name + comment)
+    let mut main_hdr = vec![0u8; 30];
+    main_hdr[0] = 30;
+    main_hdr.extend_from_slice(b"stored.arj\0\0");
+
+    let payload = b"STORM_ARJ_STREAMING_CRC32_OK_PAYLOAD_1234567890";
+    let good_crc = crc32fast::hash(payload);
+
+    let mut file_hdr = vec![0u8; 30];
+    file_hdr[0] = 30;
+    file_hdr[5] = 0; // method = Stored
+    file_hdr[12..16].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    file_hdr[16..20].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    file_hdr[20..24].copy_from_slice(&good_crc.to_le_bytes());
+    file_hdr.extend_from_slice(b"hello.txt\0\0");
+
+    let mut arj = Vec::new();
+    arj.extend_from_slice(&build_arj_block(&main_hdr));
+    arj.extend_from_slice(&build_arj_block(&file_hdr));
+    arj.extend_from_slice(payload);
+    arj.extend_from_slice(&[0x60, 0xEA, 0x00, 0x00]); // end of archive
+    fs::write(&arj_path, &arj).unwrap();
+
+    let ext_ok = base.join("ext_ok");
+    extract_archive(&default_extract(&arj_path, &ext_ok), Arc::new(NoopProgress)).unwrap();
+    assert_eq!(fs::read(ext_ok.join("hello.txt")).unwrap(), payload);
+
+    // Corrupt 1 byte of payload -> CRC32 verification must fail and delete partial file
+    let bad_arj = base.join("corrupt.arj");
+    let mut bad = arj.clone();
+    let idx = bad.windows(payload.len()).position(|w| w == payload).unwrap();
+    bad[idx + 3] ^= 0x55;
+    fs::write(&bad_arj, &bad).unwrap();
+
+    let ext_bad = base.join("ext_bad");
+    assert!(
+        extract_archive(&default_extract(&bad_arj, &ext_bad), Arc::new(NoopProgress)).is_err(),
+        "Corrupted ARJ stored entry must fail CRC32 check!"
+    );
+    assert!(!ext_bad.join("hello.txt").exists(), "Corrupt partial file must be cleaned up");
+
+    let _ = fs::remove_dir_all(&base);
+}

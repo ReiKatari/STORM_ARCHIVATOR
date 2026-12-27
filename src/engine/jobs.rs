@@ -421,10 +421,17 @@ impl JobManager {
         let job_id = id.clone();
 
         std::thread::spawn(move || {
+            struct GateGuard(Arc<QueueGate>);
+            impl Drop for GateGuard {
+                fn drop(&mut self) {
+                    self.0.release();
+                }
+            }
             if !mgr.gate.acquire(&ctrl) {
                 mgr.finalize_job(&job_id, JobStatus::Cancelled, 0, 0, "Cancelled".to_string());
                 return;
             }
+            let _gate_guard = GateGuard(mgr.gate.clone());
             mgr.update_status(&job_id, JobStatus::Running, "");
             let start = Instant::now();
             let sink = Arc::new(SinkAdapter {
@@ -446,10 +453,20 @@ impl JobManager {
                     let mut err_msg = String::new();
                     let mut st = JobStatus::Completed;
                     if opts.verify_after_pack && !opts.sfx {
-                        if let Ok((_c, errs)) = test_archive(std::path::Path::new(&opts.output_path), &opts.password, opts.profile, Arc::new(crate::engine::zip_fast::NoopProgress)) {
-                            if !errs.is_empty() {
+                        match test_archive(
+                            std::path::Path::new(&opts.output_path),
+                            &opts.password,
+                            opts.profile,
+                            Arc::new(crate::engine::zip_fast::NoopProgress),
+                        ) {
+                            Ok((_c, errs)) if errs.is_empty() => {}
+                            Ok((_c, errs)) => {
                                 st = JobStatus::Failed;
                                 err_msg = errs.join("; ");
+                            }
+                            Err(e) => {
+                                st = JobStatus::Failed;
+                                err_msg = format!("Post-pack verification failed: {e}");
                             }
                         }
                     }
@@ -470,7 +487,6 @@ impl JobManager {
                     mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
                 }
             }
-            mgr.gate.release();
         });
         id
     }
@@ -486,10 +502,17 @@ impl JobManager {
         let job_id = id.clone();
 
         std::thread::spawn(move || {
+            struct GateGuard(Arc<QueueGate>);
+            impl Drop for GateGuard {
+                fn drop(&mut self) {
+                    self.0.release();
+                }
+            }
             if !mgr.gate.acquire(&ctrl) {
                 mgr.finalize_job(&job_id, JobStatus::Cancelled, 0, 0, "Cancelled".to_string());
                 return;
             }
+            let _gate_guard = GateGuard(mgr.gate.clone());
             mgr.update_status(&job_id, JobStatus::Running, "");
             let start = Instant::now();
             let sink = Arc::new(SinkAdapter {
@@ -508,7 +531,6 @@ impl JobManager {
                     mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
                 }
             }
-            mgr.gate.release();
         });
         id
     }
@@ -540,10 +562,17 @@ impl JobManager {
             }
             let _guard = TempGuard(tmp_dir);
 
+            struct GateGuard(Arc<QueueGate>);
+            impl Drop for GateGuard {
+                fn drop(&mut self) {
+                    self.0.release();
+                }
+            }
             if !mgr.gate.acquire(&ctrl) {
                 mgr.finalize_job(&job_id, JobStatus::Cancelled, 0, 0, "Cancelled".to_string());
                 return;
             }
+            let _gate_guard = GateGuard(mgr.gate.clone());
             mgr.update_status(&job_id, JobStatus::Running, "");
             let start = Instant::now();
             let sink = Arc::new(SinkAdapter {
@@ -570,7 +599,6 @@ impl JobManager {
                     mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
                 }
             }
-            mgr.gate.release();
         });
         id
     }
@@ -586,10 +614,17 @@ impl JobManager {
         let job_id = id.clone();
 
         std::thread::spawn(move || {
+            struct GateGuard(Arc<QueueGate>);
+            impl Drop for GateGuard {
+                fn drop(&mut self) {
+                    self.0.release();
+                }
+            }
             if !mgr.gate.acquire(&ctrl) {
                 mgr.finalize_job(&job_id, JobStatus::Cancelled, 0, 0, "Cancelled".to_string());
                 return;
             }
+            let _gate_guard = GateGuard(mgr.gate.clone());
             mgr.update_status(&job_id, JobStatus::Running, "");
             let start = Instant::now();
             let sink = Arc::new(SinkAdapter {
@@ -612,7 +647,6 @@ impl JobManager {
                     mgr.finalize_job(&job_id, JobStatus::Failed, 0, start.elapsed().as_millis() as u64, e.to_string());
                 }
             }
-            mgr.gate.release();
         });
         id
     }

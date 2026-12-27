@@ -221,7 +221,8 @@
     _stormRunner: null,
 
     syncStormCanvas() {
-      const active = document.body.classList.contains("theme-storm");
+      const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const active = !reduced && document.body.classList.contains("theme-storm") && !document.hidden;
       if (active && !this._stormRafId && this._stormRunner) {
         this._stormRafId = requestAnimationFrame(this._stormRunner);
       } else if (!active && this._stormRafId) {
@@ -242,7 +243,8 @@
       }));
       const self = this;
       function frame() {
-        if (!document.body.classList.contains("theme-storm")) {
+        const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (reduced || !document.body.classList.contains("theme-storm") || document.hidden) {
           self._stormRafId = null;
           return;
         }

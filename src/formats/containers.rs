@@ -15,14 +15,24 @@ const BUF_SZ: usize = 2 * 1024 * 1024;
 // =====================================================================
 // Electron ASAR (.asar) - Native Read, Extract & Pack!
 // =====================================================================
-fn collect_asar_nodes(obj: &Map<String, Value>, prefix: &str, out: &mut Vec<(String, bool, u64, u64)>) {
-    let Some(files) = obj.get("files").and_then(|v| v.as_object()) else { return };
+const MAX_ASAR_DEPTH: usize = 128;
+
+fn collect_asar_nodes(
+    obj: &Map<String, Value>,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<(String, bool, u64, u64)>,
+) -> Result<()> {
+    if depth > MAX_ASAR_DEPTH {
+        return Err(anyhow!("ASAR directory nesting exceeds maximum depth ({MAX_ASAR_DEPTH})"));
+    }
+    let Some(files) = obj.get("files").and_then(|v| v.as_object()) else { return Ok(()) };
     for (name, val) in files {
         let full = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         if val.get("files").is_some() {
             out.push((full.clone(), true, 0, 0));
             if let Some(sub) = val.as_object() {
-                collect_asar_nodes(sub, &full, out);
+                collect_asar_nodes(sub, &full, depth + 1, out)?;
             }
         } else {
             let size = val.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -33,6 +43,7 @@ fn collect_asar_nodes(obj: &Map<String, Value>, prefix: &str, out: &mut Vec<(Str
             out.push((full, false, offset, size));
         }
     }
+    Ok(())
 }
 
 fn parse_asar_header(path: &Path) -> Result<(u64, Vec<(String, bool, u64, u64)>)> {
@@ -50,8 +61,8 @@ fn parse_asar_header(path: &Path) -> Result<(u64, Vec<(String, bool, u64, u64)>)
     let root: Value = serde_json::from_slice(&json_buf)?;
     let obj = root.as_object().ok_or_else(|| anyhow!("Invalid ASAR JSON root"))?;
     let mut nodes = Vec::new();
-    collect_asar_nodes(obj, "", &mut nodes);
-    Ok((8 + hdr_sz, nodes))
+    collect_asar_nodes(obj, "", 0, &mut nodes)?;
+    Ok((8u64.saturating_add(hdr_sz), nodes))
 }
 
 pub fn list_asar(path: &Path) -> Result<ArchiveInfo> {
@@ -116,6 +127,7 @@ pub fn extract_asar(path: &Path, dest: &Path) -> Result<(usize, u64)> {
     let (data_base, nodes) = parse_asar_header(path)?;
     fs::create_dir_all(dest)?;
     let mut f = File::open(path)?;
+    let file_len = f.metadata()?.len();
     let mut files = 0usize;
     let mut bytes = 0u64;
     for (p, is_dir, off, sz) in nodes {
@@ -123,8 +135,17 @@ pub fn extract_asar(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         if is_dir {
             let _ = fs::create_dir_all(&target);
         } else {
+            let start = data_base
+                .checked_add(off)
+                .ok_or_else(|| anyhow!("ASAR entry offset overflow for {p}"))?;
+            let end = start
+                .checked_add(sz)
+                .ok_or_else(|| anyhow!("ASAR entry end overflow for {p}"))?;
+            if end > file_len {
+                return Err(anyhow!("ASAR entry {p} exceeds archive bounds"));
+            }
             if let Some(parent) = target.parent() { fs::create_dir_all(parent)?; }
-            f.seek(SeekFrom::Start(data_base + off))?;
+            f.seek(SeekFrom::Start(start))?;
             let mut limited = (&mut f).take(sz);
             let mut out = BufWriter::with_capacity(BUF_SZ, File::create(&target)?);
             bytes += std::io::copy(&mut limited, &mut out)?;

@@ -262,6 +262,24 @@ def check_canonical_ui_rules() -> list[str]:
             issues.append(f"Russian guide_title must not use 'Руководство': {d.get('ru_title')!r}")
     return issues
 
+def check_design_parity() -> list[str]:
+    cli = Path(r"F:\STORM TEAM\tools\storm_team_cli.py")
+    if not cli.exists():
+        return []
+    import subprocess
+    res = subprocess.run(
+        [sys.executable, str(cli), "audit-design", "--projects", str(ROOT), "--strict"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="ignore",
+    )
+    if res.returncode != 0:
+        msg = (res.stdout + "\n" + res.stderr).strip().splitlines()
+        return [f"STORM HYPER VELVET 2.0.0 design parity DRIFT: {' | '.join(msg[-4:])}"]
+    return []
+
+
 def check_installer_standard() -> list[str]:
     std_dir = Path(r"F:\STORM STANDARTS\STORM UI\04_tests")
     if not (std_dir / "test_storm_installer_standard.py").exists():
@@ -284,12 +302,13 @@ def main() -> None:
     issues.extend(check_legal_files())
     issues.extend(check_canonical_ui_rules())
     issues.extend(check_all_i18n_literals_and_law61_62())
+    issues.extend(check_design_parity())
     issues.extend(check_installer_standard())
     if issues:
         for i in issues:
             print("[FAIL]", i)
         sys.exit(1)
-    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK, EN themes, canonical Guide, 11 fonts, Preview, .ss-portal & Installer standard OK.")
+    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK, STORM HYPER VELVET 2.0.0 0 DRIFT, EN themes, canonical Guide, 11 fonts, Preview, .ss-portal & Installer standard OK.")
 
 
 if __name__ == "__main__":

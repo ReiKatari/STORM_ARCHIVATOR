@@ -294,6 +294,26 @@ pub struct AppSettings {
     pub window_h: Option<u32>,
     #[serde(default)]
     pub window_maximized: bool,
+    #[serde(default = "default_true")]
+    pub sync_ecosystem_profile: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EcosystemProfile {
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub accent: Option<String>,
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub scale: Option<String>,
+    #[serde(default)]
+    pub updated_by: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -333,6 +353,7 @@ impl Default for AppSettings {
             window_w: None,
             window_h: None,
             window_maximized: false,
+            sync_ecosystem_profile: true,
         }
     }
 }

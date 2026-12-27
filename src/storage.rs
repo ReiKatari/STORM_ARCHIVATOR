@@ -230,12 +230,138 @@ pub fn save_settings_in_dir(dir: &Path, settings: &AppSettings) -> std::io::Resu
     Ok(())
 }
 
+pub fn ecosystem_profile_path() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("STORM").join("ecosystem_profile.json");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".config").join("STORM").join("ecosystem_profile.json");
+    }
+    data_dir().join("ecosystem_profile.json")
+}
+
+pub fn read_ecosystem_profile_at(path: &Path) -> Option<crate::models::EcosystemProfile> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<crate::models::EcosystemProfile>(&raw).ok()
+}
+
+pub fn write_ecosystem_profile_at(path: &Path, settings: &AppSettings) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // Merge with existing JSON so extra fields from sibling STORM apps (proxy, a11y, dirs) are preserved!
+    let mut obj = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert("theme".to_string(), serde_json::json!(settings.theme));
+    obj.insert("accent".to_string(), serde_json::json!(settings.accent));
+    obj.insert("font".to_string(), serde_json::json!(settings.font));
+    obj.insert("language".to_string(), serde_json::json!(settings.language));
+    obj.insert("scale".to_string(), serde_json::json!(settings.scale));
+    obj.insert("updated_by".to_string(), serde_json::json!("STORM ARCHIVATOR"));
+    obj.insert("updated_at".to_string(), serde_json::json!(chrono::Utc::now().to_rfc3339()));
+
+    let json = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+        .map_err(|e| std::io::Error::other(format!("Failed to serialize ecosystem profile: {e}")))?;
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), rand::random::<u32>()));
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{ReplaceFileW, REPLACEFILE_IGNORE_MERGE_ERRORS};
+        if path.exists() {
+            let p_w: Vec<u16> = OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
+            let tmp_w: Vec<u16> = OsStr::new(&tmp).encode_wide().chain(std::iter::once(0)).collect();
+            let ok = unsafe {
+                ReplaceFileW(
+                    p_w.as_ptr(),
+                    tmp_w.as_ptr(),
+                    std::ptr::null(),
+                    REPLACEFILE_IGNORE_MERGE_ERRORS,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
+        }
+    }
+    if fs::rename(&tmp, path).is_err() {
+        fs::copy(&tmp, path)?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+pub fn apply_ecosystem_profile(settings: &mut AppSettings, profile: &crate::models::EcosystemProfile) -> bool {
+    const VALID_THEMES: &[&str] = &[
+        "midnight", "night", "dark", "day", "fantasy", "cyberpunk", "warhammer", "elemental", "storm",
+    ];
+    let mut changed = false;
+    if let Some(th) = profile.theme.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+        if VALID_THEMES.contains(&th.as_str()) && settings.theme != th {
+            settings.theme = th;
+            changed = true;
+        }
+    }
+    if let Some(acc) = profile.accent.as_deref().map(str::trim) {
+        if acc.len() == 7 && acc.starts_with('#') && acc[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+            let norm = acc.to_ascii_uppercase();
+            if settings.accent.to_ascii_uppercase() != norm {
+                settings.accent = norm;
+                changed = true;
+            }
+        }
+    }
+    if let Some(f) = profile.font.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let nf = normalize_font_name(f);
+        if settings.font != nf {
+            settings.font = nf;
+            settings.font_default_v2_migrated = true;
+            changed = true;
+        }
+    }
+    if let Some(lang) = profile.language.as_deref().and_then(normalize_language_code) {
+        if settings.language != lang {
+            settings.language = lang.to_string();
+            changed = true;
+        }
+    }
+    if let Some(sc) = profile.scale.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let factor = scale_str_to_factor(sc);
+        if settings.scale != sc || (settings.ui_scale - factor).abs() > 0.001 {
+            settings.scale = if sc.eq_ignore_ascii_case("auto") { "auto".to_string() } else { sc.to_string() };
+            settings.ui_scale = factor;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn load_settings() -> AppSettings {
-    load_settings_in_dir(&data_dir())
+    let mut s = load_settings_in_dir(&data_dir());
+    if s.sync_ecosystem_profile {
+        if let Some(prof) = read_ecosystem_profile_at(&ecosystem_profile_path()) {
+            let _ = apply_ecosystem_profile(&mut s, &prof);
+        }
+    }
+    s
 }
 
 pub fn save_settings(settings: &AppSettings) -> std::io::Result<()> {
-    save_settings_in_dir(&data_dir(), settings)
+    save_settings_in_dir(&data_dir(), settings)?;
+    if settings.sync_ecosystem_profile {
+        let _ = write_ecosystem_profile_at(&ecosystem_profile_path(), settings);
+    }
+    Ok(())
 }
 
 pub fn export_safe_backup_json(settings: &AppSettings) -> serde_json::Value {

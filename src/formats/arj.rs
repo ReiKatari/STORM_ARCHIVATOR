@@ -153,11 +153,23 @@ pub fn extract_arj(path: &Path, dest: &Path) -> Result<(usize, u64)> {
             if let Some(target) = safe_join_extract(dest, &e.name) {
                 if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
                 f.seek(SeekFrom::Start(e.data_offset))?;
-                let mut buf = vec![0u8; e.comp_size as usize];
-                f.read_exact(&mut buf)?;
+                let mut hasher = crc32fast::Hasher::new();
                 let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
-                out.write_all(&buf)?;
+                let mut remaining = e.comp_size as u64;
+                let mut buf = [0u8; 65536];
+                while remaining > 0 {
+                    let take = (remaining as usize).min(buf.len());
+                    f.read_exact(&mut buf[..take])?;
+                    hasher.update(&buf[..take]);
+                    out.write_all(&buf[..take])?;
+                    remaining -= take as u64;
+                }
                 out.flush()?;
+                let got_crc = hasher.finalize();
+                if e.crc32 != 0 && got_crc != e.crc32 {
+                    let _ = fs::remove_file(&target);
+                    return Err(anyhow!("ARJ CRC32 mismatch for {}: {:08X} != {:08X}", e.name, got_crc, e.crc32));
+                }
                 files += 1;
                 bytes += e.comp_size as u64;
             }
