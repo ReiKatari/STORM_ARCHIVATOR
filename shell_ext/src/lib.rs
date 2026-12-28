@@ -37,12 +37,13 @@ static DLL_HMODULE: AtomicIsize = AtomicIsize::new(0);
 static LIVE_OBJECTS: AtomicIsize = AtomicIsize::new(0);
 static LANG_CACHE: Mutex<Option<(Instant, &'static str)>> = Mutex::new(None);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CmdKind {
     Open,
     ExtractSmart,
     ExtractHere,
     ExtractToFolder,
+    ExtractEach,
     ExtractPrompt,
     Test,
     Separator,
@@ -52,6 +53,22 @@ enum CmdKind {
     Pack7z,
     PackZst,
 }
+
+const ALL_CMD_KINDS: [CmdKind; 13] = [
+    CmdKind::Open,
+    CmdKind::ExtractSmart,
+    CmdKind::ExtractHere,
+    CmdKind::ExtractToFolder,
+    CmdKind::ExtractEach,
+    CmdKind::ExtractPrompt,
+    CmdKind::Test,
+    CmdKind::Separator,
+    CmdKind::PackDialog,
+    CmdKind::PackZip,
+    CmdKind::PackRar,
+    CmdKind::Pack7z,
+    CmdKind::PackZst,
+];
 
 impl CmdKind {
     fn canonical_guid(self) -> GUID {
@@ -68,6 +85,7 @@ impl CmdKind {
             CmdKind::Pack7z => 0x0A,
             CmdKind::PackZst => 0x0B,
             CmdKind::PackRar => 0x0C,
+            CmdKind::ExtractEach => 0x0D,
         };
         GUID::from_u128(0x574f524d_4152_4348_8130_53544f524e00 | low)
     }
@@ -79,6 +97,7 @@ impl CmdKind {
                 | CmdKind::ExtractSmart
                 | CmdKind::ExtractHere
                 | CmdKind::ExtractToFolder
+                | CmdKind::ExtractEach
                 | CmdKind::ExtractPrompt
                 | CmdKind::Test
                 | CmdKind::Separator
@@ -91,6 +110,7 @@ struct Labels {
     extract_smart: &'static str,
     extract_here: &'static str,
     extract_to_folder: &'static str,
+    extract_each: &'static str,
     extract_prompt: &'static str,
     test: &'static str,
     pack_dialog: &'static str,
@@ -109,6 +129,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "Умная распаковка",
             extract_here: "Распаковать здесь",
             extract_to_folder: "Распаковать в папку",
+            extract_each: "Распаковать каждый архив в свою папку",
             extract_prompt: "Распаковать файлы...",
             test: "Проверить архив",
             pack_dialog: "Добавить в архив...",
@@ -124,6 +145,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "Розумне розпакування",
             extract_here: "Розпакувати тут",
             extract_to_folder: "Розпакувати в папку",
+            extract_each: "Розпакувати кожен архів у власну папку",
             extract_prompt: "Розпакувати файли...",
             test: "Перевірити архів",
             pack_dialog: "Додати в архів...",
@@ -139,6 +161,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "Разумная распакоўка",
             extract_here: "Распакаваць тут",
             extract_to_folder: "Распакаваць у папку",
+            extract_each: "Распакаваць кожны архіў у асобную папку",
             extract_prompt: "Распакаваць файлы...",
             test: "Праверыць архіў",
             pack_dialog: "Дадаць у архіў...",
@@ -150,13 +173,14 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_to_prefix: "Распакаваць у",
         },
         "de" => Labels {
-            open: "In STORM ARCHIVATOR oeffnen",
+            open: "In STORM ARCHIVATOR öffnen",
             extract_smart: "Smart entpacken",
             extract_here: "Hier entpacken",
             extract_to_folder: "In Ordner entpacken",
+            extract_each: "Jedes Archiv in eigenen Ordner entpacken",
             extract_prompt: "Entpacken nach...",
             test: "Archiv testen",
-            pack_dialog: "Zu Archiv hinzufuegen...",
+            pack_dialog: "Zu Archiv hinzufügen...",
             pack_zip: "In .zip packen (Turbo)",
             pack_rar: "In .rar packen",
             pack_7z: "In .7z packen",
@@ -169,9 +193,10 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "Extraction intelligente",
             extract_here: "Extraire ici",
             extract_to_folder: "Extraire dans un dossier",
+            extract_each: "Extraire chaque archive dans son propre dossier",
             extract_prompt: "Extraire vers...",
             test: "Tester l'archive",
-            pack_dialog: "Ajouter a l'archive...",
+            pack_dialog: "Ajouter à l'archive...",
             pack_zip: "Compresser en .zip (Turbo)",
             pack_rar: "Compresser en .rar",
             pack_7z: "Compresser en .7z",
@@ -181,12 +206,13 @@ fn labels_for_lang(lang: &str) -> Labels {
         },
         "es" => Labels {
             open: "Abrir en STORM ARCHIVATOR",
-            extract_smart: "Extraccion inteligente",
-            extract_here: "Extraer aqui",
+            extract_smart: "Extracción inteligente",
+            extract_here: "Extraer aquí",
             extract_to_folder: "Extraer en carpeta",
+            extract_each: "Extraer cada archivo en su propia carpeta",
             extract_prompt: "Extraer ficheros...",
             test: "Comprobar archivo",
-            pack_dialog: "Anadir al archivo...",
+            pack_dialog: "Añadir al archivo...",
             pack_zip: "Comprimir en .zip (Turbo)",
             pack_rar: "Comprimir en .rar",
             pack_7z: "Comprimir en .7z",
@@ -199,6 +225,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "Estrazione intelligente",
             extract_here: "Estrai qui",
             extract_to_folder: "Estrai in cartella",
+            extract_each: "Estrai ogni archivio nella propria cartella",
             extract_prompt: "Estrai in...",
             test: "Verifica archivio",
             pack_dialog: "Aggiungi all'archivio...",
@@ -211,9 +238,10 @@ fn labels_for_lang(lang: &str) -> Labels {
         },
         "pt-BR" => Labels {
             open: "Abrir no STORM ARCHIVATOR",
-            extract_smart: "Extracao inteligente",
+            extract_smart: "Extração inteligente",
             extract_here: "Extrair aqui",
             extract_to_folder: "Extrair para pasta",
+            extract_each: "Extrair cada arquivo em sua própria pasta",
             extract_prompt: "Extrair arquivos...",
             test: "Testar arquivo",
             pack_dialog: "Adicionar ao arquivo...",
@@ -225,25 +253,27 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_to_prefix: "Extrair para",
         },
         "vi" => Labels {
-            open: "Mo bang STORM ARCHIVATOR",
-            extract_smart: "Giai nen thong minh",
-            extract_here: "Giai nen tai day",
-            extract_to_folder: "Giai nen vao thu muc",
-            extract_prompt: "Giai nen toi...",
-            test: "Kiem tra tep nen",
-            pack_dialog: "Them vao tep nen...",
-            pack_zip: "Nen thanh .zip (Turbo)",
-            pack_rar: "Nen thanh .rar",
-            pack_7z: "Nen thanh .7z",
-            pack_zst: "Nen thanh .tar.zst",
-            pack_to_prefix: "Nen thanh",
-            extract_to_prefix: "Giai nen vao",
+            open: "Mở bằng STORM ARCHIVATOR",
+            extract_smart: "Giải nén thông minh",
+            extract_here: "Giải nén tại đây",
+            extract_to_folder: "Giải nén vào thư mục",
+            extract_each: "Giải nén mỗi tệp nén vào thư mục riêng",
+            extract_prompt: "Giải nén tới...",
+            test: "Kiểm tra tệp nén",
+            pack_dialog: "Thêm vào tệp nén...",
+            pack_zip: "Nén thành .zip (Turbo)",
+            pack_rar: "Nén thành .rar",
+            pack_7z: "Nén thành .7z",
+            pack_zst: "Nén thành .tar.zst",
+            pack_to_prefix: "Nén thành",
+            extract_to_prefix: "Giải nén vào",
         },
         "ar" => Labels {
             open: "فتح في STORM ARCHIVATOR",
             extract_smart: "استخراج ذكي",
             extract_here: "استخراج هنا",
             extract_to_folder: "استخراج إلى مجلد",
+            extract_each: "استخراج كل أرشيف إلى مجلده الخاص",
             extract_prompt: "استخراج الملفات...",
             test: "فحص الأرشيف",
             pack_dialog: "إضافة إلى أرشيف...",
@@ -259,6 +289,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "اسمارٹ ایکسٹریکٹ",
             extract_here: "یہاں نکالیں",
             extract_to_folder: "فولڈر میں نکالیں",
+            extract_each: "ہر آرکائیو کو الگ فولڈر میں نکالیں",
             extract_prompt: "فائلیں نکالیں...",
             test: "آرکائیو جانچیں",
             pack_dialog: "آرکائیو میں شامل کریں...",
@@ -274,6 +305,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "स्मार्ट एक्सट्रैक्ट",
             extract_here: "यहाँ निकालें",
             extract_to_folder: "फ़ोल्डर में निकालें",
+            extract_each: "प्रत्येक आर्काइव को अलग फ़ोल्डर में निकालें",
             extract_prompt: "फ़ाइलें निकालें...",
             test: "आर्काइव जांचें",
             pack_dialog: "आर्काइव में जोड़ें...",
@@ -289,6 +321,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "স্মার্ট এক্সট্রাক্ট",
             extract_here: "এখানে আনজিপ করুন",
             extract_to_folder: "ফোল্ডারে আনজিপ করুন",
+            extract_each: "প্রতিটি আর্কাইভ আলাদা ফোল্ডারে এক্সট্র্যাক্ট করুন",
             extract_prompt: "ফাইল আনজিপ...",
             test: "আর্কাইভ পরীক্ষা",
             pack_dialog: "আর্কাইভে যোগ করুন...",
@@ -304,6 +337,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "スマート展開",
             extract_here: "ここに展開",
             extract_to_folder: "フォルダへ展開",
+            extract_each: "各アーカイブを個別のフォルダに展開",
             extract_prompt: "場所を指定して展開...",
             test: "アーカイブをテスト",
             pack_dialog: "アーカイブに追加...",
@@ -319,6 +353,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "智能解压",
             extract_here: "解压到当前文件夹",
             extract_to_folder: "解压到文件夹",
+            extract_each: "将每个压缩包解压到单独文件夹",
             extract_prompt: "解压文件...",
             test: "测试压缩包",
             pack_dialog: "添加到压缩包...",
@@ -334,6 +369,7 @@ fn labels_for_lang(lang: &str) -> Labels {
             extract_smart: "Smart Extract",
             extract_here: "Extract here",
             extract_to_folder: "Extract to folder",
+            extract_each: "Extract each archive to its own folder",
             extract_prompt: "Extract files...",
             test: "Test archive",
             pack_dialog: "Add to archive...",
@@ -500,13 +536,39 @@ fn resolve_lang_uncached() -> &'static str {
     map_langid(lid)
 }
 
+fn match_part_rar_suffix(lower: &str) -> Option<usize> {
+    let base = lower.strip_suffix(".rar")?;
+    let idx = base.rfind(".part")?;
+    let digits = &base[idx + 5..];
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        Some(lower.len() - idx)
+    } else {
+        None
+    }
+}
+
+fn is_split_volume_ext(ext: &str) -> bool {
+    if ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()) && ext != "000" {
+        return true;
+    }
+    if ext.len() >= 3
+        && (ext.starts_with('r') || ext.starts_with('z'))
+        && ext[1..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
 fn is_archive_path(p: &str) -> bool {
     let lower = p.to_ascii_lowercase();
+    if match_part_rar_suffix(&lower).is_some() {
+        return true;
+    }
     const COMPOUNDS: &[&str] = &[
         ".tar.zst", ".tar.zstd", ".tar.gz", ".tar.gzip", ".tar.xz", ".tar.bz2",
         ".tar.bzip2", ".tar.lz4", ".tar.br", ".tar.lzma", ".tar.lz", ".tar.sz",
-        ".tar.z", ".zip.001", ".7z.001", ".tar.001", ".part1.rar", ".part01.rar",
-        ".part001.rar",
+        ".tar.z",
     ];
     if COMPOUNDS.iter().any(|c| lower.ends_with(c)) {
         return true;
@@ -515,15 +577,18 @@ fn is_archive_path(p: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
+    if is_split_volume_ext(ext) {
+        return true;
+    }
     matches!(
         ext,
-        "zip" | "7z" | "rar" | "cbr" | "r00" | "tar" | "tgz" | "tzst" | "txz" | "tbz2" | "tbz"
+        "zip" | "7z" | "rar" | "cbr" | "tar" | "tgz" | "tzst" | "txz" | "tbz2" | "tbz"
             | "tlz4" | "tbr" | "tlz" | "taz" | "zst" | "zstd" | "gz" | "gzip" | "xz" | "bz2"
             | "bzip2" | "lz4" | "br" | "sz" | "snappy" | "lzma" | "lz" | "z" | "cab" | "ar"
             | "cpio" | "iso" | "udf" | "asar" | "pak" | "vpk" | "wad" | "bsa" | "ba2" | "phar"
             | "arch" | "arch00" | "arch01" | "arch02" | "arch03" | "arch04" | "arch05" | "arch06"
             | "arc" | "lha" | "lzh" | "arj" | "xar" | "pkg" | "deb" | "rpm" | "msi" | "msp"
-            | "wim" | "esd" | "swm" | "chm" | "dmg" | "squashfs" | "cramfs" | "zpaq" | "001"
+            | "wim" | "esd" | "swm" | "chm" | "dmg" | "squashfs" | "cramfs" | "zpaq"
             | "jar" | "war" | "ear" | "apk" | "aab" | "xpi" | "crx" | "whl" | "nupkg" | "vsix"
             | "epub" | "cbz" | "cbt" | "cb7" | "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp"
             | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow" | "qcow2" | "img" | "appx" | "msix"
@@ -531,13 +596,17 @@ fn is_archive_path(p: &str) -> bool {
     )
 }
 
-fn strip_archive_ext(file_name: &str) -> String {
+fn strip_archive_stem(file_name: &str) -> String {
     let lower = file_name.to_ascii_lowercase();
+    if let Some(suf_len) = match_part_rar_suffix(&lower) {
+        let keep = file_name.len().saturating_sub(suf_len);
+        let s = file_name[..keep].trim();
+        return if s.is_empty() { "archive".to_string() } else { s.to_string() };
+    }
     const COMPOUNDS: &[&str] = &[
         ".tar.zst", ".tar.zstd", ".tar.gz", ".tar.gzip", ".tar.xz", ".tar.bz2",
         ".tar.bzip2", ".tar.lz4", ".tar.br", ".tar.lzma", ".tar.lz", ".tar.sz",
-        ".tar.z", ".zip.001", ".7z.001", ".tar.001", ".part1.rar", ".part01.rar",
-        ".part001.rar",
+        ".tar.z",
     ];
     for c in COMPOUNDS {
         if lower.ends_with(c) {
@@ -548,10 +617,19 @@ fn strip_archive_ext(file_name: &str) -> String {
     }
     if let Some(dot) = file_name.rfind('.') {
         if dot > 0 {
-            let s = file_name[..dot].trim();
-            if !s.is_empty() {
-                return s.to_string();
+            let ext = &lower[dot + 1..];
+            let mut base = file_name[..dot].trim();
+            // Strip inner container extension for split volumes such as .zip.001 / .7z.002 / .tar.003 / .rar.001
+            if ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()) && ext != "000" {
+                let base_lower = base.to_ascii_lowercase();
+                for inner in [".zip", ".7z", ".tar", ".rar"] {
+                    if base_lower.ends_with(inner) {
+                        base = base[..base.len() - inner.len()].trim();
+                        break;
+                    }
+                }
             }
+            return if base.is_empty() { "archive".to_string() } else { base.to_string() };
         }
     }
     file_name.to_string()
@@ -562,7 +640,7 @@ fn stem_for_pack(path: &str) -> String {
     if p.is_dir() {
         return p.file_name().and_then(|n| n.to_str()).unwrap_or("archive").to_string();
     }
-    strip_archive_ext(p.file_name().and_then(|n| n.to_str()).unwrap_or("archive"))
+    strip_archive_stem(p.file_name().and_then(|n| n.to_str()).unwrap_or("archive"))
 }
 
 fn stem_for_multi_pack(paths: &[String]) -> Option<String> {
@@ -644,6 +722,11 @@ fn quote_win_arg(arg: &str) -> String {
     out
 }
 
+fn should_spill_paths_file(cmd_prefix_len: usize, paths: &[String]) -> bool {
+    let estimated_len: usize = paths.iter().map(|p| p.len() + 4).sum();
+    paths.len() > 8 || cmd_prefix_len + estimated_len > 4000
+}
+
 fn launch_storm(flag: Option<&str>, paths: &[String]) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
@@ -657,8 +740,7 @@ fn launch_storm(flag: Option<&str>, paths: &[String]) -> Result<()> {
         cmd_line.push(' ');
         cmd_line.push_str(f);
     }
-    let estimated_len: usize = paths.iter().map(|p| p.len() + 4).sum();
-    if paths.len() > 8 || cmd_line.len() + estimated_len > 4000 {
+    if should_spill_paths_file(cmd_line.len(), paths) {
         static SEQ: AtomicU32 = AtomicU32::new(1);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let list_path = std::env::temp_dir().join(format!("storm_shell_paths_{}__{}.txt", std::process::id(), seq));
@@ -746,6 +828,7 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
                     lbl.extract_to_folder.to_string()
                 }
             }
+            CmdKind::ExtractEach => lbl.extract_each.to_string(),
             CmdKind::ExtractPrompt => lbl.extract_prompt.to_string(),
             CmdKind::Test => lbl.test.to_string(),
             CmdKind::PackDialog => lbl.pack_dialog.to_string(),
@@ -798,15 +881,26 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
     }
 
     fn GetState(&self, psiitemarray: Ref<IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
+        if psiitemarray.is_none() {
+            return Ok(ECS_ENABLED.0 as u32);
+        }
         let paths = extract_paths(psiitemarray);
         if paths.is_empty() {
             return Ok(ECS_HIDDEN.0 as u32);
         }
-        if self.kind.archive_only() {
-            let has_archive = paths.iter().any(|p| is_archive_path(p));
-            return Ok(if has_archive { ECS_ENABLED.0 as u32 } else { ECS_HIDDEN.0 as u32 });
+        let archive_count = paths.iter().filter(|p| is_archive_path(p)).count();
+        match self.kind {
+            CmdKind::ExtractToFolder => {
+                Ok(if archive_count == 1 { ECS_ENABLED.0 as u32 } else { ECS_HIDDEN.0 as u32 })
+            }
+            CmdKind::ExtractEach => {
+                Ok(if archive_count >= 1 { ECS_ENABLED.0 as u32 } else { ECS_HIDDEN.0 as u32 })
+            }
+            _ if self.kind.archive_only() => {
+                Ok(if archive_count >= 1 { ECS_ENABLED.0 as u32 } else { ECS_HIDDEN.0 as u32 })
+            }
+            _ => Ok(ECS_ENABLED.0 as u32),
         }
-        Ok(ECS_ENABLED.0 as u32)
     }
 
     fn Invoke(&self, psiitemarray: Ref<IShellItemArray>, _pbc: Ref<IBindCtx>) -> Result<()> {
@@ -816,6 +910,7 @@ impl IExplorerCommand_Impl for StormChildCommand_Impl {
             CmdKind::ExtractSmart => Some("--extract-smart"),
             CmdKind::ExtractHere => Some("--extract-here"),
             CmdKind::ExtractToFolder => Some("--extract-to-folder"),
+            CmdKind::ExtractEach => Some("--extract-each"),
             CmdKind::ExtractPrompt => Some("--extract-prompt"),
             CmdKind::Test => Some("--test"),
             CmdKind::PackDialog => Some("--pack-dialog"),
@@ -850,21 +945,10 @@ struct StormEnumCommands {
 impl StormEnumCommands {
     fn new(start: u32) -> Self {
         LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
-        let kinds = [
-            CmdKind::Open,
-            CmdKind::ExtractSmart,
-            CmdKind::ExtractHere,
-            CmdKind::ExtractToFolder,
-            CmdKind::ExtractPrompt,
-            CmdKind::Test,
-            CmdKind::Separator,
-            CmdKind::PackDialog,
-            CmdKind::PackZip,
-            CmdKind::PackRar,
-            CmdKind::Pack7z,
-            CmdKind::PackZst,
-        ];
-        let items = kinds.into_iter().map(|k| StormChildCommand::new(k).into()).collect();
+        let items = ALL_CMD_KINDS
+            .into_iter()
+            .map(|k| StormChildCommand::new(k).into())
+            .collect();
         Self { items, cursor: AtomicU32::new(start) }
     }
 }
@@ -1085,5 +1169,156 @@ pub unsafe extern "system" fn DllCanUnloadNow() -> HRESULT {
         S_OK
     } else {
         S_FALSE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    const ALL_LANGS: [&str; 16] = [
+        "ru", "en", "de", "es", "fr", "it", "pt-BR", "vi",
+        "be", "uk", "ur", "ar", "hi", "bn", "ja", "zh",
+    ];
+
+    #[test]
+    fn test_quote_win_arg() {
+        assert_eq!(quote_win_arg("simple.zip"), "simple.zip");
+        assert_eq!(quote_win_arg("C:\\My Files\\a.zip"), "\"C:\\My Files\\a.zip\"");
+        assert_eq!(quote_win_arg("C:\\Dir With Space\\"), "\"C:\\Dir With Space\\\\\"");
+        assert_eq!(quote_win_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(quote_win_arg("C:\\a\\\"b"), "\"C:\\a\\\\\\\"b\"");
+    }
+
+    #[test]
+    fn test_is_archive_path_and_volumes() {
+        for ok in [
+            "a.zip",
+            "B.7Z",
+            "C:\\dir\\pack.rar",
+            "backup.part1.rar",
+            "backup.part12.rar",
+            "backup.PART003.RAR",
+            "vol.r00",
+            "vol.r25",
+            "vol.z01",
+            "vol.z14",
+            "split.001",
+            "split.099",
+            "split.999",
+            "split.7z.002",
+            "split.zip.010",
+            "src.tgz",
+            "src.tbz2",
+            "src.txz",
+            "src.tzst",
+            "src.tar.lz4",
+        ] {
+            assert!(is_archive_path(ok), "expected archive: {ok}");
+        }
+        for no in ["notes.txt", "app.exe", "photo.png", "split.000", "file.part.txt", "readme"] {
+            assert!(!is_archive_path(no), "expected non-archive: {no}");
+        }
+    }
+
+    #[test]
+    fn test_strip_archive_stem() {
+        assert_eq!(strip_archive_stem("backup.part1.rar"), "backup");
+        assert_eq!(strip_archive_stem("backup.part12.rar"), "backup");
+        assert_eq!(strip_archive_stem("vol.r05"), "vol");
+        assert_eq!(strip_archive_stem("vol.z01"), "vol");
+        assert_eq!(strip_archive_stem("split.001"), "split");
+        assert_eq!(strip_archive_stem("split.999"), "split");
+        assert_eq!(strip_archive_stem("split.7z.002"), "split");
+        assert_eq!(strip_archive_stem("split.zip.015"), "split");
+        assert_eq!(strip_archive_stem("split.tar.003"), "split");
+        assert_eq!(strip_archive_stem("src.tgz"), "src");
+        assert_eq!(strip_archive_stem("src.tbz2"), "src");
+        assert_eq!(strip_archive_stem("src.txz"), "src");
+        assert_eq!(strip_archive_stem("src.tzst"), "src");
+        assert_eq!(strip_archive_stem("src.tar.lz4"), "src");
+        assert_eq!(strip_archive_stem(".part1.rar"), "archive");
+    }
+
+    #[test]
+    fn test_resolve_lang_and_all_16_labels() {
+        let resolved = resolve_lang();
+        assert!(ALL_LANGS.contains(&resolved), "unexpected resolved lang: {resolved}");
+        assert_eq!(normalize_lang("pt_PT"), Some("pt-BR"));
+        assert_eq!(normalize_lang("zh-CN"), Some("zh"));
+        assert_eq!(normalize_lang("auto"), None);
+        assert_eq!(map_langid(0x0419), "ru");
+        assert_eq!(map_langid(0x0407), "de");
+
+        for lang in ALL_LANGS {
+            let l = labels_for_lang(lang);
+            let fields = [
+                l.open,
+                l.extract_smart,
+                l.extract_here,
+                l.extract_to_folder,
+                l.extract_each,
+                l.extract_prompt,
+                l.test,
+                l.pack_dialog,
+                l.pack_zip,
+                l.pack_rar,
+                l.pack_7z,
+                l.pack_zst,
+                l.pack_to_prefix,
+                l.extract_to_prefix,
+            ];
+            for val in fields {
+                assert!(!val.trim().is_empty(), "empty label in {lang}");
+                assert!(!val.contains('\u{2013}') && !val.contains('\u{2014}'), "em/en dash in {lang}: {val}");
+            }
+        }
+
+        let de = labels_for_lang("de");
+        assert!(de.open.contains("öffnen"));
+        assert!(de.pack_dialog.contains("hinzufügen"));
+
+        let es = labels_for_lang("es");
+        assert!(es.extract_here.contains("aquí"));
+        assert!(es.extract_smart.contains("Extracción"));
+        assert!(es.pack_dialog.contains("Añadir"));
+
+        let fr = labels_for_lang("fr");
+        assert!(fr.pack_dialog.contains("à l'archive"));
+
+        let vi = labels_for_lang("vi");
+        assert!(vi.open.contains("Mở"));
+        assert!(vi.extract_each.contains("Giải nén mỗi"));
+        assert!(vi.pack_dialog.contains("Thêm"));
+
+        let ur = labels_for_lang("ur");
+        assert_eq!(ur.extract_prompt, "فائلیں نکالیں...");
+    }
+
+    #[test]
+    fn test_cmd_kind_canonical_guids_unique() {
+        assert_eq!(ALL_CMD_KINDS.len(), 13);
+        let mut seen = HashSet::new();
+        for k in ALL_CMD_KINDS {
+            let g = k.canonical_guid();
+            assert_ne!(g, CLSID_STORM_ROOT);
+            assert!(seen.insert(g.to_u128()), "duplicate guid for {:?}", k);
+        }
+        assert_eq!(seen.len(), 13);
+        assert!(CmdKind::ExtractEach.archive_only());
+        assert!(!CmdKind::PackZip.archive_only());
+    }
+
+    #[test]
+    fn test_paths_file_spill_threshold() {
+        let short_8: Vec<String> = (0..8).map(|i| format!("C:\\tmp\\f{i}.zip")).collect();
+        assert!(!should_spill_paths_file(64, &short_8));
+
+        let short_9: Vec<String> = (0..9).map(|i| format!("C:\\tmp\\f{i}.zip")).collect();
+        assert!(should_spill_paths_file(64, &short_9));
+
+        let long_1 = vec!["C:\\".to_string() + &"a".repeat(3950) + ".zip"];
+        assert!(should_spill_paths_file(64, &long_1));
     }
 }

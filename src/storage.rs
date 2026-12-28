@@ -23,7 +23,7 @@ pub fn exe_dir() -> PathBuf {
 
 pub fn is_portable() -> bool {
     let dir = exe_dir();
-    dir.join(".portable").exists()
+    dir.join(".portable").exists() || dir.join("portable.flag").exists()
 }
 
 pub fn data_dir() -> PathBuf {
@@ -245,6 +245,35 @@ pub fn read_ecosystem_profile_at(path: &Path) -> Option<crate::models::Ecosystem
     serde_json::from_str::<crate::models::EcosystemProfile>(&raw).ok()
 }
 
+pub fn normalize_ecosystem_theme(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "day" | "storm day" | "storm_day" | "storm-day" => Some("day"),
+        "night" | "storm night" | "storm_night" | "storm-night" | "dark" => Some("night"),
+        "midnight" | "storm midnight" | "storm_midnight" | "storm-midnight" => Some("midnight"),
+        "dream" | "storm dream" | "storm_dream" | "storm-dream" => Some("dream"),
+        "elements" | "storm elements" | "storm_elements" | "storm-elements" | "elemental" => {
+            Some("elements")
+        }
+        "gothic" | "storm gothic" | "storm_gothic" | "storm-gothic" => Some("gothic"),
+        "energy" | "storm energy" | "storm_energy" | "storm-energy" | "storm" => Some("energy"),
+        "blade" | "storm blade" | "storm_blade" | "storm-blade" => Some("blade"),
+        "electro" | "storm electro" | "storm_electro" | "storm-electro" => Some("electro"),
+        "fantasy" | "storm fantasy" | "storm_fantasy" | "storm-fantasy" => Some("fantasy"),
+        "cyberpunk_2077"
+        | "storm cyberpunk 2077"
+        | "storm_cyberpunk_2077"
+        | "storm-cyberpunk-2077"
+        | "cyberpunk" => Some("cyberpunk_2077"),
+        "warhammer_40k"
+        | "storm warhammer 40k"
+        | "storm_warhammer_40k"
+        | "storm-warhammer-40k"
+        | "warhammer" => Some("warhammer_40k"),
+        "city" | "storm city" | "storm_city" | "storm-city" => Some("city"),
+        _ => None,
+    }
+}
+
 pub fn write_ecosystem_profile_at(path: &Path, settings: &AppSettings) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -255,7 +284,8 @@ pub fn write_ecosystem_profile_at(path: &Path, settings: &AppSettings) -> std::i
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
-    obj.insert("theme".to_string(), serde_json::json!(settings.theme));
+    let canonical_theme = normalize_ecosystem_theme(&settings.theme).unwrap_or("day");
+    obj.insert("theme".to_string(), serde_json::json!(canonical_theme));
     obj.insert("accent".to_string(), serde_json::json!(settings.accent));
     obj.insert("font".to_string(), serde_json::json!(settings.font));
     obj.insert("language".to_string(), serde_json::json!(settings.language));
@@ -302,13 +332,10 @@ pub fn write_ecosystem_profile_at(path: &Path, settings: &AppSettings) -> std::i
 }
 
 pub fn apply_ecosystem_profile(settings: &mut AppSettings, profile: &crate::models::EcosystemProfile) -> bool {
-    const VALID_THEMES: &[&str] = &[
-        "midnight", "night", "dark", "day", "fantasy", "cyberpunk", "warhammer", "elemental", "storm",
-    ];
     let mut changed = false;
-    if let Some(th) = profile.theme.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
-        if VALID_THEMES.contains(&th.as_str()) && settings.theme != th {
-            settings.theme = th;
+    if let Some(th) = profile.theme.as_deref().and_then(normalize_ecosystem_theme) {
+        if settings.theme != th {
+            settings.theme = th.to_string();
             changed = true;
         }
     }
@@ -406,6 +433,10 @@ pub fn export_safe_backup_json(settings: &AppSettings) -> serde_json::Value {
             "verify_after_pack": settings.verify_after_pack,
             "associated_extensions": settings.associated_extensions,
             "post_queue_action": settings.post_queue_action,
+            "nav_structure": settings.nav_structure,
+            "icon_pack": settings.icon_pack,
+            "layout_view": settings.layout_view,
+            "sidebar_width": settings.sidebar_width,
             "sidebar_collapsed": settings.sidebar_collapsed,
             "settings_modal_w": settings.settings_modal_w,
             "settings_modal_h": settings.settings_modal_h,
@@ -511,6 +542,24 @@ pub fn import_safe_backup_json(current: &AppSettings, raw: &str) -> anyhow::Resu
     }
     if let Some(v) = s_obj.get("post_queue_action").and_then(|x| x.as_str()) {
         next.post_queue_action = v.trim().to_string();
+    }
+    if let Some(v) = s_obj.get("nav_structure").and_then(|x| x.as_str()) {
+        if !v.trim().is_empty() {
+            next.nav_structure = v.trim().to_string();
+        }
+    }
+    if let Some(v) = s_obj.get("icon_pack").and_then(|x| x.as_str()) {
+        if !v.trim().is_empty() {
+            next.icon_pack = v.trim().to_string();
+        }
+    }
+    if let Some(v) = s_obj.get("layout_view").and_then(|x| x.as_str()) {
+        if !v.trim().is_empty() {
+            next.layout_view = v.trim().to_string();
+        }
+    }
+    if let Some(v) = s_obj.get("sidebar_width").and_then(|x| x.as_u64()) {
+        next.sidebar_width = (v as u32).clamp(220, 520);
     }
     if let Some(v) = s_obj.get("sidebar_collapsed").and_then(|x| x.as_bool()) {
         next.sidebar_collapsed = v;
@@ -707,6 +756,16 @@ pub fn resolve_language(pref: &str) -> String {
     }
 }
 
+const DPAPI_VAULT_ENTROPY: &[u8] = b"STORM_ARCHIVATOR_VAULT_V1";
+
+#[cfg(target_os = "windows")]
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 pub fn dpapi_protect(plaintext: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
@@ -717,6 +776,10 @@ pub fn dpapi_protect(plaintext: &str) -> Option<String> {
             cbData: bytes.len() as u32,
             pbData: bytes.as_ptr() as *mut u8,
         };
+        let mut entropy_blob = CRYPT_INTEGER_BLOB {
+            cbData: DPAPI_VAULT_ENTROPY.len() as u32,
+            pbData: DPAPI_VAULT_ENTROPY.as_ptr() as *mut u8,
+        };
         let mut out_blob = CRYPT_INTEGER_BLOB {
             cbData: 0,
             pbData: std::ptr::null_mut(),
@@ -725,7 +788,7 @@ pub fn dpapi_protect(plaintext: &str) -> Option<String> {
             CryptProtectData(
                 &mut in_blob,
                 std::ptr::null(),
-                std::ptr::null_mut(),
+                &mut entropy_blob,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 CRYPTPROTECT_UI_FORBIDDEN_FLAG,
@@ -759,15 +822,19 @@ pub fn dpapi_unprotect(b64: &str) -> Option<String> {
             cbData: raw.len() as u32,
             pbData: raw.as_ptr() as *mut u8,
         };
+        let mut entropy_blob = CRYPT_INTEGER_BLOB {
+            cbData: DPAPI_VAULT_ENTROPY.len() as u32,
+            pbData: DPAPI_VAULT_ENTROPY.as_ptr() as *mut u8,
+        };
         let mut out_blob = CRYPT_INTEGER_BLOB {
             cbData: 0,
             pbData: std::ptr::null_mut(),
         };
-        let ok = unsafe {
+        let mut ok = unsafe {
             CryptUnprotectData(
                 &mut in_blob,
                 std::ptr::null_mut(),
-                std::ptr::null_mut(),
+                &mut entropy_blob,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 CRYPTPROTECT_UI_FORBIDDEN_FLAG,
@@ -775,14 +842,30 @@ pub fn dpapi_unprotect(b64: &str) -> Option<String> {
             )
         };
         if ok == 0 || out_blob.pbData.is_null() {
+            // Transparent fallback for legacy DPAPI blobs encrypted without application entropy
+            out_blob = CRYPT_INTEGER_BLOB {
+                cbData: 0,
+                pbData: std::ptr::null_mut(),
+            };
+            ok = unsafe {
+                CryptUnprotectData(
+                    &mut in_blob,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    CRYPTPROTECT_UI_FORBIDDEN_FLAG,
+                    &mut out_blob,
+                )
+            };
+        }
+        if ok == 0 || out_blob.pbData.is_null() {
             return None;
         }
         let slice = unsafe { std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize) };
-        let res = String::from_utf8(slice.to_vec()).ok();
+        let res = std::str::from_utf8(slice).ok().map(|s| s.to_string());
         // Zeroize decrypted plaintext buffer before freeing Win32 heap memory
-        for b in slice.iter_mut() {
-            unsafe { std::ptr::write_volatile(b, 0) };
-        }
+        zeroize_bytes(slice);
         unsafe {
             windows_sys::Win32::Foundation::LocalFree(out_blob.pbData as _);
         }
@@ -803,30 +886,56 @@ pub fn push_recent(settings: &mut AppSettings, path: &Path) {
     }
 }
 
+fn verify_trusted_external_tool(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    if crate::updater::verify_authenticode_trust(path).is_ok() {
+        Some(path.to_string_lossy().to_string())
+    } else {
+        None
+    }
+}
+
+fn program_files_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(v) = std::env::var_os(var) {
+            let p = PathBuf::from(v);
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    for fallback in [r"C:\Program Files", r"C:\Program Files (x86)"] {
+        let p = PathBuf::from(fallback);
+        if !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
 pub fn detect_external_winrar() -> Option<String> {
-    let candidates = [
-        r"C:\Program Files\WinRAR\Rar.exe",
-        r"C:\Program Files (x86)\WinRAR\Rar.exe",
-        r"D:\WinRAR\Rar.exe",
-        r"D:\Program Files\WinRAR\Rar.exe",
-        r"D:\SOFT\WinRAR\Rar.exe",
-    ];
-    for c in candidates {
-        if Path::new(c).exists() {
-            return Some(c.to_string());
+    for root in program_files_roots() {
+        let cand = root.join("WinRAR").join("Rar.exe");
+        if let Some(ok) = verify_trusted_external_tool(&cand) {
+            return Some(ok);
         }
     }
     #[cfg(target_os = "windows")]
     {
-        if let Some(p) = detect_winrar_from_registry() {
-            return Some(p);
-        }
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("Rar.exe");
-            if cand.exists() {
-                return Some(cand.to_string_lossy().to_string());
+        if let Some(p) = detect_hklm_tool_path(
+            &[
+                (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe", Some("Path")),
+                (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe", None),
+                (r"SOFTWARE\WinRAR", Some("exe64")),
+                (r"SOFTWARE\WinRAR", Some("exe32")),
+            ],
+            "Rar.exe",
+        ) {
+            if let Some(ok) = verify_trusted_external_tool(Path::new(&p)) {
+                return Some(ok);
             }
         }
     }
@@ -834,12 +943,11 @@ pub fn detect_external_winrar() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn detect_winrar_from_registry() -> Option<String> {
+fn detect_hklm_tool_path(keys: &[(&str, Option<&str>)], exe_name: &str) -> Option<String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-        KEY_READ, REG_SZ,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
     };
 
     fn read_reg_sz(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
@@ -887,25 +995,19 @@ fn detect_winrar_from_registry() -> Option<String> {
         Some(String::from_utf16_lossy(&buf[..end]))
     }
 
-    for (root, key, val) in [
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe", Some("Path")),
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe", None),
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WinRAR", Some("exe64")),
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WinRAR", Some("exe32")),
-        (HKEY_CURRENT_USER, r"Software\WinRAR", Some("exe64")),
-    ] {
-        if let Some(raw) = read_reg_sz(root, key, val) {
+    for &(key, val) in keys {
+        if let Some(raw) = read_reg_sz(HKEY_LOCAL_MACHINE, key, val) {
             let trimmed = raw.trim().trim_matches('"');
             let p = Path::new(trimmed);
-            let rar_cand = if p.is_dir() {
-                p.join("Rar.exe")
+            let cand = if p.is_dir() {
+                p.join(exe_name)
             } else if let Some(parent) = p.parent() {
-                parent.join("Rar.exe")
+                parent.join(exe_name)
             } else {
                 continue;
             };
-            if rar_cand.exists() {
-                return Some(rar_cand.to_string_lossy().to_string());
+            if cand.exists() {
+                return Some(cand.to_string_lossy().to_string());
             }
         }
     }
@@ -913,14 +1015,26 @@ fn detect_winrar_from_registry() -> Option<String> {
 }
 
 pub fn detect_external_7zip() -> Option<String> {
-    let candidates = [
-        r"C:\Program Files\7-Zip\7z.exe",
-        r"C:\Program Files (x86)\7-Zip\7z.exe",
-        r"F:\STORM ALL PROJECTS\tools\7z.exe",
-    ];
-    for c in candidates {
-        if Path::new(c).exists() {
-            return Some(c.to_string());
+    for root in program_files_roots() {
+        let cand = root.join("7-Zip").join("7z.exe");
+        if let Some(ok) = verify_trusted_external_tool(&cand) {
+            return Some(ok);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(p) = detect_hklm_tool_path(
+            &[
+                (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\7zFM.exe", Some("Path")),
+                (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\7zFM.exe", None),
+                (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\7z.exe", None),
+                (r"SOFTWARE\7-Zip", Some("Path")),
+            ],
+            "7z.exe",
+        ) {
+            if let Some(ok) = verify_trusted_external_tool(Path::new(&p)) {
+                return Some(ok);
+            }
         }
     }
     None

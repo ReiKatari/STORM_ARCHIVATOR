@@ -1,61 +1,99 @@
-/* STORM ARCHIVATOR - Canonical STORM AURORA FLUID UI Controller (Laws 1-60) */
+/* STORM ARCHIVATOR - STORM HYPERION 2026 (3.0.0) UI Controller (Laws 1-76) */
 (function () {
   "use strict";
 
   const THEMES = [
     {
-      id: "midnight", name: "MIDNIGHT", swatch: "#0d0b18", isLight: false,
-      bg: "#0d0b18", bg2: "#141026", surface: "#191330", surface2: "rgba(38, 30, 70, 0.78)",
-      text: "#f8fafc", muted: "#b5a9d8", border: "rgba(139, 92, 246, 0.30)",
+      id: "day", name: "STORM DAY", swatch: "#f8fafd", isLight: true,
+      bg: "#f8fafd", bg2: "#edf2f8", surface: "#ffffff", surface2: "#f1f5fb",
+      text: "#000000", muted: "#000000", border: "rgba(15, 23, 42, 0.18)",
     },
     {
-      id: "night", name: "NIGHT", swatch: "#040508", isLight: false,
-      bg: "#040508", bg2: "#0a0d14", surface: "#101520", surface2: "rgba(26, 33, 50, 0.80)",
-      text: "#eef2fa", muted: "#9aa7c2", border: "rgba(100, 116, 139, 0.32)",
+      id: "night", name: "STORM NIGHT", swatch: "#06070a", isLight: false,
+      bg: "#06070a", bg2: "#0d1016", surface: "#12161f", surface2: "#1b212e",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(255, 255, 255, 0.22)",
     },
     {
-      id: "dark", name: "DARK", swatch: "#111318", isLight: false,
-      bg: "#111318", bg2: "#191c22", surface: "#1d2028", surface2: "rgba(38, 42, 52, 0.80)",
-      text: "#f4f4f6", muted: "#a1a7b3", border: "rgba(148, 163, 184, 0.28)",
+      id: "midnight", name: "STORM MIDNIGHT", swatch: "#0a091c", isLight: false,
+      bg: "#0a091c", bg2: "#121030", surface: "#18163e", surface2: "#221f54",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(186, 198, 255, 0.26)",
     },
     {
-      id: "day", name: "DAY", swatch: "#f4f6fb", isLight: true,
-      bg: "#f4f6fb", bg2: "#e9eef7", surface: "#ffffff", surface2: "rgba(244, 247, 253, 0.96)",
-      text: "#0f172a", muted: "#334155", border: "rgba(15, 23, 42, 0.18)",
+      id: "dream", name: "STORM DREAM", swatch: "#e4d2fc", isLight: true,
+      bg: "#e4d2fc", bg2: "#d6bcf9", surface: "#f7eeff", surface2: "#ecdcfb",
+      text: "#000000", muted: "#000000", border: "rgba(109, 40, 217, 0.34)",
     },
     {
-      id: "fantasy", name: "FANTASY", swatch: "#1a1530", isLight: false,
-      bg: "#0e1324", bg2: "#1a1530", surface: "#1c1836", surface2: "rgba(45, 36, 78, 0.80)",
-      text: "#fef9c3", muted: "#cbb8de", border: "rgba(212, 175, 55, 0.32)",
+      id: "elements", name: "STORM ELEMENTS", swatch: "#efede4", isLight: true,
+      bg: "#efede4", bg2: "#e4e1d5", surface: "#fcfbf7", surface2: "#edeae0",
+      text: "#000000", muted: "#000000", border: "rgba(45, 62, 48, 0.24)",
     },
     {
-      id: "cyberpunk", name: "CYBERPUNK", swatch: "#151026", isLight: false,
-      bg: "#0b0a10", bg2: "#151026", surface: "#180f2c", surface2: "rgba(36, 20, 62, 0.82)",
-      text: "#f8fafc", muted: "#7dd3fc", border: "rgba(0, 240, 255, 0.34)",
+      id: "gothic", name: "STORM GOTHIC", swatch: "#100b14", isLight: false,
+      bg: "#100b14", bg2: "#1a1221", surface: "#21172b", surface2: "#2d1f3a",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(216, 180, 254, 0.26)",
     },
     {
-      id: "warhammer", name: "WARHAMMER 40K", swatch: "#191410", isLight: false,
-      bg: "#0c0a08", bg2: "#191410", surface: "#211a16", surface2: "rgba(48, 39, 32, 0.82)",
-      text: "#fef3c7", muted: "#bda98c", border: "rgba(202, 138, 4, 0.32)",
+      id: "energy", name: "STORM ENERGY", swatch: "#09121e", isLight: false,
+      bg: "#09121e", bg2: "#101e30", surface: "#15273e", surface2: "#1d3554",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(56, 189, 248, 0.30)",
     },
     {
-      id: "elemental", name: "ELEMENTAL", swatch: "#102028", isLight: false,
-      bg: "#091318", bg2: "#102028", surface: "#11242d", surface2: "rgba(25, 49, 60, 0.80)",
-      text: "#effafd", muted: "#8fc1cf", border: "rgba(14, 165, 233, 0.32)",
+      id: "blade", name: "STORM BLADE", swatch: "#0f1216", isLight: false,
+      bg: "#0f1216", bg2: "#181c22", surface: "#1f252d", surface2: "#29313b",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(203, 213, 225, 0.24)",
     },
     {
-      id: "storm", name: "STORM", swatch: "#101936", isLight: false,
-      bg: "#070b1a", bg2: "#101936", surface: "#111e40", surface2: "rgba(26, 42, 82, 0.78)",
-      text: "#f1f5ff", muted: "#9eb4e4", border: "rgba(56, 189, 248, 0.36)",
+      id: "electro", name: "STORM ELECTRO", swatch: "#061522", isLight: false,
+      bg: "#061522", bg2: "#0b2236", surface: "#102d47", surface2: "#173d5e",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(34, 211, 238, 0.32)",
+    },
+    {
+      id: "fantasy", name: "STORM FANTASY", swatch: "#130e24", isLight: false,
+      bg: "#130e24", bg2: "#1d1636", surface: "#251c45", surface2: "#31255a",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(234, 197, 114, 0.34)",
+    },
+    {
+      id: "cyberpunk_2077", name: "STORM CYBERPUNK 2077", swatch: "#14080e", isLight: false,
+      bg: "#08070c", bg2: "#14080e", surface: "#1d0c14", surface2: "#28101b",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(252, 238, 10, 0.48)",
+    },
+    {
+      id: "warhammer_40k", name: "STORM WARHAMMER 40K", swatch: "#16100e", isLight: false,
+      bg: "#0b0908", bg2: "#16100e", surface: "#1f1613", surface2: "#2b1d19",
+      text: "#ffffff", muted: "#ffffff", border: "rgba(212, 175, 55, 0.52)",
+    },
+    {
+      id: "city", name: "STORM CITY", swatch: "#b9c3d1", isLight: true,
+      bg: "#b9c3d1", bg2: "#a8b4c5", surface: "#d3dce7", surface2: "#c6d1df",
+      text: "#000000", muted: "#000000", border: "rgba(15, 23, 42, 0.40)",
     },
   ];
+
+  const LEGACY_THEME_MAP = {
+    dark: "blade",
+    cyberpunk: "cyberpunk_2077",
+    warhammer: "warhammer_40k",
+    elemental: "elements",
+    storm: "energy",
+  };
+
+  function normalizeThemeId(raw) {
+    const k = String(raw || "day").trim().toLowerCase();
+    const mapped = LEGACY_THEME_MAP[k] || k;
+    return THEMES.some((th) => th.id === mapped) ? mapped : "day";
+  }
+
+  function themeCssClass(themeId) {
+    return "theme-" + normalizeThemeId(themeId).replace(/_/g, "-");
+  }
 
   const ACCENTS = [
     "#8B5CF6", "#06B6D4", "#3B82F6", "#6366F1", "#14B8A6", "#10B981",
     "#84CC16", "#F59E0B", "#F97316", "#EF4444", "#F43F5E", "#EC4899", "#E2E8F0",
   ];
 
-  // Canonical STORM HYPER VELVET 2.0.0 Harmonized Jewel Button Gradients (WCAG AA >= 4.5:1, uniform #ffffff)
+  // Canonical STORM HYPERION 2026 Harmonized Jewel Button Gradients (WCAG AA >= 4.5:1, uniform #ffffff)
   const ACCENT_BUTTON_GRADIENTS = {
     "#8B5CF6": { top: "#7c3aed", bot: "#6d28d9", fg: "#ffffff" },
     "#06B6D4": { top: "#0e7490", bot: "#155e75", fg: "#ffffff" },
@@ -79,23 +117,130 @@
 
   const previewHover = { theme: null, accent: null, font: null };
 
-  function accentForegroundColor(_hex) {
-    return "#ffffff";
-  }
-
   const FONTS = [
-    { id: "Century Gothic", label: "Century Gothic", family: '"Century Gothic", "Trebuchet MS", sans-serif' },
-    { id: "Inter", label: "Inter Variable", family: '"Inter", "Segoe UI", system-ui, sans-serif' },
+    { id: "Century Gothic", label: "Century Gothic", family: '"Century Gothic", "Trebuchet MS", "Segoe UI", sans-serif' },
+    { id: "Inter Variable", label: "Inter Variable", family: '"Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif' },
     { id: "Plus Jakarta Sans", label: "Plus Jakarta Sans", family: '"Plus Jakarta Sans", "Bahnschrift", "Segoe UI", sans-serif' },
-    { id: "Geist", label: "Geist Sans", family: '"Geist", "Calibri", "Segoe UI", sans-serif' },
+    { id: "Geist Sans", label: "Geist Sans", family: '"Geist Sans", "Geist", "Calibri", "Segoe UI", sans-serif' },
     { id: "Manrope", label: "Manrope", family: '"Manrope", "Corbel", "Segoe UI", sans-serif' },
     { id: "Outfit", label: "Outfit", family: '"Outfit", "Candara", "Segoe UI", sans-serif' },
     { id: "Montserrat", label: "Montserrat", family: '"Montserrat", "Trebuchet MS", "Segoe UI", sans-serif' },
     { id: "Rubik", label: "Rubik", family: '"Rubik", "Verdana", "Segoe UI", sans-serif' },
-    { id: "Rajdhani", label: "Rajdhani", family: '"Rajdhani", "Franklin Gothic Medium", "Segoe UI", sans-serif' },
+    { id: "Orbitron", label: "Orbitron", family: '"Orbitron", "Rajdhani", "Franklin Gothic Medium", sans-serif' },
     { id: "JetBrains Mono", label: "JetBrains Mono", family: '"JetBrains Mono", "Consolas", monospace' },
-    { id: "Cascadia Code", label: "Cascadia Code", family: '"Cascadia Code", "Cascadia Mono", "Courier New", monospace' },
+    { id: "Fira Code", label: "Fira Code", family: '"Fira Code", "Cascadia Code", "Consolas", monospace' },
   ];
+
+  const STRUCTURES = [
+    { id: "s1", key: "struct_s1" },
+    { id: "s2", key: "struct_s2" },
+    { id: "s3", key: "struct_s3" },
+    { id: "s4", key: "struct_s4" },
+    { id: "s5", key: "struct_s5" },
+  ];
+
+  const ICON_PACKS = [
+    { id: "minimal", key: "icopack_minimal" },
+    { id: "studio_3d", key: "icopack_studio_3d" },
+    { id: "neon_prism", key: "icopack_neon_prism" },
+    { id: "jewel_craft", key: "icopack_jewel_craft" },
+    { id: "aurora_glass", key: "icopack_aurora_glass" },
+  ];
+
+  const LAYOUT_VIEWS = [
+    { id: "flagship", key: "view_flagship" },
+    { id: "compact", key: "view_compact" },
+    { id: "minimal", key: "view_minimal" },
+    { id: "cybergrid", key: "view_cybergrid" },
+  ];
+
+  // Fallback translations for newly added STORM HYPERION 2026 keys until i18n.js syncs all 16 languages
+  const FALLBACK_I18N = {
+    en: {
+      btn_extract_archive: "Extract Archive",
+      ctrlk_title: "Smart Search",
+      ctrlk_ph: "Search views, actions, settings, or archive entries...",
+      ctrlk_empty: "No matching commands or entries",
+      ctrlk_type_view: "View",
+      ctrlk_type_action: "Action",
+      ctrlk_type_entry: "File",
+      hotkeys_title: "Keyboard Shortcuts",
+      hk_col_key: "KEY",
+      hk_col_action: "ACTION",
+      hk_smart_search: "Open Smart Search",
+      hk_hotkeys: "Show Keyboard Shortcuts",
+      hk_toggle_sidebar: "Toggle Icon-Only Sidebar",
+      hk_search_arch: "Search Inside Open Archive",
+      hk_guide: "Open Interactive Guide",
+      hk_rename: "Rename Selected Archive Entry",
+      hk_close_modal: "Close Top Modal or Menu",
+      tip_smart_search: "Smart Search (Ctrl+K)",
+      tip_hotkeys: "Keyboard Shortcuts (?)",
+      tip_resize_sidebar: "Resize Sidebar (drag or double-click to reset)",
+      tip_zoom_out: "Zoom Out",
+      tip_zoom_in: "Zoom In",
+      lbl_structure: "Navigation Structure",
+      lbl_icon_pack: "Icon Pack",
+      lbl_layout_view: "Layout View",
+      opt_icon_only_mode: "Icon-Only Navigation",
+      struct_s1: "1. Left Sidebar",
+      struct_s2: "2. Top Header",
+      struct_s3: "3. Bottom Dock",
+      struct_s4: "4. Dual Rail + Bar",
+      struct_s5: "5. Floating Island",
+      icopack_minimal: "1. Minimal",
+      icopack_studio_3d: "2. Studio 3D",
+      icopack_neon_prism: "3. Neon Prism",
+      icopack_jewel_craft: "4. Jewel Craft",
+      icopack_aurora_glass: "5. Aurora Glass",
+      view_flagship: "Flagship 2026",
+      view_compact: "Compact Pro",
+      view_minimal: "Hyperminimal",
+      view_cybergrid: "Cybergrid",
+    },
+    ru: {
+      btn_extract_archive: "Распаковать архив",
+      ctrlk_title: "Умный поиск",
+      ctrlk_ph: "Поиск разделов, действий, настроек или файлов в архиве...",
+      ctrlk_empty: "Ничего не найдено",
+      ctrlk_type_view: "Раздел",
+      ctrlk_type_action: "Действие",
+      ctrlk_type_entry: "Файл",
+      hotkeys_title: "Горячие клавиши",
+      hk_col_key: "КЛАВИША",
+      hk_col_action: "ДЕЙСТВИЕ",
+      hk_smart_search: "Открыть умный поиск",
+      hk_hotkeys: "Показать горячие клавиши",
+      hk_toggle_sidebar: "Свернуть/развернуть боковую панель",
+      hk_search_arch: "Поиск внутри открытого архива",
+      hk_guide: "Открыть интерактивную инструкцию",
+      hk_rename: "Переименовать выбранный файл",
+      hk_close_modal: "Закрыть верхнее окно или меню",
+      tip_smart_search: "Умный поиск (Ctrl+K)",
+      tip_hotkeys: "Горячие клавиши (?)",
+      tip_resize_sidebar: "Изменить ширину панели (двойной клик - сброс)",
+      tip_zoom_out: "Уменьшить масштаб",
+      tip_zoom_in: "Увеличить масштаб",
+      lbl_structure: "Структура навигации",
+      lbl_icon_pack: "Комплект иконок",
+      lbl_layout_view: "Вид макета",
+      opt_icon_only_mode: "Режим Только иконки",
+      struct_s1: "1. Левый сайдбар",
+      struct_s2: "2. Верхний хидер",
+      struct_s3: "3. Нижний док",
+      struct_s4: "4. Двойная панель",
+      struct_s5: "5. Плавающий остров",
+      icopack_minimal: "1. Минимал",
+      icopack_studio_3d: "2. Цветной 3D",
+      icopack_neon_prism: "3. Неон-призма",
+      icopack_jewel_craft: "4. Самоцветы",
+      icopack_aurora_glass: "5. Аврора-стекло",
+      view_flagship: "Флагман 2026",
+      view_compact: "Компакт Pro",
+      view_minimal: "Гиперминимал",
+      view_cybergrid: "Киберсетка",
+    },
+  };
 
   const PACK_FORMATS = ["zip", "7z", "rar", "tar.zst", "tar.gz", "tar.xz", "tar.bz2", "tar.lz4", "tar.br", "tar", "asar", "pak", "cab", "ar", "cpio", "iso", "wim", "sfx", "zst", "gz", "xz", "bz2", "lz4", "br"];
 
@@ -136,10 +281,38 @@
     curView: "explorer",
     drives: ["C:\\"],
     lastHashReport: null,
+    ctrlKIndex: 0,
+    ctrlKItems: [],
   };
 
   function $(id) { return document.getElementById(id); }
-  function t(k) { return (window.STORM_I18N && window.STORM_I18N.t(k)) || k; }
+
+  function t(k) {
+    const raw = window.STORM_I18N && window.STORM_I18N.t(k);
+    if (raw && raw !== k) return raw;
+    const lang = getActiveLang();
+    const fb = (lang === "ru" || lang === "be" || lang === "uk") ? FALLBACK_I18N.ru : FALLBACK_I18N.en;
+    return fb[k] || FALLBACK_I18N.en[k] || k;
+  }
+
+  function applyFallbackI18nDom() {
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.getAttribute("data-i18n");
+      if (k && el.textContent === k) el.textContent = t(k);
+    });
+    document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-ph");
+      if (k && el.getAttribute("placeholder") === k) el.setAttribute("placeholder", t(k));
+    });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-title");
+      if (k && el.getAttribute("title") === k) el.setAttribute("title", t(k));
+    });
+    document.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-aria");
+      if (k && el.getAttribute("aria-label") === k) el.setAttribute("aria-label", t(k));
+    });
+  }
 
   const LOCALE_MAP = {
     de: "de-DE", en: "en-US", es: "es-ES", fr: "fr-FR", it: "it-IT", "pt-BR": "pt-BR",
@@ -179,7 +352,7 @@
     const str = String(raw).trim();
     if (!str) return "-";
     let dt = null;
-    let m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+    const m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
     if (m && !str.includes("Z") && !str.includes("+")) {
       dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0));
     } else {
@@ -200,6 +373,7 @@
       return `${pad2(dt.getDate())}.${pad2(dt.getMonth() + 1)}.${dt.getFullYear()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
     }
   }
+
   function escapeHtml(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
@@ -226,6 +400,14 @@
     return `${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)}`;
   }
 
+  function debounce(fn, waitMs) {
+    let timer = null;
+    return function (...args) {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; fn.apply(this, args); }, waitMs);
+    };
+  }
+
   async function api(path, opts = {}) {
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (state.token) headers["X-Storm-Token"] = state.token;
@@ -244,21 +426,34 @@
     setTimeout(() => el.remove(), 3600);
   }
 
-  /* Canonical Centered Select Portal (Laws 50, 55, 57, 61 - STORM LIMITS parity) */
+  /* Canonical Centered Select Portal (ARIA role=listbox + Focus Restoration) */
+  let portalTriggerEl = null;
+
   function stormCloseSelectMenu() {
     const existing = document.getElementById("stormSelectPortal");
     if (existing) existing.remove();
     document.querySelectorAll(".storm-select-trigger.open, .storm-dd.open").forEach((el) => el.classList.remove("open"));
+    if (portalTriggerEl && document.contains(portalTriggerEl)) {
+      const target = portalTriggerEl;
+      portalTriggerEl = null;
+      target.focus();
+    } else {
+      portalTriggerEl = null;
+    }
   }
 
   function openCenteredChoicePortal(titleText, icoHtml, items, curVal, onPick, triggerEl) {
     stormCloseSelectMenu();
+    portalTriggerEl = triggerEl || document.activeElement;
     if (triggerEl) triggerEl.classList.add("open");
+
     const portal = document.createElement("div");
     portal.id = "stormSelectPortal";
     portal.className = "ss-portal";
     const menu = document.createElement("div");
     menu.className = "ss-menu";
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-modal", "true");
 
     if (titleText) {
       const head = document.createElement("div");
@@ -269,16 +464,44 @@
 
     const list = document.createElement("div");
     list.className = "ss-list";
+    list.setAttribute("role", "listbox");
+    if (titleText) list.setAttribute("aria-label", titleText);
+
+    const frag = document.createDocumentFragment();
+    const btns = [];
     items.forEach((it) => {
+      const isActive = String(it.value) === String(curVal);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "ss-item" + (String(it.value) === String(curVal) ? " active" : "");
+      btn.className = "ss-item" + (isActive ? " active" : "");
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
       btn.innerHTML = `<span class="ss-mark"></span><span class="ss-label">${escapeHtml(it.label)}</span>`;
       btn.addEventListener("click", () => {
         stormCloseSelectMenu();
         onPick(it.value, it.label);
       });
-      list.appendChild(btn);
+      btns.push(btn);
+      frag.appendChild(btn);
+    });
+    list.appendChild(frag);
+    list.addEventListener("keydown", (e) => {
+      const idx = btns.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const next = btns[(idx + 1) % btns.length];
+        if (next) next.focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prev = btns[(idx - 1 + btns.length) % btns.length];
+        if (prev) prev.focus();
+      } else if (e.key === "Home" && btns[0]) {
+        e.preventDefault();
+        btns[0].focus();
+      } else if (e.key === "End" && btns.length) {
+        e.preventDefault();
+        btns[btns.length - 1].focus();
+      }
     });
     menu.appendChild(list);
 
@@ -289,6 +512,9 @@
     });
     portal.appendChild(menu);
     document.body.appendChild(portal);
+
+    const activeBtn = btns.find((b) => b.getAttribute("aria-selected") === "true") || btns[0];
+    if (activeBtn) setTimeout(() => activeBtn.focus(), 10);
   }
 
   function stormOpenSelectMenu(selectEl, triggerEl) {
@@ -322,7 +548,7 @@
     const lblEl = row ? row.querySelector(".form-label") : null;
     const lblIconSvg = lblEl ? lblEl.querySelector("svg") : null;
     const icoHtml = lblIconSvg ? lblIconSvg.outerHTML : "";
-    trig.innerHTML = `<span class="ss-trig-left">${icoHtml}<span class="ss-trig-label">${escapeHtml(lbl)}</span></span><svg class="ss-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+    trig.innerHTML = `<span class="ss-trig-left">${icoHtml}<span class="ss-trig-label">${escapeHtml(lbl)}</span></span><svg class="ss-chev" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
   }
 
   function stormSyncAllSelects() {
@@ -426,9 +652,7 @@
       if ($("packOutPath").value) {
         $("packOutPath").value = $("packOutPath").value.replace(/\.(tar\.\w+|\w+)$/i, `.${v}`);
       }
-      if ($("chkSolid")) {
-        if (v === "7z") $("chkSolid").checked = true;
-      }
+      if ($("chkSolid") && v === "7z") $("chkSolid").checked = true;
       renderFooter();
     });
     mountDropdown("ddPackProfile", profiles, state.curPackProfile, (v) => { state.curPackProfile = v; });
@@ -440,7 +664,6 @@
     });
     mountDropdown("ddDefProfile", profiles, state.settings.resource_profile || "balanced", (v) => {
       saveSettingsPatch({ resource_profile: v });
-      $("statProfile").textContent = profileLabel(v);
     });
     mountDropdown("ddPostQueue", postActions, state.settings.post_queue_action || "none", (v) => saveSettingsPatch({ post_queue_action: v }));
     populateLanguageSelect();
@@ -458,7 +681,7 @@
       { v: 0, k: "preset_store" }, { v: 1, k: "preset_fastest" }, { v: 2, k: "preset_fast" },
       { v: 3, k: "preset_normal" }, { v: 5, k: "preset_max" }, { v: 6, k: "preset_ultra" },
     ];
-    box.innerHTML = "";
+    const frag = document.createDocumentFragment();
     items.forEach((it) => {
       const b = document.createElement("button");
       b.type = "button";
@@ -473,19 +696,28 @@
         }
         renderLevelPresets();
       };
-      box.appendChild(b);
+      frag.appendChild(b);
     });
+    box.innerHTML = "";
+    box.appendChild(frag);
   }
 
   function renderFooter() {
     const active = state.jobs.filter((j) => j.status === "running" || j.status === "paused" || j.status === "queued");
     const busy = active.some((j) => j.status === "running");
-    $("liveDot").classList.toggle("busy", busy);
-    $("footDot").classList.toggle("busy", busy);
+    $("liveDot")?.classList.toggle("busy", busy);
+    $("footDot")?.classList.toggle("busy", busy);
     const stText = busy ? t("status_busy") : t("status_ready");
-    $("liveStatusText").textContent = stText;
-    $("footState").textContent = stText;
-    $("footApp").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.6"}`;
+    if ($("liveStatusText")) $("liveStatusText").textContent = stText;
+    if ($("footState")) $("footState").textContent = stText;
+    if ($("footApp")) $("footApp").textContent = "STORM ARCHIVATOR";
+
+    const qFoot = $("sidebarQueueFooter");
+    const qCnt = $("sidebarQueueCount");
+    if (qFoot && qCnt) {
+      qCnt.textContent = String(active.length);
+      qFoot.classList.toggle("hidden", active.length === 0);
+    }
 
     let center = `${(state.settings.default_format || "zip").toUpperCase()} (${t("foot_zip_default")})`;
     if (active.length > 0) {
@@ -493,21 +725,20 @@
     } else if (state.archive) {
       center = `${state.archive.file_name} | ${state.archive.entry_count} ${t("unit_items")}`;
     }
-    $("footContext").textContent = center;
+    if ($("footContext")) $("footContext").textContent = center;
 
     const ramText = `${Math.round(state.telemetry.ram_mb || 0)} ${t("unit_mb")}`;
     const cpuText = `${(state.telemetry.cpu_pct || 0).toFixed(0)}%`;
-    $("statRam").textContent = ramText;
-    $("footRam").textContent = `${t("foot_ram")}: ${ramText}`;
-    $("footCpu").textContent = `${t("foot_cpu")}: ${cpuText}`;
-    $("footMode").textContent = state.system.portable ? t("foot_portable") : t("foot_installed");
+    if ($("footRam")) $("footRam").textContent = `${t("foot_ram")}: ${ramText}`;
+    if ($("footCpu")) $("footCpu").textContent = `${t("foot_cpu")}: ${cpuText}`;
+    if ($("footMode")) $("footMode").textContent = state.system.portable ? t("foot_portable") : t("foot_installed");
     const wr = state.system.detected_winrar ? t("bridge_ok") : t("bridge_no");
     const z7 = state.system.detected_7zip ? t("bridge_ok") : t("bridge_no");
-    $("footBridges").textContent = `WinRAR: ${wr} | 7-Zip: ${z7}`;
+    if ($("footBridges")) $("footBridges").textContent = `WinRAR: ${wr} | 7-Zip: ${z7}`;
   }
 
   function renderAboutAndSystem() {
-    const ver = state.system.version || "1.3.6";
+    const ver = state.system.version || "1.4.0";
     const modeLbl = state.system.portable ? t("foot_portable") : t("foot_installed");
     const dataDir = state.system.data_dir || "";
     const pathLine = $("sysDataDirLine");
@@ -531,12 +762,11 @@
     const preview = $("appearancePreview");
     if (!preview) return;
     const s = state.settings || {};
-    const themeId = previewHover.theme || s.theme || "midnight";
+    const themeId = normalizeThemeId(previewHover.theme || s.theme || "day");
     const themeObj = THEMES.find((th) => th.id === themeId) || THEMES[0];
     const accentHex = String(previewHover.accent || s.accent || "#8B5CF6").toUpperCase();
     const rawFontId = previewHover.font || s.font || "Century Gothic";
-    const fontId = rawFontId === "Orbitron" ? "Rajdhani" : rawFontId;
-    const fontObj = FONTS.find((f) => f.id === fontId) || FONTS[0];
+    const fontObj = FONTS.find((f) => f.id === rawFontId || f.label === rawFontId) || FONTS[0];
 
     preview.setAttribute("data-preview-theme", themeObj.id);
     preview.style.setProperty("--prev-bg", themeObj.bg);
@@ -581,11 +811,39 @@
     modal.style.height = `${h}px`;
   }
 
+  function setSidebarWidthPx(px) {
+    const clamped = Math.round(Math.max(224, Math.min(420, Number(px) || 268)));
+    document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+    const resizer = $("sidebarResizer");
+    if (resizer) resizer.setAttribute("aria-valuenow", String(clamped));
+    return clamped;
+  }
+
   function applyAppearance() {
     const s = state.settings;
-    document.body.className = `theme-${s.theme || "midnight"}${s.sidebar_collapsed ? " sidebar-collapsed" : ""}`;
+    const themeId = normalizeThemeId(s.theme || "day");
+    const themeCls = themeCssClass(themeId);
+    const collapsed = Boolean(s.sidebar_collapsed);
+    const structId = STRUCTURES.some((x) => x.id === s.nav_structure) ? s.nav_structure : "s1";
+    const iconPack = ICON_PACKS.some((x) => x.id === s.icon_pack) ? s.icon_pack : "studio_3d";
+    const layoutView = LAYOUT_VIEWS.some((x) => x.id === s.layout_view) ? s.layout_view : "flagship";
+
+    document.documentElement.className = themeCls;
+    document.documentElement.dataset.theme = themeId;
+    document.body.className = `${themeCls}${collapsed ? " sidebar-collapsed" : ""}`;
+    document.body.dataset.theme = themeId;
+    document.body.dataset.struct = structId;
+    document.body.dataset.iconPack = iconPack;
+    document.body.dataset.layoutView = layoutView;
+
+    const sbEl = $("sidebar");
+    if (sbEl) sbEl.classList.toggle("collapsed", collapsed);
+    if ($("chkIconOnlyMode")) $("chkIconOnlyMode").checked = collapsed;
+    $("btnToggleSidebar")?.classList.toggle("active", collapsed);
+
+    setSidebarWidthPx(s.sidebar_width || 268);
+
     if (window.StormCharts && window.StormCharts.syncStormCanvas) window.StormCharts.syncStormCanvas();
-    $("btnToggleSidebar")?.classList.toggle("active", Boolean(s.sidebar_collapsed));
 
     const acc = String(s.accent || "#8B5CF6").toUpperCase();
     const grad = getAccentButtonGrad(acc);
@@ -595,26 +853,27 @@
     document.documentElement.style.setProperty("--s-btn-top", grad.top);
     document.documentElement.style.setProperty("--s-btn-bot", grad.bot);
 
-    const rawFont = s.font === "Orbitron" ? "Rajdhani" : (s.font || "Century Gothic");
-    const fontObj = FONTS.find((f) => f.id === rawFont) || FONTS[0];
+    const rawFont = s.font || "Century Gothic";
+    const fontObj = FONTS.find((f) => f.id === rawFont || f.label === rawFont) || FONTS[0];
     document.documentElement.style.setProperty("--font-family", fontObj.family);
     const scale = getScaleFactor();
     document.documentElement.style.setProperty("--ui-scale", String(scale));
 
     const lang = getActiveLang();
     window.STORM_I18N.setLang(lang);
+    applyFallbackI18nDom();
 
-    $("titlebarText").textContent = `STORM ARCHIVATOR ${state.system.version || "1.3.6"}`;
-    $("aboutVersion").textContent = state.system.version || "1.3.6";
-    $("statCores").textContent = String(state.system.logical_cores || "-");
-    $("statFormats").textContent = `${state.allExts.length}+`;
-    $("statProfile").textContent = profileLabel(s.resource_profile || "balanced");
+    if ($("titlebarText")) $("titlebarText").textContent = "STORM ARCHIVATOR";
+    if ($("aboutVersion")) $("aboutVersion").textContent = state.system.version || "1.4.0";
 
     applySettingsModalSize();
     rebuildLocalizedDropdowns();
     renderLevelPresets();
     renderThemeChips();
     renderAccentDots();
+    renderStructureGrid();
+    renderIconPackGrid();
+    renderLayoutViewGrid();
     renderFontPills();
     applyAppearancePreview();
     renderAboutAndSystem();
@@ -641,16 +900,29 @@
     const next = !state.settings.sidebar_collapsed;
     saveSettingsPatch({ sidebar_collapsed: next });
     document.body.classList.toggle("sidebar-collapsed", next);
+    $("sidebar")?.classList.toggle("collapsed", next);
     $("btnToggleSidebar")?.classList.toggle("active", next);
+    if ($("chkIconOnlyMode")) $("chkIconOnlyMode").checked = next;
     setTimeout(() => {
       if (state.curView === "tasks") renderJobs();
       else if (state.curView === "benchmark") window.StormCharts.drawBenchmarkBars($("benchChart"), state.benchRows);
-    }, 240);
+    }, 180);
   }
 
   function switchView(name) {
     state.curView = name;
-    document.querySelectorAll(".nav-pill").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+    document.querySelectorAll(".nav-pill").forEach((b) => {
+      const act = b.dataset.view === name;
+      b.classList.toggle("active", act);
+      if (act) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    document.querySelectorAll(".mob-tab-btn").forEach((b) => {
+      const act = b.dataset.view === name;
+      b.classList.toggle("active", act);
+      if (act) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
     document.querySelectorAll(".view-pane").forEach((p) => p.classList.toggle("hidden", p.id !== `view-${name}`));
     if (name === "tasks") {
       renderJobs();
@@ -791,24 +1063,27 @@
     if (!box) return;
     box.innerHTML = "";
     if (!state.archive) return;
+    const frag = document.createDocumentFragment();
     const rootBtn = document.createElement("button");
     rootBtn.type = "button";
     rootBtn.className = "crumb-btn";
     rootBtn.textContent = t("crumb_root");
     rootBtn.onclick = () => { state.archiveDir = ""; renderArchiveEntries(); };
-    box.appendChild(rootBtn);
-    if (!state.archiveDir) return;
-    let acc = "";
-    state.archiveDir.split("/").filter(Boolean).forEach((seg) => {
-      acc += (acc ? "/" : "") + seg;
-      const snap = acc;
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "crumb-btn";
-      b.textContent = seg;
-      b.onclick = () => { state.archiveDir = snap; renderArchiveEntries(); };
-      box.appendChild(b);
-    });
+    frag.appendChild(rootBtn);
+    if (state.archiveDir) {
+      let acc = "";
+      state.archiveDir.split("/").filter(Boolean).forEach((seg) => {
+        acc += (acc ? "/" : "") + seg;
+        const snap = acc;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "crumb-btn";
+        b.textContent = seg;
+        b.onclick = () => { state.archiveDir = snap; renderArchiveEntries(); };
+        frag.appendChild(b);
+      });
+    }
+    box.appendChild(frag);
   }
 
   let expVirtualRows = [];
@@ -825,7 +1100,6 @@
     const showTreeName = !q && state.treeMode;
 
     if (!wrap || total <= 120) {
-      // Fast direct path for small/medium directories
       const html = [];
       for (let i = 0; i < total; i++) {
         html.push(buildEntryRowHtml(expVirtualRows[i], i, showTreeName));
@@ -856,21 +1130,21 @@
 
   function buildEntryRowHtml(e, idx, showTreeName) {
     if (e.__upDir) {
-      return `<tr data-vidx="${idx}" data-up="1"><td colspan="7"><span class="cell-name"><strong>..</strong></span></td></tr>`;
+      return `<tr tabindex="0" data-vidx="${idx}" data-up="1"><td colspan="7" data-label="${escapeHtml(t("col_name"))}"><span class="cell-name"><strong>..</strong></span></td></tr>`;
     }
     const sel = state.selectedEntries.has(e.path) ? " class=\"selected\"" : "";
     const iconSvg = e.is_dir
-      ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`
-      : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+      ? `<svg class="storm-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="var(--ico-amber)" fill-opacity="0.24" stroke="var(--ico-amber)"/><path d="M3 10h18" stroke="var(--ico-orange)"/></svg>`
+      : `<svg class="storm-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="var(--ico-sky)" fill-opacity="0.20" stroke="var(--ico-sky)"/><polyline points="14 2 14 8 20 8" stroke="var(--ico-cyan)"/></svg>`;
     const lock = e.encrypted ? ` [${t("tag_encrypted")}]` : "";
-    return `<tr${sel} data-vidx="${idx}">
-      <td><span class="cell-name">${iconSvg}<span>${escapeHtml(showTreeName ? (e.name || e.path) : e.path)}${escapeHtml(lock)}</span></span></td>
-      <td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td>
-      <td class="mono">${e.is_dir ? "-" : fmtBytes(e.packed_size)}</td>
-      <td class="mono">${e.is_dir || !e.size ? "-" : e.ratio.toFixed(1) + "%"}</td>
-      <td><span class="pill-tag">${escapeHtml(e.method)}</span></td>
-      <td class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>
-      <td class="mono">${e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : "-"}</td>
+    return `<tr${sel} tabindex="0" data-vidx="${idx}">
+      <td data-label="${escapeHtml(t("col_name"))}"><span class="cell-name">${iconSvg}<span>${escapeHtml(showTreeName ? (e.name || e.path) : e.path)}${escapeHtml(lock)}</span></span></td>
+      <td data-label="${escapeHtml(t("col_size"))}" class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td>
+      <td data-label="${escapeHtml(t("col_packed"))}" class="mono">${e.is_dir ? "-" : fmtBytes(e.packed_size)}</td>
+      <td data-label="${escapeHtml(t("col_ratio"))}" class="mono">${e.is_dir || !e.size ? "-" : e.ratio.toFixed(1) + "%"}</td>
+      <td data-label="${escapeHtml(t("col_method"))}"><span class="pill-tag">${escapeHtml(e.method)}</span></td>
+      <td data-label="${escapeHtml(t("col_mod"))}" class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>
+      <td data-label="${escapeHtml(t("col_crc"))}" class="mono">${e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : "-"}</td>
     </tr>`;
   }
 
@@ -890,9 +1164,7 @@
         });
       }, { passive: true });
     }
-    body.addEventListener("click", (ev) => {
-      const tr = ev.target.closest("tr[data-vidx]");
-      if (!tr) return;
+    const selectRow = (tr, ev) => {
       const idx = Number(tr.dataset.vidx);
       const e = expVirtualRows[idx];
       if (!e) return;
@@ -903,7 +1175,7 @@
         renderArchiveEntries();
         return;
       }
-      if (ev.ctrlKey) {
+      if (ev && ev.ctrlKey) {
         if (state.selectedEntries.has(e.path)) state.selectedEntries.delete(e.path);
         else state.selectedEntries.add(e.path);
         tr.classList.toggle("selected", state.selectedEntries.has(e.path));
@@ -914,10 +1186,8 @@
         tr.classList.add("selected");
       }
       if (!e.is_dir) loadPreview(e.path);
-    });
-    body.addEventListener("dblclick", (ev) => {
-      const tr = ev.target.closest("tr[data-vidx]");
-      if (!tr) return;
+    };
+    const activateRow = (tr) => {
       const idx = Number(tr.dataset.vidx);
       const e = expVirtualRows[idx];
       if (!e) return;
@@ -931,6 +1201,23 @@
         renderArchiveEntries();
       } else {
         openOrRunEntry(e.path, false);
+      }
+    };
+    body.addEventListener("click", (ev) => {
+      const tr = ev.target.closest("tr[data-vidx]");
+      if (tr) selectRow(tr, ev);
+    });
+    body.addEventListener("dblclick", (ev) => {
+      const tr = ev.target.closest("tr[data-vidx]");
+      if (tr) activateRow(tr);
+    });
+    body.addEventListener("keydown", (ev) => {
+      const tr = ev.target.closest("tr[data-vidx]");
+      if (!tr) return;
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        if (ev.key === "Enter") activateRow(tr);
+        else selectRow(tr, ev);
       }
     });
   }
@@ -946,7 +1233,6 @@
       return;
     }
 
-    // Update sort header indicators
     document.querySelectorAll("#view-explorer th[data-sort]").forEach((th) => {
       const key = th.dataset.sort;
       const base = t(th.dataset.i18n || "") || key.toUpperCase();
@@ -1269,22 +1555,25 @@
   function renderPackSources() {
     const list = $("packSourcesList");
     if (!list) return;
-    list.innerHTML = "";
     $("packCount").textContent = String(state.packSources.length);
     if (!state.packSources.length) {
       list.innerHTML = `<div style="color:var(--muted);padding:16px;text-align:center;">${escapeHtml(t("pack_empty_src"))}</div>`;
       return;
     }
+    const frag = document.createDocumentFragment();
     state.packSources.forEach((p, idx) => {
       const row = document.createElement("div");
       row.className = "source-chip";
-      row.innerHTML = `<span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p)}</span><button class="btn-3d sm danger icon-sq" type="button" style="width:26px;height:26px;"><svg viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>`;
+      const lbl = escapeHtml(t("btn_delete"));
+      row.innerHTML = `<span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p)}</span><button class="btn-3d sm danger icon-sq" type="button" aria-label="${lbl}" title="${lbl}" style="width:26px;height:26px;"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6" stroke="var(--ico-amber)"/><path d="M19 6l-1 14H6L5 6" stroke="var(--ico-rose)"/><line x1="10" y1="11" x2="10" y2="17" stroke="var(--ico-amber)"/><line x1="14" y1="11" x2="14" y2="17" stroke="var(--ico-amber)"/></svg></button>`;
       row.querySelector("button").addEventListener("click", () => {
         state.packSources.splice(idx, 1);
         renderPackSources();
       });
-      list.appendChild(row);
+      frag.appendChild(row);
     });
+    list.innerHTML = "";
+    list.appendChild(frag);
     if (!$("packOutPath").value && state.packSources[0]) {
       const first = state.packSources[0].replace(/[\\/]+$/, "");
       const base = first.split(/[\\/]/).pop() || "archive";
@@ -1362,11 +1651,15 @@
   function renderFsTable() {
     const body = $("fsTableBody");
     if (!body) return;
-    body.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    const colName = escapeHtml(t("col_name"));
+    const colSize = escapeHtml(t("col_size"));
+    const colMod = escapeHtml(t("col_mod"));
     (state.fsEntries || []).slice(0, 500).forEach((e) => {
       const tr = document.createElement("tr");
+      tr.tabIndex = 0;
       const prefix = e.is_dir ? `[${t("dir_tag")}] ` : "";
-      tr.innerHTML = `<td>${escapeHtml(prefix + e.name)}</td><td class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td><td class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>`;
+      tr.innerHTML = `<td data-label="${colName}">${escapeHtml(prefix + e.name)}</td><td data-label="${colSize}" class="mono">${e.is_dir ? "-" : fmtBytes(e.size)}</td><td data-label="${colMod}" class="mono tabular">${escapeHtml(fmtDateTime(e.modified))}</td>`;
       tr.addEventListener("click", (ev) => {
         if (ev.ctrlKey) {
           if (state.fsSelected.has(e.path)) { state.fsSelected.delete(e.path); tr.classList.remove("selected"); }
@@ -1383,8 +1676,10 @@
         else if (e.is_archive) openArchive(e.path);
         else window.__stormAddPackSources([e.path]);
       });
-      body.appendChild(tr);
+      frag.appendChild(tr);
     });
+    body.innerHTML = "";
+    body.appendChild(frag);
   }
 
   async function loadFs(path) {
@@ -1410,25 +1705,27 @@
   function renderJobs() {
     const active = state.jobs.filter((j) => j.status === "running" || j.status === "paused" || j.status === "queued");
     const badge = $("activeJobsBadge");
-    badge.textContent = String(active.length);
-    badge.classList.toggle("hidden", active.length === 0);
+    if (badge) {
+      badge.textContent = String(active.length);
+      badge.classList.toggle("hidden", active.length === 0);
+    }
     renderFooter();
 
     const chartSource = active[0] || state.jobs[0];
     const samples = chartSource ? chartSource.speed_history : [];
     const peak = samples.length ? Math.max(...samples.map((s) => s.mb_s || 0)) : 0;
-    $("chartPeakLbl").textContent = `${peak.toFixed(0)} ${t("unit_mbs")} ${t("unit_peak")}`;
+    if ($("chartPeakLbl")) $("chartPeakLbl").textContent = `${peak.toFixed(0)} ${t("unit_mbs")} ${t("unit_peak")}`;
     if (state.curView === "tasks") {
       window.StormCharts.drawThroughputChart($("speedChart"), samples);
     }
 
     const list = $("jobsList");
     if (!list) return;
-    list.innerHTML = "";
     if (!state.jobs.length) {
       list.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);">${escapeHtml(t("jobs_empty"))}</div>`;
       return;
     }
+    const frag = document.createDocumentFragment();
     state.jobs.forEach((j) => {
       const card = document.createElement("div");
       card.className = "job-card";
@@ -1458,7 +1755,7 @@
           <span>${escapeHtml(t("job_time"))}: <strong>${fmtDuration(j.elapsed_ms)}</strong></span>
           ${j.eta_ms > 0 ? `<span>${escapeHtml(t("job_eta"))}: <strong>${fmtDuration(j.eta_ms)}</strong></span>` : ""}
           ${j.current_file ? `<span style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t("job_file"))}: ${escapeHtml(j.current_file)}</span>` : ""}
-          ${j.error ? `<span style="color:#f87171;">${escapeHtml(j.error)}</span>` : ""}
+          ${j.error ? `<span style="color:var(--rose);">${escapeHtml(j.error)}</span>` : ""}
         </div>
       `;
       card.querySelectorAll("[data-act]").forEach((b) => {
@@ -1467,56 +1764,63 @@
       card.querySelectorAll("[data-open]").forEach((b) => {
         b.addEventListener("click", () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "show_explorer", arg: b.dataset.open }) }));
       });
-      list.appendChild(card);
+      frag.appendChild(card);
     });
+    list.innerHTML = "";
+    list.appendChild(frag);
   }
 
   function renderBenchTable() {
     const body = $("benchTableBody");
     if (!body) return;
-    body.innerHTML = "";
+    const frag = document.createDocumentFragment();
     state.benchRows.forEach((r) => {
       const tr = document.createElement("tr");
       const ok = Boolean(r.verified || r.ok);
       tr.innerHTML = `
-        <td><strong>${escapeHtml(r.tool)}</strong></td>
-        <td><span class="pill-tag">${escapeHtml(r.format)}</span></td>
-        <td>${escapeHtml(r.profile)}</td>
-        <td class="mono">${Number(r.output_mb || 0).toFixed(2)} ${escapeHtml(t("unit_mb"))}</td>
-        <td class="mono">${Number(r.ratio_pct || 0).toFixed(1)}%</td>
-        <td class="mono" style="color:var(--emerald);font-weight:700;">${Number(r.pack_mb_s || 0).toFixed(1)} ${escapeHtml(t("unit_mbs"))}</td>
-        <td class="mono" style="color:#38bdf8;font-weight:700;">${Number(r.unpack_mb_s || 0).toFixed(1)} ${escapeHtml(t("unit_mbs"))}</td>
-        <td style="color:${ok ? "var(--emerald)" : "#f87171"};font-weight:700;">${escapeHtml(ok ? t("ok_label") : t("err_label"))}</td>
+        <td data-label="${escapeHtml(t("bcol_engine"))}"><strong>${escapeHtml(r.tool)}</strong></td>
+        <td data-label="${escapeHtml(t("col_format"))}"><span class="pill-tag">${escapeHtml(r.format)}</span></td>
+        <td data-label="${escapeHtml(t("bcol_profile"))}">${escapeHtml(r.profile)}</td>
+        <td data-label="${escapeHtml(t("bcol_size"))}" class="mono">${Number(r.output_mb || 0).toFixed(2)} ${escapeHtml(t("unit_mb"))}</td>
+        <td data-label="${escapeHtml(t("col_ratio"))}" class="mono">${Number(r.ratio_pct || 0).toFixed(1)}%</td>
+        <td data-label="${escapeHtml(t("bcol_pack"))}" class="mono" style="color:var(--ico-emerald);font-weight:700;">${Number(r.pack_mb_s || 0).toFixed(1)} ${escapeHtml(t("unit_mbs"))}</td>
+        <td data-label="${escapeHtml(t("bcol_unpack"))}" class="mono" style="color:var(--ico-cyan);font-weight:700;">${Number(r.unpack_mb_s || 0).toFixed(1)} ${escapeHtml(t("unit_mbs"))}</td>
+        <td data-label="${escapeHtml(t("bcol_ok"))}" style="color:${ok ? "var(--ico-emerald)" : "var(--ico-rose)"};font-weight:700;">${escapeHtml(ok ? t("ok_label") : t("err_label"))}</td>
       `;
-      body.appendChild(tr);
+      frag.appendChild(tr);
     });
+    body.innerHTML = "";
+    body.appendChild(frag);
     window.StormCharts.drawBenchmarkBars($("benchChart"), state.benchRows);
   }
 
   function renderThemeChips() {
     const grid = $("themeChips");
     if (!grid) return;
-    grid.innerHTML = "";
+    const curTheme = normalizeThemeId(state.settings.theme || "day");
+    const frag = document.createDocumentFragment();
     THEMES.forEach((th) => {
       const b = document.createElement("button");
       b.type = "button";
       b.dataset.theme = th.id;
-      b.className = `theme-chip${state.settings.theme === th.id ? " active" : ""}`;
-      b.innerHTML = `<span class="theme-swatch" style="background:${th.swatch};"></span>${escapeHtml(th.name)}`;
+      b.className = `theme-chip${curTheme === th.id ? " active" : ""}`;
+      b.innerHTML = `<span class="theme-swatch" style="background:${th.swatch};"></span><span>${escapeHtml(th.name)}</span>`;
       b.addEventListener("click", () => {
         previewHover.theme = null;
         saveSettingsPatch({ theme: th.id });
         applyAppearance();
       });
-      grid.appendChild(b);
+      frag.appendChild(b);
     });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
   }
 
   function renderAccentDots() {
     const grid = $("accentDots");
     if (!grid) return;
-    grid.innerHTML = "";
     const curAcc = String(state.settings.accent || "#8B5CF6").toUpperCase();
+    const frag = document.createDocumentFragment();
     ACCENTS.forEach((hex) => {
       const d = document.createElement("button");
       d.type = "button";
@@ -1524,25 +1828,92 @@
       d.className = `accent-dot${curAcc === hex ? " active" : ""}`;
       d.style.background = hex;
       d.title = hex;
+      d.setAttribute("aria-label", hex);
       d.addEventListener("click", () => {
         previewHover.accent = null;
         saveSettingsPatch({ accent: hex });
         applyAppearance();
       });
-      grid.appendChild(d);
+      frag.appendChild(d);
     });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
+  }
+
+  function renderStructureGrid() {
+    const grid = $("structGrid");
+    if (!grid) return;
+    const cur = state.settings.nav_structure || "s1";
+    const frag = document.createDocumentFragment();
+    STRUCTURES.forEach((st) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.struct = st.id;
+      b.className = `hyp-opt-btn${cur === st.id ? " active" : ""}`;
+      b.textContent = t(st.key);
+      b.addEventListener("click", () => {
+        saveSettingsPatch({ nav_structure: st.id });
+        applyAppearance();
+      });
+      frag.appendChild(b);
+    });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
+  }
+
+  function renderIconPackGrid() {
+    const grid = $("iconPackGrid");
+    if (!grid) return;
+    const cur = state.settings.icon_pack || "studio_3d";
+    const frag = document.createDocumentFragment();
+    ICON_PACKS.forEach((pk) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.iconPack = pk.id;
+      b.className = `hyp-opt-btn${cur === pk.id ? " active" : ""}`;
+      b.textContent = t(pk.key);
+      b.addEventListener("click", () => {
+        saveSettingsPatch({ icon_pack: pk.id });
+        applyAppearance();
+      });
+      frag.appendChild(b);
+    });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
+  }
+
+  function renderLayoutViewGrid() {
+    const grid = $("layoutViewGrid");
+    if (!grid) return;
+    const cur = state.settings.layout_view || "flagship";
+    const frag = document.createDocumentFragment();
+    LAYOUT_VIEWS.forEach((vw) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.layoutView = vw.id;
+      b.className = `hyp-opt-btn${cur === vw.id ? " active" : ""}`;
+      b.textContent = t(vw.key);
+      b.addEventListener("click", () => {
+        saveSettingsPatch({ layout_view: vw.id });
+        applyAppearance();
+      });
+      frag.appendChild(b);
+    });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
   }
 
   function renderFontPills() {
     const grid = $("fontPills");
     if (!grid) return;
-    grid.innerHTML = "";
-    const activeFontId = state.settings.font === "Orbitron" ? "Rajdhani" : (state.settings.font || "Century Gothic");
+    const rawFont = state.settings.font || "Century Gothic";
+    const activeFont = FONTS.find((f) => f.id === rawFont || f.label === rawFont) || FONTS[0];
+    const frag = document.createDocumentFragment();
     FONTS.forEach((f) => {
       const p = document.createElement("button");
       p.type = "button";
       p.dataset.font = f.id;
-      p.className = `font-pill${activeFontId === f.id ? " active" : ""}`;
+      p.className = `font-pill${activeFont.id === f.id ? " active" : ""}`;
       p.style.fontFamily = f.family;
       p.textContent = f.label;
       p.addEventListener("click", () => {
@@ -1550,15 +1921,17 @@
         saveSettingsPatch({ font: f.id });
         applyAppearance();
       });
-      grid.appendChild(p);
+      frag.appendChild(p);
     });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
   }
 
   function renderAssocGrid() {
     const grid = $("assocGrid");
     if (!grid) return;
     const q = ($("assocSearch")?.value || "").trim().toLowerCase();
-    grid.innerHTML = "";
+    const frag = document.createDocumentFragment();
     state.allExts
       .filter((ext) => !q || ext.toLowerCase().includes(q))
       .forEach((ext) => {
@@ -1570,15 +1943,17 @@
           if (ev.target.checked) state.assocSelected.add(ext);
           else state.assocSelected.delete(ext);
         });
-        grid.appendChild(lbl);
+        frag.appendChild(lbl);
       });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
   }
 
   function renderFormatsMatrix() {
     const grid = $("formatsMatrixGrid");
     if (!grid) return;
     const q = ($("fmtMatrixSearch")?.value || "").trim().toLowerCase();
-    grid.innerHTML = "";
+    const frag = document.createDocumentFragment();
     (state.formatCatalog || [])
       .filter((c) => !q || c.label.toLowerCase().includes(q) || c.extensions.some((x) => x.includes(q)))
       .forEach((cat) => {
@@ -1595,19 +1970,21 @@
           <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px;">${rTag}${wTag}${eTag}</div>
           <div class="mono" style="font-size:11px;color:var(--muted);line-height:1.5;">${cat.extensions.map((x) => "." + x).join(" ")}</div>
         `;
-        grid.appendChild(card);
+        frag.appendChild(card);
       });
+    grid.innerHTML = "";
+    grid.appendChild(frag);
   }
 
   function renderVault(vault) {
     const box = $("vaultList");
     if (!box) return;
-    box.innerHTML = "";
     const list = Array.isArray(vault) ? vault : [];
     if (!list.length) {
       box.innerHTML = `<div class="vault-empty">${escapeHtml(t("vault_empty"))}</div>`;
       return;
     }
+    const frag = document.createDocumentFragment();
     list.forEach((v) => {
       const card = document.createElement("div");
       card.className = "vault-card";
@@ -1641,8 +2018,10 @@
         if (state.curPackVaultId === v.id) { state.curPackVaultId = ""; renderPackVaultHint(); }
         renderVault(res.vault);
       });
-      box.appendChild(card);
+      frag.appendChild(card);
     });
+    box.innerHTML = "";
+    box.appendChild(frag);
   }
 
   function renderGuide() {
@@ -1701,7 +2080,6 @@
       showUpdateModal(info);
     }
   };
-  // Law 56: silent when up to date!
   window.__stormOnUpdateResult = function (info) {
     if (info && info.has_update) showUpdateModal(info);
   };
@@ -1736,6 +2114,9 @@
     renderAssocGrid();
     renderThemeChips();
     renderAccentDots();
+    renderStructureGrid();
+    renderIconPackGrid();
+    renderLayoutViewGrid();
     renderFontPills();
     applyAppearancePreview();
     renderAboutAndSystem();
@@ -1743,6 +2124,112 @@
     const selScale = $("setScale");
     if (selScale) selScale.value = state.settings.scale || "auto";
     stormSyncAllSelects();
+  }
+
+  /* Ctrl+K Smart Search & Hotkeys (?) (P1-125) */
+  function buildSmartSearchItems(query) {
+    const q = String(query || "").trim().toLowerCase();
+    const items = [
+      { kind: t("ctrlk_type_view"), label: t("nav_explorer"), hint: "Explorer", run: () => switchView("explorer") },
+      { kind: t("ctrlk_type_view"), label: t("nav_pack"), hint: "HyperZIP", run: () => switchView("pack") },
+      { kind: t("ctrlk_type_view"), label: t("nav_tasks"), hint: "Queue", run: () => switchView("tasks") },
+      { kind: t("ctrlk_type_view"), label: t("nav_convert"), hint: "Batch", run: () => switchView("convert") },
+      { kind: t("ctrlk_type_view"), label: t("nav_tools"), hint: "Hash / Diff / Repair", run: () => switchView("tools") },
+      { kind: t("ctrlk_type_view"), label: t("nav_bench"), hint: "WinRAR / 7-Zip", run: () => switchView("benchmark") },
+      { kind: t("ctrlk_type_view"), label: t("nav_guide"), hint: "F1", run: () => switchView("guide") },
+      { kind: t("ctrlk_type_action"), label: t("btn_open_arch"), hint: "Open", run: () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_archive" }) }) },
+      { kind: t("ctrlk_type_action"), label: t("btn_formats_matrix"), hint: "160+", run: () => { renderFormatsMatrix(); openModalEl("formatsBackdrop"); } },
+      { kind: t("ctrlk_type_action"), label: t("settings_title"), hint: "Settings", run: openSettings },
+      { kind: t("ctrlk_type_action"), label: t("hotkeys_title"), hint: "?", run: openHotkeysModal },
+    ];
+    if (state.archive && Array.isArray(state.archive.entries)) {
+      let added = 0;
+      for (const e of state.archive.entries) {
+        if (q && !e.path.toLowerCase().includes(q)) continue;
+        items.push({
+          kind: t("ctrlk_type_entry"),
+          label: e.path,
+          hint: e.is_dir ? "DIR" : fmtBytes(e.size),
+          run: () => {
+            switchView("explorer");
+            if (e.is_dir) {
+              state.archiveDir = e.path.replace(/\/+$/, "");
+              renderArchiveEntries();
+            } else {
+              state.selectedEntries.clear();
+              state.selectedEntries.add(e.path);
+              renderArchiveEntries();
+              loadPreview(e.path);
+            }
+          },
+        });
+        if (++added >= 24) break;
+      }
+    }
+    return items.filter((it) => !q || it.label.toLowerCase().includes(q) || it.kind.toLowerCase().includes(q) || it.hint.toLowerCase().includes(q));
+  }
+
+  function renderCtrlKList() {
+    const list = $("ctrlKList");
+    const inp = $("ctrlKInput");
+    if (!list) return;
+    const items = buildSmartSearchItems(inp ? inp.value : "");
+    state.ctrlKItems = items;
+    if (state.ctrlKIndex >= items.length) state.ctrlKIndex = 0;
+    if (!items.length) {
+      list.innerHTML = `<div class="vault-empty">${escapeHtml(t("ctrlk_empty"))}</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    items.forEach((it, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "option";
+      btn.className = `hyp-cmd-item${idx === state.ctrlKIndex ? " selected" : ""}`;
+      btn.setAttribute("aria-selected", idx === state.ctrlKIndex ? "true" : "false");
+      btn.innerHTML = `<span><span class="pill-tag" style="margin-right:6px;">${escapeHtml(it.kind)}</span>${escapeHtml(it.label)}</span><span class="mono" style="font-size:11px;">${escapeHtml(it.hint)}</span>`;
+      btn.addEventListener("click", () => {
+        closeModalEl("ctrlKBackdrop", true);
+        it.run();
+      });
+      frag.appendChild(btn);
+    });
+    list.innerHTML = "";
+    list.appendChild(frag);
+  }
+
+  function openCtrlKModal() {
+    state.ctrlKIndex = 0;
+    if ($("ctrlKInput")) $("ctrlKInput").value = "";
+    renderCtrlKList();
+    openModalEl("ctrlKBackdrop");
+    setTimeout(() => $("ctrlKInput")?.focus(), 20);
+  }
+
+  function openHotkeysModal() {
+    const body = $("hotkeysTableBody");
+    if (body) {
+      const rows = [
+        ["Ctrl+K", t("hk_smart_search")],
+        ["?", t("hk_hotkeys")],
+        ["Ctrl+B", t("hk_toggle_sidebar")],
+        ["Ctrl+F", t("hk_search_arch")],
+        ["F1", t("hk_guide")],
+        ["F2", t("hk_rename")],
+        ["Esc", t("hk_close_modal")],
+      ];
+      const frag = document.createDocumentFragment();
+      const colKey = escapeHtml(t("hk_col_key"));
+      const colAct = escapeHtml(t("hk_col_action"));
+      rows.forEach(([k, act]) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td data-label="${colKey}"><span class="pill-tag mono">${escapeHtml(k)}</span></td><td data-label="${colAct}">${escapeHtml(act)}</td>`;
+        frag.appendChild(tr);
+      });
+      body.innerHTML = "";
+      body.appendChild(frag);
+    }
+    openModalEl("hotkeysBackdrop");
   }
 
   window.__stormRequestExit = function () {
@@ -1754,7 +2241,16 @@
       stormCloseSelectMenu();
       return true;
     }
-    const order = ["exitConfirmModal", "viewerBackdrop", "saveKeyModal", "exportBackdrop", "searchBackdrop", "renameBackdrop", "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop"];
+    const openDd = document.querySelector(".storm-dd.open");
+    if (openDd) {
+      openDd.classList.remove("open");
+      return true;
+    }
+    const order = [
+      "exitConfirmModal", "ctrlKBackdrop", "hotkeysBackdrop", "viewerBackdrop",
+      "saveKeyModal", "exportBackdrop", "searchBackdrop", "renameBackdrop",
+      "commentBackdrop", "analyzeBackdrop", "formatsBackdrop", "updateBackdrop", "settingsBackdrop",
+    ];
     for (const id of order) {
       const el = $(id);
       if (el && !el.classList.contains("hidden")) {
@@ -1775,6 +2271,56 @@
     if (w >= 480 && h >= 360) {
       saveSettingsPatch({ settings_modal_w: w, settings_modal_h: h });
     }
+  }
+
+  function bindSidebarResizer() {
+    const resizer = $("sidebarResizer");
+    const sidebar = $("sidebar");
+    if (!resizer || !sidebar) return;
+
+    const onDown = (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (document.body.classList.contains("sidebar-collapsed")) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = sidebar.getBoundingClientRect().width;
+      const isRtl = document.documentElement.dir === "rtl";
+      resizer.classList.add("dragging");
+
+      const onMove = (ev) => {
+        const dx = isRtl ? (startX - ev.clientX) : (ev.clientX - startX);
+        setSidebarWidthPx(startW + dx);
+      };
+      const onUp = () => {
+        resizer.classList.remove("dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        const w = Math.round(sidebar.getBoundingClientRect().width);
+        saveSettingsPatch({ sidebar_width: w });
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    };
+
+    resizer.addEventListener("pointerdown", onDown);
+    resizer.addEventListener("dblclick", () => {
+      const defW = setSidebarWidthPx(268);
+      saveSettingsPatch({ sidebar_width: defW });
+    });
+    resizer.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const isRtl = document.documentElement.dir === "rtl";
+      const step = e.shiftKey ? 20 : 8;
+      const sign = (e.key === "ArrowRight" ? 1 : -1) * (isRtl ? -1 : 1);
+      const cur = sidebar.getBoundingClientRect().width;
+      const w = setSidebarWidthPx(cur + sign * step);
+      saveSettingsPatch({ sidebar_width: w });
+    });
   }
 
   function bindModalResize() {
@@ -1893,7 +2439,6 @@
     state.curPackFmt = state.settings.default_format || "zip";
     state.curPackProfile = state.settings.resource_profile || "balanced";
 
-    // Sync Quick Pack defaults with user AppSettings
     const defLvl = Math.max(0, Math.min(6, Number(state.settings.default_level ?? 3)));
     if ($("packLevel")) $("packLevel").value = String(defLvl);
     if ($("packLevelLbl")) $("packLevelLbl").textContent = String(defLvl);
@@ -1912,35 +2457,46 @@
     }
 
     const rc = $("recentChips");
-    (state.settings.recent_archives || []).slice(0, 6).forEach((rp) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn-3d sm";
-      b.textContent = rp.split(/[\\/]/).pop();
-      b.addEventListener("click", () => openArchive(rp));
-      rc.appendChild(b);
-    });
+    if (rc) {
+      const frag = document.createDocumentFragment();
+      (state.settings.recent_archives || []).slice(0, 6).forEach((rp) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn-3d sm";
+        b.textContent = rp.split(/[\\/]/).pop();
+        b.addEventListener("click", () => openArchive(rp));
+        frag.appendChild(b);
+      });
+      rc.appendChild(frag);
+    }
 
-    $("chkCloseToTray").checked = state.settings.close_to_tray !== false;
+    if ($("chkCloseToTray")) $("chkCloseToTray").checked = state.settings.close_to_tray !== false;
     if ($("chkSyncEcoProfile")) $("chkSyncEcoProfile").checked = state.settings.sync_ecosystem_profile !== false;
-    $("chkAutoCheckUpdates").checked = state.settings.auto_check_updates !== false;
-    $("chkDefAutoStore").checked = state.settings.smart_auto_store !== false;
-    $("chkDefSmartExt").checked = state.settings.smart_extract !== false;
-    $("chkDefVerify").checked = state.settings.verify_after_pack !== false;
-    $("chkCtxMenu").checked = Boolean(state.settings.context_menu_enabled);
-    $("chkDefAes").checked = state.settings.aes256_default !== false;
-    $("rngThreads").max = String(state.system.logical_cores || 16);
-    $("rngThreads").value = String(state.settings.custom_threads || 4);
-    $("thrLbl").textContent = $("rngThreads").value;
-    $("rngRam").value = String(state.settings.ram_limit_mb || 256);
-    $("ramLbl").textContent = $("rngRam").value;
-    $("rngMaxJobs").value = String(state.settings.max_concurrent_jobs || 2);
-    $("maxJobsLbl").textContent = $("rngMaxJobs").value;
+    if ($("chkAutoCheckUpdates")) $("chkAutoCheckUpdates").checked = state.settings.auto_check_updates !== false;
+    if ($("chkDefAutoStore")) $("chkDefAutoStore").checked = state.settings.smart_auto_store !== false;
+    if ($("chkDefSmartExt")) $("chkDefSmartExt").checked = state.settings.smart_extract !== false;
+    if ($("chkDefVerify")) $("chkDefVerify").checked = state.settings.verify_after_pack !== false;
+    if ($("chkCtxMenu")) $("chkCtxMenu").checked = Boolean(state.settings.context_menu_enabled);
+    if ($("chkDefAes")) $("chkDefAes").checked = state.settings.aes256_default !== false;
+    if ($("rngThreads")) {
+      $("rngThreads").max = String(state.system.logical_cores || 16);
+      $("rngThreads").value = String(state.settings.custom_threads || 4);
+      $("thrLbl").textContent = $("rngThreads").value;
+    }
+    if ($("rngRam")) {
+      $("rngRam").value = String(state.settings.ram_limit_mb || 256);
+      $("ramLbl").textContent = $("rngRam").value;
+    }
+    if ($("rngMaxJobs")) {
+      $("rngMaxJobs").value = String(state.settings.max_concurrent_jobs || 2);
+      $("maxJobsLbl").textContent = $("rngMaxJobs").value;
+    }
     ["packLevel", "rngThreads", "rngRam", "rngMaxJobs"].forEach((id) => updateRangeBg($(id)));
 
     applyAppearance();
     loadFs(state.drives[0]);
     connectSse();
+    bindSidebarResizer();
     bindModalResize();
     bindAppearanceLivePreview();
     bindEvents();
@@ -1964,17 +2520,56 @@
       });
     });
 
-    document.querySelectorAll(".nav-pill").forEach((b) => b.onclick = () => switchView(b.dataset.view));
-    $("btnTopOpen").onclick = $("btnOpenArch").onclick = $("btnEmptyOpen").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_archive" }) });
-    $("btnEmptyPack").onclick = () => switchView("pack");
-    $("btnTopFormats").onclick = $("btnEmptyFormats").onclick = $("btnShowMatrix").onclick = () => {
+    document.querySelectorAll(".nav-pill, .mob-tab-btn").forEach((b) => b.onclick = () => switchView(b.dataset.view));
+    $("btnOpenArch").onclick = $("btnEmptyOpen").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_archive" }) });
+    if ($("btnEmptyExtract")) {
+      $("btnEmptyExtract").onclick = () => {
+        if (state.archive) {
+          api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_extract_dir", arg: state.archive.path }) });
+        } else {
+          api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_archive" }) });
+        }
+      };
+    }
+    $("btnEmptyFormats").onclick = $("btnShowMatrix").onclick = () => {
       renderFormatsMatrix();
-      $("formatsBackdrop").classList.remove("hidden");
+      openModalEl("formatsBackdrop");
     };
-    $("btnFormatsClose").onclick = () => $("formatsBackdrop").classList.add("hidden");
+    $("btnFormatsClose").onclick = () => closeModalEl("formatsBackdrop");
     $("fmtMatrixSearch").oninput = renderFormatsMatrix;
     $("assocSearch").oninput = renderAssocGrid;
     $("btnTopSettings").onclick = openSettings;
+    if ($("btnCtrlK")) $("btnCtrlK").onclick = openCtrlKModal;
+    if ($("btnCtrlKClose")) $("btnCtrlKClose").onclick = () => closeModalEl("ctrlKBackdrop");
+    if ($("btnHotkeys")) $("btnHotkeys").onclick = openHotkeysModal;
+    if ($("btnHotkeysClose")) $("btnHotkeysClose").onclick = () => closeModalEl("hotkeysBackdrop");
+    if ($("ctrlKInput")) {
+      $("ctrlKInput").addEventListener("input", () => {
+        state.ctrlKIndex = 0;
+        renderCtrlKList();
+      });
+      $("ctrlKInput").addEventListener("keydown", (e) => {
+        const items = state.ctrlKItems || [];
+        if (!items.length) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          state.ctrlKIndex = (state.ctrlKIndex + 1) % items.length;
+          renderCtrlKList();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          state.ctrlKIndex = (state.ctrlKIndex - 1 + items.length) % items.length;
+          renderCtrlKList();
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const picked = items[state.ctrlKIndex] || items[0];
+          if (picked) {
+            closeModalEl("ctrlKBackdrop", true);
+            picked.run();
+          }
+        }
+      });
+    }
+
     $("btnRunEntry").onclick = () => {
       const first = Array.from(state.selectedEntries)[0] || state.curPreview;
       if (first) openOrRunEntry(first, false);
@@ -2000,10 +2595,10 @@
       if (!state.archive) return;
       $("archSrchBody").innerHTML = "";
       $("archSrchMeta").textContent = "";
-      $("searchBackdrop").classList.remove("hidden");
+      openModalEl("searchBackdrop");
       setTimeout(() => $("archSrchQuery").focus(), 50);
     };
-    $("btnSearchClose").onclick = () => $("searchBackdrop").classList.add("hidden");
+    $("btnSearchClose").onclick = () => closeModalEl("searchBackdrop");
     const runArchSearch = async () => {
       if (!state.archive) return;
       const q = $("archSrchQuery").value.trim();
@@ -2024,21 +2619,27 @@
         });
         $("archSrchMeta").textContent = `${rep.hits.length} / ${rep.scanned_files} (${rep.elapsed_ms.toFixed(1)} ${t("unit_ms")})`;
         const tb = $("archSrchBody");
-        tb.innerHTML = "";
+        const frag = document.createDocumentFragment();
+        const colMatch = escapeHtml(t("col_match"));
+        const colName = escapeHtml(t("col_name"));
+        const colSnippet = escapeHtml(t("col_snippet"));
         rep.hits.forEach((h) => {
           const tr = document.createElement("tr");
+          tr.tabIndex = 0;
           const badge = h.match_kind === "content" ? `<span class="pill-tag ok">L${h.line}</span>` : `<span class="pill-tag">${escapeHtml(t("srch_name"))}</span>`;
-          tr.innerHTML = `<td>${badge}</td><td class="mono">${escapeHtml(h.path)}</td><td class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(h.snippet || fmtBytes(h.size))}</td>`;
+          tr.innerHTML = `<td data-label="${colMatch}">${badge}</td><td data-label="${colName}" class="mono">${escapeHtml(h.path)}</td><td data-label="${colSnippet}" class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(h.snippet || fmtBytes(h.size))}</td>`;
           tr.style.cursor = "pointer";
           tr.onclick = () => {
-            $("searchBackdrop").classList.add("hidden");
+            closeModalEl("searchBackdrop");
             state.selectedEntries.clear();
             state.selectedEntries.add(h.path);
             renderArchiveEntries();
             loadPreview(h.path);
           };
-          tb.appendChild(tr);
+          frag.appendChild(tr);
         });
+        tb.innerHTML = "";
+        tb.appendChild(frag);
       } catch (e) { toast(e.message, "err"); }
     };
     $("btnRunArchSearch").onclick = runArchSearch;
@@ -2052,26 +2653,26 @@
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
-    $("btnExportList").onclick = () => state.archive && $("exportBackdrop").classList.remove("hidden");
-    $("btnExportClose").onclick = () => $("exportBackdrop").classList.add("hidden");
+    $("btnExportList").onclick = () => state.archive && openModalEl("exportBackdrop");
+    $("btnExportClose").onclick = () => closeModalEl("exportBackdrop");
     $("btnExpCsv").onclick = () => {
       if (!state.archive) return;
       const escCsv = (s) => '"' + String(s ?? "").replace(/"/g, '""') + '"';
       const lines = ["path,size,packed_size,ratio,method,modified,crc32"];
       state.archive.entries.forEach((e) => lines.push([escCsv(e.path), e.size, e.packed_size, e.ratio.toFixed(2), escCsv(e.method), escCsv(fmtDateTime(e.modified)), e.crc32 ? e.crc32.toString(16).toUpperCase().padStart(8, "0") : ""].join(",")));
       downloadBlob(`${state.archive.file_name}.csv`, "text/csv;charset=utf-8", lines.join("\n"));
-      $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
+      closeModalEl("exportBackdrop"); toast(t("msg_exported"));
     };
     $("btnExpJson").onclick = () => {
       if (!state.archive) return;
       downloadBlob(`${state.archive.file_name}.json`, "application/json;charset=utf-8", JSON.stringify(state.archive.entries, null, 2));
-      $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
+      closeModalEl("exportBackdrop"); toast(t("msg_exported"));
     };
     $("btnExpTxt").onclick = () => {
       if (!state.archive) return;
       const lines = state.archive.entries.map((e) => `${e.is_dir ? "[DIR]" : fmtBytes(e.size).padStart(10)}  ${e.path}`);
       downloadBlob(`${state.archive.file_name}.txt`, "text/plain;charset=utf-8", lines.join("\n"));
-      $("exportBackdrop").classList.add("hidden"); toast(t("msg_exported"));
+      closeModalEl("exportBackdrop"); toast(t("msg_exported"));
     };
     $("btnUpdatePill").onclick = () => { if (state.updateInfo) showUpdateModal(state.updateInfo); };
     $("btnSettingsClose").onclick = () => closeModalEl("settingsBackdrop");
@@ -2081,7 +2682,11 @@
       api("/api/window", { method: "POST", body: JSON.stringify({ action: "exit" }) }).catch(() => {});
     };
 
-    ["exitConfirmModal", "viewerBackdrop", "saveKeyModal", "settingsBackdrop", "updateBackdrop", "formatsBackdrop", "analyzeBackdrop", "commentBackdrop", "renameBackdrop", "searchBackdrop", "exportBackdrop"].forEach((id) => {
+    [
+      "exitConfirmModal", "ctrlKBackdrop", "hotkeysBackdrop", "viewerBackdrop",
+      "saveKeyModal", "settingsBackdrop", "updateBackdrop", "formatsBackdrop",
+      "analyzeBackdrop", "commentBackdrop", "renameBackdrop", "searchBackdrop", "exportBackdrop",
+    ].forEach((id) => {
       const bd = $(id);
       if (!bd) return;
       let startedOutside = false;
@@ -2094,12 +2699,28 @@
         startedOutside = false;
       });
     });
+
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeTopModal();
-      else if (e.key === "F1") { e.preventDefault(); switchView("guide"); }
-      else if (e.ctrlKey && e.key.toLowerCase() === "b") { e.preventDefault(); toggleSidebar(); }
-      else if (e.ctrlKey && e.key.toLowerCase() === "f" && state.curView === "explorer" && state.archive) { e.preventDefault(); $("btnSearchArch").click(); }
-      else if (e.key === "F2" && state.curView === "explorer" && state.archive && state.selectedEntries.size === 1) {
+      const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+      const inEditable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(document.activeElement && document.activeElement.isContentEditable);
+      if (e.key === "Escape") {
+        closeTopModal();
+      } else if (e.ctrlKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openCtrlKModal();
+      } else if ((e.key === "?" || (e.shiftKey && e.key === "/")) && !inEditable) {
+        e.preventDefault();
+        openHotkeysModal();
+      } else if (e.key === "F1") {
+        e.preventDefault();
+        switchView("guide");
+      } else if (e.ctrlKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+      } else if (e.ctrlKey && e.key.toLowerCase() === "f" && state.curView === "explorer" && state.archive) {
+        e.preventDefault();
+        $("btnSearchArch").click();
+      } else if (e.key === "F2" && state.curView === "explorer" && state.archive && state.selectedEntries.size === 1) {
         $("btnRenameEntry").click();
       } else if (state.curView === "guide" && window.STORM_GUIDE && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         window.STORM_GUIDE.step(e.key === "ArrowRight" ? 1 : -1, { t, esc: escapeHtml, switchView, openSettings });
@@ -2108,13 +2729,24 @@
 
     document.querySelectorAll("#settingsTabs .modal-tab").forEach((btn) => {
       btn.onclick = () => {
-        document.querySelectorAll("#settingsTabs .modal-tab").forEach((x) => x.classList.toggle("active", x === btn));
+        document.querySelectorAll("#settingsTabs .modal-tab").forEach((x) => {
+          const isSel = x === btn;
+          x.classList.toggle("active", isSel);
+          x.setAttribute("aria-selected", isSel ? "true" : "false");
+        });
         document.querySelectorAll(".stab-pane").forEach((p) => p.classList.toggle("hidden", p.id !== `stab-${btn.dataset.tab}`));
       };
     });
 
-    // Explorer actions
-    $("expSearch").addEventListener("input", renderArchiveEntries);
+    if ($("chkIconOnlyMode")) {
+      $("chkIconOnlyMode").onchange = (e) => {
+        const next = Boolean(e.target.checked);
+        if (Boolean(state.settings.sidebar_collapsed) !== next) toggleSidebar();
+      };
+    }
+
+    // Explorer actions (120ms debounced search for P2-111)
+    $("expSearch").addEventListener("input", debounce(renderArchiveEntries, 120));
     $("btnExtractSmart").onclick = async () => {
       if (!state.archive) return;
       const parent = state.archive.path.replace(/[\\/][^\\/]+$/, "");
@@ -2141,14 +2773,14 @@
     $("btnCommentArch").onclick = () => {
       if (!state.archive) return;
       $("commentText").value = state.archive.comment || "";
-      $("commentBackdrop").classList.remove("hidden");
+      openModalEl("commentBackdrop");
     };
-    $("btnCommentClose").onclick = () => $("commentBackdrop").classList.add("hidden");
+    $("btnCommentClose").onclick = () => closeModalEl("commentBackdrop");
     $("btnCommentSave").onclick = async () => {
       if (!state.archive) return;
       try {
         await api("/api/archive/comment", { method: "POST", body: JSON.stringify({ archive_path: state.archive.path, comment: $("commentText").value }) });
-        $("commentBackdrop").classList.add("hidden");
+        closeModalEl("commentBackdrop");
         toast(t("msg_comment_saved"));
         openArchive(state.archive.path);
       } catch (e) { toast(e.message, "err"); }
@@ -2157,15 +2789,15 @@
       if (!state.archive || state.selectedEntries.size !== 1) return;
       const [old] = Array.from(state.selectedEntries);
       $("renameInput").value = old;
-      $("renameBackdrop").classList.remove("hidden");
+      openModalEl("renameBackdrop");
     };
-    $("btnRenameClose").onclick = () => $("renameBackdrop").classList.add("hidden");
+    $("btnRenameClose").onclick = () => closeModalEl("renameBackdrop");
     $("btnRenameSave").onclick = async () => {
       if (!state.archive || state.selectedEntries.size !== 1) return;
       const [oldName] = Array.from(state.selectedEntries);
       try {
         await api("/api/archive/rename", { method: "POST", body: JSON.stringify({ archive_path: state.archive.path, old_name: oldName, new_name: $("renameInput").value.trim() }) });
-        $("renameBackdrop").classList.add("hidden");
+        closeModalEl("renameBackdrop");
         toast(t("msg_renamed"));
         openArchive(state.archive.path);
       } catch (e) { toast(e.message, "err"); }
@@ -2174,8 +2806,14 @@
       if (!state.archive) return;
       try {
         const rep = await api("/api/archive/analyze", { method: "POST", body: JSON.stringify({ path: state.archive.path, password: $("expPassword").value || "" }) });
-        const extRows = rep.by_extension.map((x) => `<tr><td class="mono">${escapeHtml(x.ext)}</td><td class="mono">${x.count}</td><td class="mono">${fmtBytes(x.size)}</td><td class="mono">${x.ratio_pct.toFixed(1)}%</td></tr>`).join("");
-        const topRows = rep.top_files.map(([p, sz, pk]) => `<tr><td class="mono">${escapeHtml(p)}</td><td class="mono">${fmtBytes(sz)}</td><td class="mono">${fmtBytes(pk)}</td></tr>`).join("");
+        const cExt = escapeHtml(t("an_ext"));
+        const cCnt = escapeHtml(t("an_count"));
+        const cSize = escapeHtml(t("col_size"));
+        const cRatio = escapeHtml(t("col_ratio"));
+        const cName = escapeHtml(t("col_name"));
+        const cPack = escapeHtml(t("col_packed"));
+        const extRows = rep.by_extension.map((x) => `<tr><td data-label="${cExt}" class="mono">${escapeHtml(x.ext)}</td><td data-label="${cCnt}" class="mono">${x.count}</td><td data-label="${cSize}" class="mono">${fmtBytes(x.size)}</td><td data-label="${cRatio}" class="mono">${x.ratio_pct.toFixed(1)}%</td></tr>`).join("");
+        const topRows = rep.top_files.map(([p, sz, pk]) => `<tr><td data-label="${cName}" class="mono">${escapeHtml(p)}</td><td data-label="${cSize}" class="mono">${fmtBytes(sz)}</td><td data-label="${cPack}" class="mono">${fmtBytes(pk)}</td></tr>`).join("");
         const dupHtml = rep.duplicates.length
           ? rep.duplicates.map((d) => `<div class="source-chip"><span class="mono">${escapeHtml(d.paths.join(" = "))}</span><span class="pill-tag warn">${escapeHtml(t("an_wasted"))}: ${fmtBytes(d.wasted_bytes)}</span></div>`).join("")
           : `<div style="color:var(--muted);font-size:12px;">${escapeHtml(t("an_no_dups"))}</div>`;
@@ -2186,16 +2824,16 @@
             <div class="stat-card"><span class="stat-label">${escapeHtml(t("an_saved"))}</span><span class="stat-val tabular" style="color:var(--emerald);">${fmtBytes(Math.max(0, rep.saved_bytes))}</span></div>
           </div>
           <strong>${escapeHtml(t("an_by_ext"))}</strong>
-          <div class="table-wrap" style="max-height:170px;"><table class="storm-table"><thead><tr><th>${escapeHtml(t("an_ext"))}</th><th>${escapeHtml(t("an_count"))}</th><th>${escapeHtml(t("col_size"))}</th><th>${escapeHtml(t("col_ratio"))}</th></tr></thead><tbody>${extRows}</tbody></table></div>
+          <div class="table-wrap" style="max-height:170px;"><table class="storm-table"><thead><tr><th scope="col">${cExt}</th><th scope="col">${cCnt}</th><th scope="col">${cSize}</th><th scope="col">${cRatio}</th></tr></thead><tbody>${extRows}</tbody></table></div>
           <strong>${escapeHtml(t("an_top_files"))}</strong>
-          <div class="table-wrap" style="max-height:150px;"><table class="storm-table"><thead><tr><th>${escapeHtml(t("col_name"))}</th><th>${escapeHtml(t("col_size"))}</th><th>${escapeHtml(t("col_packed"))}</th></tr></thead><tbody>${topRows}</tbody></table></div>
+          <div class="table-wrap" style="max-height:150px;"><table class="storm-table"><thead><tr><th scope="col">${cName}</th><th scope="col">${cSize}</th><th scope="col">${cPack}</th></tr></thead><tbody>${topRows}</tbody></table></div>
           <strong>${escapeHtml(t("an_duplicates"))}</strong>
           <div style="display:flex;flex-direction:column;gap:6px;">${dupHtml}</div>
         `;
-        $("analyzeBackdrop").classList.remove("hidden");
+        openModalEl("analyzeBackdrop");
       } catch (e) { toast(e.message, "err"); }
     };
-    $("btnAnalyzeClose").onclick = () => $("analyzeBackdrop").classList.add("hidden");
+    $("btnAnalyzeClose").onclick = () => closeModalEl("analyzeBackdrop");
     $("btnScanArch").onclick = async () => {
       if (!state.archive) return;
       try {
@@ -2235,7 +2873,7 @@
       }, $("btnVaultPick"));
     };
     $("btnSaveKeyQuick").onclick = () => openSaveKeyModal(null);
-    $("btnSaveKeyCancel").onclick = () => $("saveKeyModal").classList.add("hidden");
+    $("btnSaveKeyCancel").onclick = () => closeModalEl("saveKeyModal");
     $("btnSaveKeyCommit").onclick = async () => {
       const id = ($("saveKeyId").value || "").trim();
       const label = ($("saveKeyLabel").value || "").trim();
@@ -2249,7 +2887,7 @@
           : await api("/api/vault/add", { method: "POST", body: JSON.stringify({ label, password: pw, sites_text: sitesText, auto_apply: autoApply }) });
         state.settings.password_vault = res.vault;
         renderVault(res.vault);
-        $("saveKeyModal").classList.add("hidden");
+        closeModalEl("saveKeyModal");
         toast(t(id ? "msg_vault_updated" : "msg_vault_saved"));
       } catch (e) { toast(e.message, "err"); }
     };
@@ -2327,7 +2965,6 @@
       } catch (e) { toast(e.message, "err"); }
     };
 
-    // File pickers for Tools / Converter
     const bindPick = (btnId, targetId) => {
       const b = $(btnId);
       if (b) b.onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "pick_file_for", arg: targetId }) });
@@ -2426,8 +3063,12 @@
           rep.removed.map((x) => ({ cls: "err", lbl: t("diff_removed"), x })),
           rep.modified.map((x) => ({ cls: "warn", lbl: t("diff_modified"), x }))
         );
+        const cSt = escapeHtml(t("col_status"));
+        const cNm = escapeHtml(t("col_name"));
+        const cSa = escapeHtml(t("col_size_a"));
+        const cSb = escapeHtml(t("col_size_b"));
         $("cmpTableBody").innerHTML = rows.map(({ cls, lbl, x }) => `
-          <tr><td><span class="pill-tag ${cls}">${escapeHtml(lbl)}</span></td><td class="mono">${escapeHtml(x.path)}</td><td class="mono">${x.size_a ? fmtBytes(x.size_a) : "-"}</td><td class="mono">${x.size_b ? fmtBytes(x.size_b) : "-"}</td></tr>
+          <tr><td data-label="${cSt}"><span class="pill-tag ${cls}">${escapeHtml(lbl)}</span></td><td data-label="${cNm}" class="mono">${escapeHtml(x.path)}</td><td data-label="${cSa}" class="mono">${x.size_a ? fmtBytes(x.size_a) : "-"}</td><td data-label="${cSb}" class="mono">${x.size_b ? fmtBytes(x.size_b) : "-"}</td></tr>
         `).join("");
       } catch (e) { toast(e.message, "err"); }
     };
@@ -2449,7 +3090,6 @@
     $("rngMaxJobs").oninput = (e) => { $("maxJobsLbl").textContent = e.target.value; updateRangeBg(e.target); saveSettingsPatch({ max_concurrent_jobs: Number(e.target.value) }); };
     $("chkCloseToTray").onchange = (e) => saveSettingsPatch({ close_to_tray: e.target.checked });
     if ($("chkSyncEcoProfile")) $("chkSyncEcoProfile").onchange = (e) => saveSettingsPatch({ sync_ecosystem_profile: e.target.checked });
-    if ($("btnEmptyBench")) $("btnEmptyBench").onclick = () => switchView("benchmark");
     if (window.StormUniformIconGrid && $("emptyActionGrid")) {
       window.StormUniformIconGrid.observe($("emptyActionGrid"), { maxLines: 3 });
     }
@@ -2554,15 +3194,14 @@
       } catch (e) { toast(e.message, "err"); }
     };
     $("btnCheckUpdates").onclick = runUpdateCheck;
-    $("btnSetCheckUpd").onclick = runUpdateCheck;
     $("btnLinkSgw").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_url", arg: "https://stormgamesworld.ru/programs?repo=STORM_ARCHIVATOR" }) });
     $("btnLinkGh").onclick = () => api("/api/window", { method: "POST", body: JSON.stringify({ action: "open_url", arg: "https://github.com/ReiKatari/STORM_ARCHIVATOR" }) });
     $("btnMirrorSgw").onclick = () => { state.updateMirror = "sgw"; $("btnMirrorSgw").classList.add("active"); $("btnMirrorGh").classList.remove("active"); if (state.updateInfo) showUpdateModal(state.updateInfo); };
     $("btnMirrorGh").onclick = () => { state.updateMirror = "gh"; $("btnMirrorGh").classList.add("active"); $("btnMirrorSgw").classList.remove("active"); if (state.updateInfo) showUpdateModal(state.updateInfo); };
-    $("btnUpdLater").onclick = () => $("updateBackdrop").classList.add("hidden");
+    $("btnUpdLater").onclick = () => closeModalEl("updateBackdrop");
     $("btnUpdSkip").onclick = () => {
       if (state.updateInfo) saveSettingsPatch({ skipped_version: state.updateInfo.latest_version });
-      $("updateBackdrop").classList.add("hidden");
+      closeModalEl("updateBackdrop");
     };
     $("btnUpdOpenRel").onclick = () => {
       if (!state.updateInfo) return;

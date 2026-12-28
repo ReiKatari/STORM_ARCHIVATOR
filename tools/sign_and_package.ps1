@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Version = "1.3.6"
+$Version = "1.4.0"
 $PropsPath = "F:\STORM ALL PROJECTS\.storm-secrets\storm_signing.properties"
 if (-not (Test-Path $PropsPath)) {
     throw "Signing properties not found at $PropsPath"
@@ -30,11 +30,11 @@ if (-not (Test-Path $ReleaseExe)) { throw "Release exe missing: $ReleaseExe" }
 if (-not (Test-Path $ReleaseSfx)) { throw "Release SFX stub missing: $ReleaseSfx" }
 if (-not (Test-Path $ReleaseShellDll)) { throw "Release shell extension DLL missing: $ReleaseShellDll" }
 
-# Verify embedded PE FileVersion matches $Version (prevents shipping stale binaries!)
-foreach ($pe in @($ReleaseExe, $ReleaseShellDll)) {
+# Verify embedded PE FileVersion matches $Version (fail-closed if missing/empty/stale!)
+foreach ($pe in @($ReleaseExe, $ReleaseSfx, $ReleaseShellDll)) {
     $fv = (Get-Item $pe).VersionInfo.FileVersion
-    if ($fv -and -not $fv.StartsWith($Version)) {
-        throw "Stale binary detected: $(Split-Path -Leaf $pe) has FileVersion='$fv', expected '$Version.*'. Rebuild release first!"
+    if ([string]::IsNullOrWhiteSpace($fv) -or -not $fv.StartsWith($Version)) {
+        throw "Stale or unversioned binary detected: $(Split-Path -Leaf $pe) has FileVersion='$fv', expected '$Version.*'. Rebuild release first!"
     }
 }
 
@@ -51,6 +51,35 @@ Copy-Item $ReleaseExe $StagedExe -Force
 Copy-Item $ReleaseSfx $StagedSfx -Force
 Copy-Item $ReleaseShellDll $StagedShellDll -Force
 
+$Thumbprint = ""
+$EphemeralCertThumbprint = ""
+$ConfiguredSha1 = if ($Props["CERT_SHA1"]) { $Props["CERT_SHA1"] } elseif ($Props["STORM_CERT_THUMBPRINT"]) { $Props["STORM_CERT_THUMBPRINT"] } else { "" }
+if ($ConfiguredSha1) {
+    $ConfiguredSha1 = $ConfiguredSha1.Trim().ToUpperInvariant()
+    $existingCert = Get-ChildItem -Path "Cert:\CurrentUser\My\$ConfiguredSha1" -ErrorAction SilentlyContinue
+    if ($existingCert -and $existingCert.HasPrivateKey) {
+        $Thumbprint = $ConfiguredSha1
+    }
+}
+if (-not $Thumbprint) {
+    if (-not $PfxFile -or -not (Test-Path $PfxFile)) {
+        throw "Signing PFX not found at '$PfxFile' and no usable private-key cert found in Cert:\CurrentUser\My."
+    }
+    if ([string]::IsNullOrEmpty($CertPass)) {
+        throw "STORM_CERT_PASSWORD missing in $PropsPath"
+    }
+    $secPass = ConvertTo-SecureString -String $CertPass -AsPlainText -Force
+    $CertPass = $null
+    $Props["STORM_CERT_PASSWORD"] = $null
+    $importedCert = Import-PfxCertificate -FilePath $PfxFile -CertStoreLocation "Cert:\CurrentUser\My" -Password $secPass -Exportable:$false
+    $secPass.Dispose()
+    if (-not $importedCert -or -not $importedCert.Thumbprint) {
+        throw "Failed to import ephemeral signing certificate from $PfxFile"
+    }
+    $Thumbprint = $importedCert.Thumbprint.ToUpperInvariant()
+    $EphemeralCertThumbprint = $Thumbprint
+}
+
 function Invoke-StormSign {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
@@ -59,7 +88,7 @@ function Invoke-StormSign {
     Write-Host "[SIGN] Signing $(Split-Path -Leaf $FilePath)..."
     $tsOk = $false
     foreach ($tsUrl in @("http://timestamp.digicert.com", "http://timestamp.sectigo.com")) {
-        & $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /tr $tsUrl /td SHA256 /d $Description $FilePath
+        & $SignTool sign /sha1 $Thumbprint /fd SHA256 /tr $tsUrl /td SHA256 /d $Description $FilePath
         if ($LASTEXITCODE -eq 0) {
             $tsOk = $true
             break
@@ -67,12 +96,11 @@ function Invoke-StormSign {
         Write-Warning "[SIGN] Timestamp server $tsUrl unavailable, trying fallback..."
     }
     if (-not $tsOk) {
-        Write-Warning "[SIGN] Signing $(Split-Path -Leaf $FilePath) without RFC 3161 timestamp (offline fallback)."
-        & $SignTool sign /f $PfxFile /p $CertPass /fd SHA256 /d $Description $FilePath
-        if ($LASTEXITCODE -ne 0) { throw "signtool failed for $FilePath" }
+        throw "signtool failed for ${FilePath}: all RFC 3161 timestamp servers failed (fail-closed; untimestamped signatures are forbidden)."
     }
 }
 
+try {
 Invoke-StormSign -FilePath $StagedExe -Description "STORM ARCHIVATOR"
 Invoke-StormSign -FilePath $StagedSfx -Description "STORM ARCHIVATOR SFX"
 Invoke-StormSign -FilePath $StagedShellDll -Description "STORM ARCHIVATOR Shell Extension"
@@ -117,7 +145,7 @@ if ($LASTEXITCODE -ne 0) { throw "makeappx failed for storm_shell_ext.msix" }
 
 Invoke-StormSign -FilePath $StagedMsix -Description "STORM ARCHIVATOR Shell Extension"
 
-# 2. Build Portable ZIP (with .portable marker and data/)
+# 2. Build Portable ZIP (with portable.flag / .portable marker and data/)
 $PortableStage = Join-Path $Root "WORK\portable_stage"
 Remove-Item $PortableStage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path (Join-Path $PortableStage "data") | Out-Null
@@ -127,6 +155,7 @@ Copy-Item $StagedShellDll (Join-Path $PortableStage "storm_shell_ext.dll") -Forc
 Copy-Item $StagedMsix (Join-Path $PortableStage "storm_shell_ext.msix") -Force
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $PortableStage "LICENSE") -Force
 Copy-Item (Join-Path $Root "THIRD_PARTY_NOTICES.txt") (Join-Path $PortableStage "THIRD_PARTY_NOTICES.txt") -Force
+Set-Content -Path (Join-Path $PortableStage "portable.flag") -Value "portable=true" -Encoding UTF8
 Set-Content -Path (Join-Path $PortableStage ".portable") -Value "portable=true" -Encoding UTF8
 New-Item -ItemType Directory -Force -Path (Join-Path $PortableStage "assets\guide") | Out-Null
 Copy-Item (Join-Path $Root "assets\AppIcon.ico") (Join-Path $PortableStage "assets\AppIcon.ico") -Force
@@ -191,5 +220,20 @@ foreach ($bin in @($StagedExe, $StagedSfx, $StagedShellDll, $StagedMsix, $SetupD
     Write-Host "[SIGNATURE] $(Split-Path -Leaf $bin) | Status=$($sig.Status) | $ts | Subject=$($sig.SignerCertificate.Subject)"
     if ($sig.Status -ne "Valid") {
         throw "Fail-closed signature check failed for $(Split-Path -Leaf $bin): Status=$($sig.Status) ($($sig.StatusMessage))"
+    }
+    if ($null -eq $sig.TimeStamperCertificate) {
+        throw "Fail-closed timestamp check failed for $(Split-Path -Leaf $bin): missing RFC 3161 TimeStamperCertificate!"
+    }
+}
+} finally {
+    if ($EphemeralCertThumbprint) {
+        $certPath = "Cert:\CurrentUser\My\$EphemeralCertThumbprint"
+        if (Test-Path $certPath) {
+            try {
+                Remove-Item -Path $certPath -DeleteKey -Force -ErrorAction Stop
+            } catch {
+                Remove-Item -Path $certPath -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }

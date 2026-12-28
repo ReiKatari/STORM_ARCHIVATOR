@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -88,7 +90,7 @@ def run_dom_audit(page, label: str, check_ru_dates: bool = False) -> list[str]:
                 issues.append(f"[{label}] view=explorer still shows raw ISO YYYY-MM-DD date!")
             if not re.search(r"\b\d{2}\.\d{2}\.20\d{2} \d{2}:\d{2}\b", res["text"]):
                 issues.append(f"[{label}] view=explorer missing dd.MM.yyyy HH:mm Russian date format!")
-    # Check Settings modal (all 6 tabs) + overflow + hover preview + .ss-portal + exit modal
+    # Check Settings modal (4 consolidated tabs) + overflow + hover preview + .ss-portal + exit modal
     page.evaluate("document.getElementById('btnTopSettings').click()")
     page.wait_for_timeout(200)
     tabs_over = page.evaluate("""() => {
@@ -97,7 +99,7 @@ def run_dom_audit(page, label: str, check_ru_dates: bool = False) -> list[str]:
     }""")
     if tabs_over > 2:
         issues.append(f"[{label}] settings tabs horizontal overflow: +{tabs_over}px")
-    for tab in ("appearance", "system", "shell", "security", "backup", "about"):
+    for tab in ("appearance", "system", "security", "about"):
         page.evaluate(f"""() => {{
             const b = document.querySelector('#settingsTabs .modal-tab[data-tab="{tab}"]');
             if (b) b.click();
@@ -144,12 +146,12 @@ def run_dom_audit(page, label: str, check_ru_dates: bool = False) -> list[str]:
     }""")
     page.wait_for_timeout(120)
     before_prev = page.evaluate("document.getElementById('appearancePreview')?.getAttribute('data-preview-theme')")
-    chip = page.locator('#themeChips .theme-chip[data-theme="cyberpunk"]')
+    chip = page.locator('#themeChips .theme-chip[data-theme="cyberpunk_2077"]')
     chip.hover()
     page.wait_for_timeout(100)
     hover_prev = page.evaluate("document.getElementById('appearancePreview')?.getAttribute('data-preview-theme')")
-    if hover_prev != "cyberpunk":
-        issues.append(f"[{label}] hover preview did not switch to cyberpunk (got {hover_prev!r})")
+    if hover_prev != "cyberpunk_2077":
+        issues.append(f"[{label}] hover preview did not switch to cyberpunk_2077 (got {hover_prev!r})")
     page.mouse.move(5, 5)
     page.wait_for_timeout(100)
     after_prev = page.evaluate("document.getElementById('appearancePreview')?.getAttribute('data-preview-theme')")
@@ -423,8 +425,8 @@ def main() -> None:
                     icoViolet: cs.getPropertyValue('--ico-violet').trim().toLowerCase(),
                 };
             }""")
-            if day_ok["text"] != "#0f172a" or day_ok["fw"] != "1px" or day_ok["icoViolet"] != "#6d28d9":
-                audit_issues.append(f"[DAY-theme] HYPER VELVET token mismatch: {day_ok}")
+            if day_ok["text"] != "#000000" or day_ok["fw"] != "1px" or day_ok["icoViolet"] != "#6d28d9":
+                audit_issues.append(f"[DAY-theme] STORM HYPERION 2026 token mismatch: {day_ok}")
             page_day.close()
 
             # Pass 2: Narrow High-DPI scenario (1150x760 @ 1.5x) reproducing user screenshot #2!
@@ -453,6 +455,36 @@ def main() -> None:
             page3.close()
 
             browser.close()
+
+        matrix_tool = Path(r"F:\STORM TEAM\tools\storm_ui_runtime_audit.py")
+        if matrix_tool.exists():
+            matrix_env = dict(os.environ)
+            matrix_env["STORM_QA_SILENT_BG"] = "1"
+            matrix_env["PYTHONUTF8"] = "1"
+            matrix_dir = WORK / "ui_matrix_proof"
+            matrix_dir.mkdir(parents=True, exist_ok=True)
+            m_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(matrix_tool),
+                    "audit-matrix",
+                    f"http://127.0.0.1:{port}/",
+                    "--evidence-dir",
+                    str(matrix_dir),
+                    "--strict",
+                ],
+                env=matrix_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=CREATE_NO_WINDOW,
+            )
+            if m_res.stdout.strip():
+                print(m_res.stdout.strip())
+            if m_res.returncode != 0:
+                detail = (m_res.stdout + "\n" + m_res.stderr).strip().splitlines()[-8:]
+                audit_issues.append(f"[audit-matrix] failed (rc={m_res.returncode}): {' | '.join(detail)}")
 
         print("Captured screenshots:", sorted(p.name for p in SHOTS.iterdir() if p.is_file()))
         if audit_issues:

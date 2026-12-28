@@ -261,9 +261,7 @@ pub fn extract_expected_sha256(notes: &str, asset_name: &str) -> Option<String> 
 }
 
 #[cfg(target_os = "windows")]
-pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<()> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+fn run_wintrust_verify(wide: &[u16], rev_checks: u32, prov_flags: u32) -> i32 {
     use std::ptr;
 
     #[repr(C)]
@@ -311,11 +309,9 @@ pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<(
     }
 
     const WTD_UI_NONE: u32 = 2;
-    const WTD_REVOKE_NONE: u32 = 0;
     const WTD_CHOICE_FILE: u32 = 1;
     const WTD_STATEACTION_VERIFY: u32 = 1;
     const WTD_STATEACTION_CLOSE: u32 = 2;
-    const WTD_REVOCATION_CHECK_NONE: u32 = 0x10;
 
     let mut action_id = Guid {
         data1: 0x00AA_C56B,
@@ -324,7 +320,6 @@ pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<(
         data4: [0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE],
     };
 
-    let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
     let mut file_info = WinTrustFileInfo {
         cbStruct: std::mem::size_of::<WinTrustFileInfo>() as u32,
         pcwszFilePath: wide.as_ptr(),
@@ -336,13 +331,13 @@ pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<(
         pPolicyCallbackData: ptr::null_mut(),
         pSIPClientData: ptr::null_mut(),
         dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
+        fdwRevocationChecks: rev_checks,
         dwUnionChoice: WTD_CHOICE_FILE,
         pFile: &mut file_info,
         dwStateAction: WTD_STATEACTION_VERIFY,
         hWVTStateData: ptr::null_mut(),
         pwszURLReference: ptr::null(),
-        dwProvFlags: WTD_REVOCATION_CHECK_NONE,
+        dwProvFlags: prov_flags,
         dwUIContext: 0,
         pSignatureSettings: ptr::null_mut(),
     };
@@ -352,14 +347,151 @@ pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<(
     unsafe {
         let _ = WinVerifyTrust((-1isize) as *mut core::ffi::c_void, &mut action_id, &mut data as *mut _ as *mut _);
     }
+    status
+}
+
+#[cfg(target_os = "windows")]
+fn extract_authenticode_signer_subject(wide: &[u16]) -> Option<String> {
+    use std::ptr;
+    use windows_sys::Win32::Security::Cryptography::{
+        CertCloseStore, CertFreeCertificateContext, CertGetNameStringW,
+        CertGetSubjectCertificateFromStore, CryptMsgClose, CryptMsgGetParam, CryptQueryObject,
+        CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+        CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE, CMSG_SIGNER_CERT_INFO_PARAM,
+        HCERTSTORE, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    };
+
+    let mut h_store: HCERTSTORE = ptr::null_mut();
+    let mut h_msg: *mut core::ffi::c_void = ptr::null_mut();
+    let ok = unsafe {
+        CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            wide.as_ptr() as *const _,
+            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+            CERT_QUERY_FORMAT_FLAG_BINARY,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut h_store,
+            &mut h_msg,
+            ptr::null_mut(),
+        )
+    };
+    if ok == 0 || h_store.is_null() || h_msg.is_null() {
+        if !h_msg.is_null() {
+            unsafe { CryptMsgClose(h_msg) };
+        }
+        if !h_store.is_null() {
+            unsafe { CertCloseStore(h_store, 0) };
+        }
+        return None;
+    }
+
+    let mut subject = None;
+    let mut cb_data: u32 = 0;
+    let got_len = unsafe {
+        CryptMsgGetParam(
+            h_msg,
+            CMSG_SIGNER_CERT_INFO_PARAM,
+            0,
+            ptr::null_mut(),
+            &mut cb_data,
+        )
+    };
+    if got_len != 0 && cb_data as usize >= std::mem::size_of::<CERT_INFO>() {
+        let mut buf = vec![0u8; cb_data as usize];
+        let got_info = unsafe {
+            CryptMsgGetParam(
+                h_msg,
+                CMSG_SIGNER_CERT_INFO_PARAM,
+                0,
+                buf.as_mut_ptr() as *mut _,
+                &mut cb_data,
+            )
+        };
+        if got_info != 0 {
+            let p_cert_info = buf.as_ptr() as *const CERT_INFO;
+            let p_cert = unsafe {
+                CertGetSubjectCertificateFromStore(
+                    h_store,
+                    X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                    p_cert_info,
+                )
+            };
+            if !p_cert.is_null() {
+                let mut name_buf = [0u16; 256];
+                let chars = unsafe {
+                    CertGetNameStringW(
+                        p_cert,
+                        CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                        0,
+                        ptr::null(),
+                        name_buf.as_mut_ptr(),
+                        name_buf.len() as u32,
+                    )
+                };
+                if chars > 1 {
+                    subject = Some(String::from_utf16_lossy(&name_buf[..(chars as usize - 1)]));
+                }
+                unsafe { CertFreeCertificateContext(p_cert) };
+            }
+        }
+    }
+
+    unsafe {
+        CryptMsgClose(h_msg);
+        CertCloseStore(h_store, 0);
+    }
+    subject
+}
+
+/// Verify Windows Authenticode trust chain (with revocation check and offline-only fallback)
+/// and return the signer subject display name when present.
+#[cfg(target_os = "windows")]
+pub fn verify_authenticode_trust(path: &std::path::Path) -> anyhow::Result<Option<String>> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Security::WinTrust::{
+        WTD_REVOCATION_CHECK_CHAIN, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE,
+        WTD_REVOKE_WHOLECHAIN,
+    };
+
+    const CERT_E_REVOCATION_FAILURE: i32 = 0x800B_010E_u32 as i32;
+    const CRYPT_E_NO_REVOCATION_CHECK: i32 = 0x8009_2012_u32 as i32;
+    const CRYPT_E_REVOCATION_OFFLINE: i32 = 0x8009_2013_u32 as i32;
+
+    let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
+    let mut status = run_wintrust_verify(&wide, WTD_REVOKE_WHOLECHAIN, WTD_REVOCATION_CHECK_CHAIN);
+    if matches!(
+        status,
+        CERT_E_REVOCATION_FAILURE | CRYPT_E_NO_REVOCATION_CHECK | CRYPT_E_REVOCATION_OFFLINE
+    ) {
+        status = run_wintrust_verify(&wide, WTD_REVOKE_NONE, WTD_REVOCATION_CHECK_NONE);
+    }
     if status != 0 {
         anyhow::bail!("Authenticode WinVerifyTrust verification failed (status=0x{:08X})", status as u32);
+    }
+    Ok(extract_authenticode_signer_subject(&wide))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn verify_authenticode_trust(_path: &std::path::Path) -> anyhow::Result<Option<String>> {
+    Ok(None)
+}
+
+#[cfg(target_os = "windows")]
+pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<()> {
+    let subject = verify_authenticode_trust(path)?
+        .ok_or_else(|| anyhow::anyhow!("Authenticode signer certificate subject missing"))?;
+    if !subject.to_ascii_uppercase().contains("STORM") {
+        anyhow::bail!("Authenticode signer '{}' is not an authorized STORM publisher", subject);
     }
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn verify_authenticode_signature(_path: &Path) -> anyhow::Result<()> {
+pub fn verify_authenticode_signature(_path: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
@@ -386,19 +518,39 @@ pub async fn download_and_verify_installer(
     } else {
         safe_name
     };
-    let dest = std::env::temp_dir().join(fname);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let upd_dir = std::env::temp_dir().join(format!("storm_upd_{}_{}", std::process::id(), nanos));
+    std::fs::create_dir_all(&upd_dir)?;
+    let dest = upd_dir.join(&fname);
     let resp = client.get(url).send().await?;
     if !resp.status().is_success() {
+        let _ = std::fs::remove_dir_all(&upd_dir);
         anyhow::bail!("Update download failed: HTTP {}", resp.status());
     }
     let mut stream = resp.bytes_stream();
-    let mut out = std::fs::File::create(&dest)?;
+    let mut out = match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&upd_dir);
+            return Err(e.into());
+        }
+    };
     let mut hasher = Sha256::new();
     let mut total = 0u64;
     let mut mz_head = [0u8; 2];
     let mut mz_len = 0usize;
     while let Some(chunk) = stream.next().await {
-        let b = chunk?;
+        let b = match chunk {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                drop(out);
+                let _ = std::fs::remove_dir_all(&upd_dir);
+                return Err(e.into());
+            }
+        };
         if mz_len < 2 {
             let take = (2 - mz_len).min(b.len());
             mz_head[mz_len..mz_len + take].copy_from_slice(&b[..take]);
@@ -412,16 +564,16 @@ pub async fn download_and_verify_installer(
     drop(out);
 
     if total < 64 || mz_len < 2 || &mz_head != b"MZ" {
-        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir_all(&upd_dir);
         anyhow::bail!("Downloaded file is not a valid Windows executable");
     }
     let actual = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
     if !actual.eq_ignore_ascii_case(&exp_hash) {
-        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir_all(&upd_dir);
         anyhow::bail!("SHA-256 verification failed");
     }
     if let Err(e) = verify_authenticode_signature(&dest) {
-        let _ = std::fs::remove_file(&dest);
+        let _ = std::fs::remove_dir_all(&upd_dir);
         return Err(e);
     }
     Ok(dest)

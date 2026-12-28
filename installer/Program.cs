@@ -9,6 +9,8 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -19,8 +21,10 @@ namespace StormArchivator.Installer
     {
         public Color PrimaryColor { get; set; } = Color.FromArgb(139, 92, 246);
         public Color SecondaryColor { get; set; } = Color.FromArgb(6, 182, 212);
+        public Color SurfaceColor { get; set; } = Color.White;
+        public Color SurfaceHoverColor { get; set; } = Color.FromArgb(230, 237, 247);
         public bool IsPrimary { get; set; } = false;
-        public bool IsDayTheme { get; set; } = false;
+        public bool IsDayTheme { get; set; } = true;
         private bool _hover = false;
         private bool _pressed = false;
 
@@ -42,17 +46,17 @@ namespace StormArchivator.Installer
         {
             var g = pevent.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(InstallerForm.ResolveOpaqueBackColor(Parent, IsDayTheme ? Color.FromArgb(241, 245, 249) : Color.FromArgb(13, 11, 24)));
+            g.Clear(InstallerForm.ResolveOpaqueBackColor(Parent, IsDayTheme ? Color.FromArgb(248, 250, 253) : Color.FromArgb(10, 9, 28)));
 
             int offset = _pressed ? 2 : (_hover ? -1 : 0);
             Rectangle rect = new Rectangle(1, 2 + Math.Max(0, offset), Width - 3, Height - 5);
-            using var path = InstallerForm.GetRoundedRectPath(rect, 9);
+            using var path = InstallerForm.GetRoundedRectPath(rect, 6);
 
             if (!_pressed)
             {
                 Rectangle shadowRect = new Rectangle(1, 4, Width - 3, Height - 5);
-                using var shadowPath = InstallerForm.GetRoundedRectPath(shadowRect, 9);
-                using var shadowBrush = new SolidBrush(IsDayTheme ? Color.FromArgb(32, 15, 23, 42) : Color.FromArgb(140, 0, 0, 0));
+                using var shadowPath = InstallerForm.GetRoundedRectPath(shadowRect, 6);
+                using var shadowBrush = new SolidBrush(IsDayTheme ? Color.FromArgb(28, 15, 23, 42) : Color.FromArgb(140, 0, 0, 0));
                 g.FillPath(shadowBrush, shadowPath);
             }
 
@@ -68,22 +72,27 @@ namespace StormArchivator.Installer
                     Math.Max(0, (int)(PrimaryColor.G * 0.78)),
                     Math.Max(0, (int)(PrimaryColor.B * 0.85)));
                 double lum = 0.299 * PrimaryColor.R + 0.587 * PrimaryColor.G + 0.114 * PrimaryColor.B;
-                textFg = lum > 175 ? Color.FromArgb(15, 23, 42) : Color.White;
+                textFg = lum > 175 ? Color.Black : Color.White;
                 borderCol = Color.FromArgb(_hover ? 175 : 105, 255, 255, 255);
             }
             else if (IsDayTheme)
             {
-                c1 = _hover ? Color.FromArgb(241, 245, 249) : Color.White;
-                c2 = _hover ? Color.FromArgb(226, 232, 240) : Color.FromArgb(238, 242, 249);
-                textFg = Color.FromArgb(15, 23, 42);
-                borderCol = _hover ? PrimaryColor : Color.FromArgb(148, 163, 184);
+                c1 = _hover ? SurfaceHoverColor : SurfaceColor;
+                c2 = _hover
+                    ? Color.FromArgb(Math.Max(0, SurfaceHoverColor.R - 12), Math.Max(0, SurfaceHoverColor.G - 12), Math.Max(0, SurfaceHoverColor.B - 10))
+                    : Color.FromArgb(Math.Max(0, SurfaceColor.R - 10), Math.Max(0, SurfaceColor.G - 10), Math.Max(0, SurfaceColor.B - 8));
+                textFg = Color.Black;
+                borderCol = _hover ? PrimaryColor : Color.FromArgb(130, 15, 23, 42);
             }
             else
             {
-                c1 = Color.FromArgb(_hover ? 52 : 38, _hover ? 42 : 31, _hover ? 90 : 68);
-                c2 = Color.FromArgb(23, 19, 43);
-                textFg = ForeColor;
-                borderCol = Color.FromArgb(_hover ? 140 : 88, 255, 255, 255);
+                c1 = _hover ? SurfaceHoverColor : SurfaceColor;
+                c2 = Color.FromArgb(
+                    Math.Max(0, (int)(SurfaceColor.R * 0.72)),
+                    Math.Max(0, (int)(SurfaceColor.G * 0.72)),
+                    Math.Max(0, (int)(SurfaceColor.B * 0.75)));
+                textFg = Color.White;
+                borderCol = Color.FromArgb(_hover ? 150 : 92, 255, 255, 255);
             }
 
             using (var grad = new LinearGradientBrush(rect, c1, c2, 135f))
@@ -126,25 +135,40 @@ namespace StormArchivator.Installer
         {
             var g = pevent.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(InstallerForm.ResolveOpaqueBackColor(Parent, IsDayTheme ? Color.FromArgb(241, 245, 249) : Color.FromArgb(13, 11, 24)));
+            g.Clear(InstallerForm.ResolveOpaqueBackColor(Parent, IsDayTheme ? Color.FromArgb(248, 250, 253) : Color.FromArgb(10, 9, 28)));
 
             int boxSize = 16;
             int by = (Height - boxSize) / 2;
             bool rtl = RightToLeft == RightToLeft.Yes;
             var boxRect = rtl ? new Rectangle(Width - boxSize - 2, by, boxSize, boxSize) : new Rectangle(1, by, boxSize, boxSize);
-            using var boxPath = InstallerForm.GetRoundedRectPath(boxRect, 3);
+            using var boxPath = InstallerForm.GetRoundedRectPath(boxRect, 4);
 
-            // Solid accent square with zero checkmarks (STORM Law)
+            // Law 72: 16x16 4px-radius accent square with crisp #FFFFFF checkmark
             if (Checked)
             {
-                using var fill = new SolidBrush(AccentColor);
+                double lum = 0.299 * AccentColor.R + 0.587 * AccentColor.G + 0.114 * AccentColor.B;
+                Color fillCol = lum > 205 ? Color.FromArgb(71, 85, 105) : AccentColor;
+                using var fill = new SolidBrush(fillCol);
                 g.FillPath(fill, boxPath);
                 using var topPen = new Pen(Color.FromArgb(95, 255, 255, 255), 1f);
                 g.DrawPath(topPen, boxPath);
+                PointF[] checkPts =
+                {
+                    new PointF(boxRect.X + 3.4f, boxRect.Y + 8.3f),
+                    new PointF(boxRect.X + 6.7f, boxRect.Y + 11.5f),
+                    new PointF(boxRect.X + 12.6f, boxRect.Y + 4.7f)
+                };
+                using var checkPen = new Pen(Color.White, 2f)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round,
+                    LineJoin = LineJoin.Round
+                };
+                g.DrawLines(checkPen, checkPts);
             }
             else
             {
-                Color bg = IsDayTheme ? Color.White : InputBackColor;
+                Color bg = InputBackColor;
                 Color border = _hover ? AccentColor : (IsDayTheme ? Color.FromArgb(100, 116, 139) : Color.FromArgb(148, 136, 188));
                 using var fill = new SolidBrush(bg);
                 g.FillPath(fill, boxPath);
@@ -192,7 +216,7 @@ namespace StormArchivator.Installer
             bool rtl = RightToLeft == RightToLeft.Yes;
             var outer = rtl ? new Rectangle(Width - size - 2, cy, size, size) : new Rectangle(1, cy, size, size);
 
-            Color fillBg = IsDayTheme ? Color.White : InputBackColor;
+            Color fillBg = InputBackColor;
             Color border = (Checked || _hover) ? AccentColor : (IsDayTheme ? Color.FromArgb(100, 116, 139) : Color.FromArgb(148, 136, 188));
             using (var bgBrush = new SolidBrush(fillBg))
             {
@@ -311,13 +335,13 @@ namespace StormArchivator.Installer
         {
             var g = pevent.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(InstallerForm.ResolveOpaqueBackColor(Parent, IsDayTheme ? Color.FromArgb(241, 245, 249) : Color.FromArgb(13, 11, 24)));
+            g.Clear(InstallerForm.ResolveOpaqueBackColor(Parent, IsDayTheme ? Color.FromArgb(248, 250, 253) : Color.FromArgb(10, 9, 28)));
 
             Rectangle rect = new Rectangle(1, 2, Width - 3, Height - 5);
-            using var path = InstallerForm.GetRoundedRectPath(rect, 9);
+            using var path = InstallerForm.GetRoundedRectPath(rect, 8);
 
             Rectangle shadowRect = new Rectangle(1, 4, Width - 3, Height - 5);
-            using (var shadowPath = InstallerForm.GetRoundedRectPath(shadowRect, 9))
+            using (var shadowPath = InstallerForm.GetRoundedRectPath(shadowRect, 8))
             using (var shadowBrush = new SolidBrush(IsDayTheme ? Color.FromArgb(22, 15, 23, 42) : Color.FromArgb(120, 0, 0, 0)))
             {
                 g.FillPath(shadowBrush, shadowPath);
@@ -1296,7 +1320,7 @@ namespace StormArchivator.Installer
     public sealed class InstallerForm : Form
     {
         private const string AppDisplayName = "STORM ARCHIVATOR";
-        private const string AppVersion = "1.3.6";
+        private const string AppVersion = "1.4.0";
         private const string AppFolderName = "STORM ARCHIVATOR";
         private const string ExeName = "STORM ARCHIVATOR.exe";
         private const string UninstallExeName = "Uninstall.exe";
@@ -1332,7 +1356,7 @@ namespace StormArchivator.Installer
         private readonly List<Font> _chromeFonts = new();
         private readonly Dictionary<int, Font> _dropdownFontCache = new();
         private int _committedLangIndex = 1;
-        private string _committedTheme = "MIDNIGHT";
+        private string _committedTheme = "STORM DAY";
         private int _committedAccentIndex = 0;
         private string _committedFont = "Century Gothic";
 
@@ -1345,7 +1369,7 @@ namespace StormArchivator.Installer
         private Bitmap? _headerLogoBitmap;
         private bool isInstalling = false;
         private bool isCompleted = false;
-        private bool isDayTheme = false;
+        private bool isDayTheme = true;
         private Color currentAccent = Color.FromArgb(139, 92, 246);
         private LangPack currentPack = Languages[1]; // en fallback
         private string? detectedInstallLocation;
@@ -1378,12 +1402,374 @@ namespace StormArchivator.Installer
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool DeleteFileW(string name);
 
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetShellWindow();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LookupPrivilegeValueW(string? lpSystemName, string lpName, out LUID lpLuid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AdjustTokenPrivileges(
+            IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState,
+            uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DuplicateTokenEx(
+            IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes,
+            int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateProcessWithTokenW(
+            IntPtr hToken, uint dwLogonFlags, string? lpApplicationName, string? lpCommandLine,
+            uint dwCreationFlags, IntPtr lpEnvironment, string? lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LUID { public uint LowPart; public int HighPart; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_PRIVILEGES
+        {
+            public uint PrivilegeCount;
+            public LUID Luid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb;
+            public string? lpReserved;
+            public string? lpDesktop;
+            public string? lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2;
+            public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess, hThread;
+            public uint dwProcessId, dwThreadId;
+        }
+
         private const uint MSGFLT_ALLOW = 1;
         private const uint WM_DROPFILES = 0x0233;
         private const uint WM_COPYDATA = 0x004A;
         private const uint WM_COPYGLOBALDATA = 0x0049;
         private const int SHCNE_ASSOCCHANGED = 0x08000000;
         private const int SHCNF_IDLIST = 0x0000;
+        private const string ShellExtClsidBraced = "{574F524D-4152-4348-8130-53544F524D31}";
+
+        internal static void LogInstallerEvent(string level, string message)
+        {
+            try
+            {
+                string logDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "STORM ARCHIVATOR", "logs");
+                Directory.CreateDirectory(logDir);
+                string logPath = Path.Combine(logDir, "installer.log");
+                string line = $"[{DateTime.UtcNow:O}] [{level}] {message}{Environment.NewLine}";
+                File.AppendAllText(logPath, line);
+            }
+            catch { }
+        }
+
+        internal static bool HasPortableMarker(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return false;
+            return File.Exists(Path.Combine(dir, "portable.flag")) || File.Exists(Path.Combine(dir, ".portable"));
+        }
+
+        internal static void StopShellSurrogateDllHost()
+        {
+            try
+            {
+                string psScript =
+                    $"Get-CimInstance Win32_Process -Filter \"Name='dllhost.exe'\" -ErrorAction SilentlyContinue | " +
+                    $"Where-Object {{ $_.CommandLine -and $_.CommandLine -match '(?i)/Processid:\\s*{Regex.Escape(ShellExtClsidBraced)}' }} | " +
+                    $"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}";
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-NonInteractive");
+                psi.ArgumentList.Add("-WindowStyle");
+                psi.ArgumentList.Add("Hidden");
+                psi.ArgumentList.Add("-Command");
+                psi.ArgumentList.Add(psScript);
+                using var proc = Process.Start(psi);
+                proc?.WaitForExit(5000);
+            }
+            catch (Exception ex)
+            {
+                LogInstallerEvent("WARN", $"StopShellSurrogateDllHost failed: {ex.Message}");
+            }
+        }
+
+        private static bool TryLaunchViaExplorerToken(
+            string exePath, string arguments, string workDir,
+            bool hidden, int waitTimeoutMs, out int? exitCode)
+        {
+            exitCode = null;
+            IntPtr hCurToken = IntPtr.Zero;
+            IntPtr hShellProc = IntPtr.Zero;
+            IntPtr hShellToken = IntPtr.Zero;
+            IntPtr hPrimaryToken = IntPtr.Zero;
+            try
+            {
+                const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+                const uint TOKEN_QUERY = 0x0008;
+                const uint TOKEN_DUPLICATE = 0x0002;
+                const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
+                const uint TOKEN_ADJUST_DEFAULT = 0x0080;
+                const uint TOKEN_ADJUST_SESSIONID = 0x0100;
+                const uint PROCESS_QUERY_INFORMATION = 0x0400;
+                const uint SE_PRIVILEGE_ENABLED = 0x00000002;
+                const uint LOGON_WITH_PROFILE = 0x00000001;
+                const uint CREATE_NO_WINDOW = 0x08000000;
+                const int STARTF_USESHOWWINDOW = 0x00000001;
+                const short SW_HIDE = 0;
+                const short SW_SHOWNORMAL = 1;
+                const int SecurityImpersonation = 2;
+                const int TokenPrimary = 1;
+
+                if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hCurToken))
+                {
+                    if (LookupPrivilegeValueW(null, "SeIncreaseQuotaPrivilege", out var luid))
+                    {
+                        var tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = SE_PRIVILEGE_ENABLED };
+                        AdjustTokenPrivileges(hCurToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+
+                IntPtr shellWnd = GetShellWindow();
+                if (shellWnd != IntPtr.Zero)
+                {
+                    GetWindowThreadProcessId(shellWnd, out uint shellPid);
+                    if (shellPid != 0)
+                    {
+                        hShellProc = OpenProcess(PROCESS_QUERY_INFORMATION, false, shellPid);
+                        if (hShellProc != IntPtr.Zero && OpenProcessToken(hShellProc, TOKEN_DUPLICATE | TOKEN_QUERY, out hShellToken))
+                        {
+                            uint desiredAccess = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY
+                                               | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+                            if (DuplicateTokenEx(hShellToken, desiredAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out hPrimaryToken))
+                            {
+                                string cmdLine = string.IsNullOrWhiteSpace(arguments)
+                                    ? $"\"{exePath}\""
+                                    : $"\"{exePath}\" {arguments}";
+                                var si = new STARTUPINFO
+                                {
+                                    cb = Marshal.SizeOf<STARTUPINFO>(),
+                                    dwFlags = STARTF_USESHOWWINDOW,
+                                    wShowWindow = hidden ? SW_HIDE : SW_SHOWNORMAL
+                                };
+                                uint flags = hidden ? CREATE_NO_WINDOW : 0;
+                                if (CreateProcessWithTokenW(
+                                        hPrimaryToken, LOGON_WITH_PROFILE, exePath, cmdLine, flags,
+                                        IntPtr.Zero, workDir, ref si, out var pi))
+                                {
+                                    try
+                                    {
+                                        if (waitTimeoutMs > 0 && pi.hProcess != IntPtr.Zero)
+                                        {
+                                            uint waitRes = WaitForSingleObject(pi.hProcess, (uint)waitTimeoutMs);
+                                            if (waitRes == 0 && GetExitCodeProcess(pi.hProcess, out uint code))
+                                                exitCode = unchecked((int)code);
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                                        if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                                    }
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogInstallerEvent("WARN", $"TryLaunchViaExplorerToken failed: {ex.Message}");
+            }
+            finally
+            {
+                if (hPrimaryToken != IntPtr.Zero) CloseHandle(hPrimaryToken);
+                if (hShellToken != IntPtr.Zero) CloseHandle(hShellToken);
+                if (hShellProc != IntPtr.Zero) CloseHandle(hShellProc);
+                if (hCurToken != IntPtr.Zero) CloseHandle(hCurToken);
+            }
+            return false;
+        }
+
+        private static bool TryLaunchViaShellDispatch(string exePath, string arguments, string workDir, int showCmd)
+        {
+            // Fallback Tier 2a: Explorer ShellWindows desktop view -> IShellDispatch2.ShellExecute (runs in Explorer IL)
+            try
+            {
+                Type? shellWindowsType = Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"));
+                if (shellWindowsType != null)
+                {
+                    dynamic? shellWindows = Activator.CreateInstance(shellWindowsType);
+                    if (shellWindows != null)
+                    {
+                        const int SWC_DESKTOP = 8;
+                        const int SWFO_NEEDDISPATCH = 1;
+                        object vtEmpty = Type.Missing;
+                        int hwnd = 0;
+                        dynamic? desktopWin = shellWindows.FindWindowSW(ref vtEmpty, ref vtEmpty, SWC_DESKTOP, ref hwnd, SWFO_NEEDDISPATCH);
+                        if (desktopWin != null)
+                        {
+                            dynamic? shellDisp = desktopWin.Document?.Application;
+                            if (shellDisp != null)
+                            {
+                                shellDisp.ShellExecute(exePath, arguments ?? "", workDir, "open", showCmd);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // Fallback Tier 2b: COM Shell.Application IShellDispatch2.ShellExecute
+            try
+            {
+                Type? shellAppType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellAppType != null)
+                {
+                    dynamic? shellApp = Activator.CreateInstance(shellAppType);
+                    if (shellApp != null)
+                    {
+                        shellApp.ShellExecute(exePath, arguments ?? "", workDir, "open", showCmd);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Law 71 (P0-103): Launch target executable de-elevated at Medium Integrity using
+        /// Explorer shell token duplication, falling back to COM Shell.Application IShellDispatch2.ShellExecute
+        /// before any plain Process.Start.
+        /// </summary>
+        internal static bool LaunchAppDeElevated(string exePath, string arguments, string workingDir)
+        {
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) return false;
+            string workDir = string.IsNullOrWhiteSpace(workingDir) ? (Path.GetDirectoryName(exePath) ?? "") : workingDir;
+
+            if (TryLaunchViaExplorerToken(exePath, arguments, workDir, hidden: false, waitTimeoutMs: 0, out _))
+                return true;
+
+            if (TryLaunchViaShellDispatch(exePath, arguments, workDir, showCmd: 1))
+                return true;
+
+            // Tier 3: Last-resort Process.Start fallback (e.g., if no desktop shell exists)
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = arguments ?? "",
+                    WorkingDirectory = workDir,
+                    UseShellExecute = true
+                });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogInstallerEvent("ERROR", $"LaunchAppDeElevated failed for {exePath}: {ex.Message}");
+                return false;
+            }
+        }
+
+        internal static (bool Launched, int? ExitCode) LaunchAppDeElevatedAndWait(
+            string exePath, string arguments, string workingDir, int timeoutMs)
+        {
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) return (false, null);
+            string workDir = string.IsNullOrWhiteSpace(workingDir) ? (Path.GetDirectoryName(exePath) ?? "") : workingDir;
+
+            if (TryLaunchViaExplorerToken(exePath, arguments, workDir, hidden: true, waitTimeoutMs: timeoutMs, out int? tokenExitCode))
+                return (true, tokenExitCode);
+
+            if (TryLaunchViaShellDispatch(exePath, arguments, workDir, showCmd: 0))
+                return (true, null);
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = arguments ?? "",
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using var proc = Process.Start(psi);
+                if (proc == null) return (false, null);
+                if (proc.WaitForExit(timeoutMs))
+                    return (true, proc.ExitCode);
+                return (true, null);
+            }
+            catch (Exception ex)
+            {
+                LogInstallerEvent("ERROR", $"LaunchAppDeElevatedAndWait failed for {exePath}: {ex.Message}");
+                return (false, null);
+            }
+        }
 
         private static LangPack[] BuildLanguages() => new[]
         {
@@ -1797,8 +2183,9 @@ namespace StormArchivator.Installer
             InitializeComponent();
             DetectAndApplyDefaultLanguage();
             ApplyFont("Century Gothic", isPreview: false);
-            ApplyTheme("MIDNIGHT", isPreview: false);
+            ApplyTheme("STORM DAY", isPreview: false);
             ApplyAccent(0, isPreview: false);
+            TryApplyEcosystemProfile();
         }
 
         private static readonly Color[] AccentPalette =
@@ -1810,18 +2197,141 @@ namespace StormArchivator.Installer
             Color.FromArgb(226, 232, 240)
         };
 
+        private static readonly string[] CanonicalThemes =
+        {
+            "STORM DAY",
+            "STORM NIGHT",
+            "STORM MIDNIGHT",
+            "STORM DREAM",
+            "STORM ELEMENTS",
+            "STORM GOTHIC",
+            "STORM ENERGY",
+            "STORM BLADE",
+            "STORM ELECTRO",
+            "STORM FANTASY",
+            "STORM CYBERPUNK 2077",
+            "STORM WARHAMMER 40K",
+            "STORM CITY"
+        };
+
         private static readonly Color[] ThemeSwatches =
         {
-            Color.FromArgb(13, 11, 24),   // MIDNIGHT
-            Color.FromArgb(4, 5, 8),      // NIGHT
-            Color.FromArgb(26, 29, 36),   // DARK
-            Color.FromArgb(241, 245, 249),// DAY
-            Color.FromArgb(45, 36, 78),   // FANTASY
-            Color.FromArgb(252, 238, 9),  // CYBERPUNK
-            Color.FromArgb(146, 114, 72), // WARHAMMER 40K
-            Color.FromArgb(25, 92, 112),  // ELEMENTAL
-            Color.FromArgb(26, 62, 138)   // STORM
+            Color.FromArgb(248, 250, 253), // STORM DAY
+            Color.FromArgb(6, 7, 10),      // STORM NIGHT
+            Color.FromArgb(10, 9, 28),     // STORM MIDNIGHT
+            Color.FromArgb(228, 210, 252), // STORM DREAM
+            Color.FromArgb(239, 237, 228), // STORM ELEMENTS
+            Color.FromArgb(33, 23, 43),    // STORM GOTHIC
+            Color.FromArgb(21, 39, 62),    // STORM ENERGY
+            Color.FromArgb(31, 37, 45),    // STORM BLADE
+            Color.FromArgb(16, 45, 71),    // STORM ELECTRO
+            Color.FromArgb(49, 37, 90),    // STORM FANTASY
+            Color.FromArgb(252, 238, 10),  // STORM CYBERPUNK 2077
+            Color.FromArgb(212, 175, 55),  // STORM WARHAMMER 40K
+            Color.FromArgb(185, 195, 209)  // STORM CITY
         };
+
+        internal static string NormalizeHyperionTheme(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "STORM DAY";
+            string key = raw.Trim().ToUpperInvariant().Replace('_', ' ').Replace('-', ' ');
+            return key switch
+            {
+                "DAY" or "STORM DAY" or "T01" or "LIGHT" => "STORM DAY",
+                "NIGHT" or "STORM NIGHT" or "DARK" or "T02" => "STORM NIGHT",
+                "MIDNIGHT" or "STORM MIDNIGHT" or "T03" => "STORM MIDNIGHT",
+                "DREAM" or "STORM DREAM" or "T04" => "STORM DREAM",
+                "ELEMENTS" or "ELEMENTAL" or "STORM ELEMENTS" or "STORM ELEMENTAL" or "T05" => "STORM ELEMENTS",
+                "GOTHIC" or "STORM GOTHIC" or "T06" => "STORM GOTHIC",
+                "ENERGY" or "STORM" or "STORM ENERGY" or "T07" => "STORM ENERGY",
+                "BLADE" or "STORM BLADE" or "T08" => "STORM BLADE",
+                "ELECTRO" or "STORM ELECTRO" or "T09" => "STORM ELECTRO",
+                "FANTASY" or "STORM FANTASY" or "T10" => "STORM FANTASY",
+                "CYBERPUNK" or "CYBERPUNK 2077" or "STORM CYBERPUNK" or "STORM CYBERPUNK 2077" or "T11" => "STORM CYBERPUNK 2077",
+                "WARHAMMER" or "WARHAMMER 40K" or "STORM WARHAMMER" or "STORM WARHAMMER 40K" or "T12" => "STORM WARHAMMER 40K",
+                "CITY" or "STORM CITY" or "T13" => "STORM CITY",
+                _ => "STORM DAY"
+            };
+        }
+
+        private void TryApplyEcosystemProfile()
+        {
+            try
+            {
+                string profilePath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "STORM", "ecosystem_profile.json");
+                if (!File.Exists(profilePath)) return;
+                using var doc = JsonDocument.Parse(File.ReadAllText(profilePath));
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) return;
+
+                if (root.TryGetProperty("theme", out var themeEl) && themeEl.ValueKind == JsonValueKind.String)
+                {
+                    string normTheme = NormalizeHyperionTheme(themeEl.GetString());
+                    int tIdx = Array.IndexOf(CanonicalThemes, normTheme);
+                    if (tIdx >= 0)
+                    {
+                        cmbTheme.SetCommittedIndex(tIdx);
+                        ApplyTheme(normTheme, isPreview: false);
+                    }
+                }
+
+                if (root.TryGetProperty("accent", out var accentEl) && accentEl.ValueKind == JsonValueKind.String)
+                {
+                    string? acc = accentEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(acc))
+                    {
+                        for (int i = 0; i < AccentPalette.Length; i++)
+                        {
+                            string hex = $"#{AccentPalette[i].R:X2}{AccentPalette[i].G:X2}{AccentPalette[i].B:X2}";
+                            if (hex.Equals(acc, StringComparison.OrdinalIgnoreCase))
+                            {
+                                cmbAccent.SetCommittedIndex(i);
+                                ApplyAccent(i, isPreview: false);
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (root.TryGetProperty("font", out var fontEl) && fontEl.ValueKind == JsonValueKind.String)
+                {
+                    string? rawFont = fontEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(rawFont))
+                    {
+                        string mapped = rawFont switch
+                        {
+                            "Rajdhani" => "Orbitron",
+                            "Cascadia Code" => "Fira Code",
+                            _ => rawFont
+                        };
+                        int fIdx = Array.FindIndex(CanonicalFonts, f => f.Equals(mapped, StringComparison.OrdinalIgnoreCase));
+                        if (fIdx >= 0)
+                        {
+                            cmbFont.SetCommittedIndex(fIdx);
+                            ApplyFont(CanonicalFonts[fIdx], isPreview: false);
+                        }
+                    }
+                }
+
+                if (root.TryGetProperty("language", out var langEl) && langEl.ValueKind == JsonValueKind.String)
+                {
+                    string? langCode = langEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(langCode) && !langCode.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int lIdx = Array.FindIndex(Languages, l => l.Code.Equals(langCode, StringComparison.OrdinalIgnoreCase));
+                        if (lIdx >= 0)
+                        {
+                            _committedLangIndex = lIdx;
+                            cmbLang.SetCommittedIndex(lIdx);
+                            ApplyLanguage(Languages[lIdx], isPreview: false);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
 
         private Font? GetDropdownItemFont(int index)
         {
@@ -1849,7 +2359,7 @@ namespace StormArchivator.Installer
         private static readonly string[] CanonicalFonts =
         {
             "Century Gothic", "Inter Variable", "Plus Jakarta Sans", "Geist Sans", "Manrope",
-            "Outfit", "Montserrat", "Rubik", "Rajdhani", "JetBrains Mono", "Cascadia Code"
+            "Outfit", "Montserrat", "Rubik", "Orbitron", "JetBrains Mono", "Fira Code"
         };
 
         private static readonly HashSet<string> InstalledFontNames = BuildInstalledFontSet();
@@ -1881,16 +2391,16 @@ namespace StormArchivator.Installer
             {
                 "Century Gothic" => (null, ResolveSystemFont("Century Gothic", "Trebuchet MS")),
                 "Inter Variable" => (EmbeddedFonts.TryGet("Inter"), ResolveSystemFont("Inter", "Segoe UI")),
-                // Plus Jakarta Sans, Outfit, Rajdhani lack Cyrillic upstream -> use distinct full-Cyrillic Windows fonts in WinForms GDI
+                // Plus Jakarta Sans, Outfit, Orbitron lack Cyrillic upstream -> use distinct full-Cyrillic Windows fonts in WinForms GDI
                 "Plus Jakarta Sans" => (null, ResolveSystemFont("Bahnschrift", "Trebuchet MS", "Segoe UI")),
                 "Geist Sans" => (EmbeddedFonts.TryGet("Geist"), ResolveSystemFont("Geist", "Calibri", "Segoe UI")),
                 "Manrope" => (EmbeddedFonts.TryGet("Manrope"), ResolveSystemFont("Manrope", "Corbel", "Segoe UI")),
                 "Outfit" => (null, ResolveSystemFont("Candara", "Georgia", "Segoe UI")),
                 "Montserrat" => (EmbeddedFonts.TryGet("Montserrat"), ResolveSystemFont("Montserrat", "Trebuchet MS", "Segoe UI")),
                 "Rubik" => (EmbeddedFonts.TryGet("Rubik"), ResolveSystemFont("Rubik", "Verdana", "Segoe UI")),
-                "Rajdhani" => (null, ResolveSystemFont("Franklin Gothic Medium", "Impact", "Segoe UI")),
+                "Orbitron" => (EmbeddedFonts.TryGet("Orbitron"), ResolveSystemFont("Franklin Gothic Medium", "Impact", "Segoe UI")),
                 "JetBrains Mono" => (EmbeddedFonts.TryGet("JetBrains Mono"), ResolveSystemFont("JetBrains Mono", "Consolas", "Courier New")),
-                "Cascadia Code" => (null, ResolveSystemFont("Cascadia Code", "Cascadia Mono", "Courier New")),
+                "Fira Code" => (EmbeddedFonts.TryGet("Fira Code"), ResolveSystemFont("Fira Code", "Cascadia Code", "Cascadia Mono", "Consolas", "Courier New")),
                 _ => (null, ResolveSystemFont("Century Gothic", "Segoe UI"))
             };
         }
@@ -2103,15 +2613,15 @@ namespace StormArchivator.Installer
             this.FormBorderStyle = FormBorderStyle.FixedDialog;
             this.MaximizeBox = false;
             this.AllowDrop = true;
-            this.BackColor = Color.FromArgb(13, 11, 24);
-            this.ForeColor = Color.FromArgb(248, 250, 252);
+            this.BackColor = Color.FromArgb(248, 250, 253);
+            this.ForeColor = Color.Black;
             this.Font = new Font("Century Gothic", 9.3f, FontStyle.Regular);
 
             headerPanel = new Panel
             {
                 Location = new Point(0, 0),
                 Size = new Size(840, 92),
-                BackColor = Color.FromArgb(20, 16, 38)
+                BackColor = Color.FromArgb(237, 242, 248)
             };
             headerPanel.Paint += (s, e) =>
             {
@@ -2129,7 +2639,7 @@ namespace StormArchivator.Installer
             {
                 Text = AppDisplayName,
                 Font = new Font("Century Gothic", 15.0f, FontStyle.Bold),
-                ForeColor = Color.White,
+                ForeColor = Color.Black,
                 AutoSize = true,
                 UseMnemonic = false,
                 Location = new Point(88, 18)
@@ -2140,7 +2650,7 @@ namespace StormArchivator.Installer
             {
                 Text = $"Setup Wizard - {AppVersion}",
                 Font = new Font("Century Gothic", 9.0f, FontStyle.Regular),
-                ForeColor = Color.FromArgb(167, 139, 250),
+                ForeColor = Color.Black,
                 AutoSize = true,
                 UseMnemonic = false,
                 Location = new Point(90, 48)
@@ -2151,8 +2661,8 @@ namespace StormArchivator.Installer
             {
                 Location = new Point(432, 16),
                 Size = new Size(194, 24),
-                BackColor = Color.FromArgb(30, 24, 56),
-                ForeColor = Color.White
+                BackColor = Color.White,
+                ForeColor = Color.Black
             };
             foreach (var lp in Languages) cmbLang.Items.Add(lp.Endonym);
             cmbLang.HoverPreviewChanged += idx =>
@@ -2170,17 +2680,17 @@ namespace StormArchivator.Installer
             {
                 Location = new Point(632, 16),
                 Size = new Size(188, 24),
-                BackColor = Color.FromArgb(30, 24, 56),
-                ForeColor = Color.White,
+                BackColor = Color.White,
+                ForeColor = Color.Black,
                 SwatchResolver = idx => (idx >= 0 && idx < ThemeSwatches.Length) ? ThemeSwatches[idx] : null
             };
-            cmbTheme.Items.AddRange(new object[] { "MIDNIGHT", "NIGHT", "DARK", "DAY", "FANTASY", "CYBERPUNK", "WARHAMMER 40K", "ELEMENTAL", "STORM" });
+            cmbTheme.Items.AddRange(CanonicalThemes);
             cmbTheme.SetCommittedIndex(0);
             cmbTheme.HoverPreviewChanged += idx =>
                 ApplyTheme(cmbTheme.Items[idx]?.ToString() ?? _committedTheme, isPreview: true);
             cmbTheme.CommittedIndexChanged += idx =>
             {
-                _committedTheme = cmbTheme.Items[idx]?.ToString() ?? "MIDNIGHT";
+                _committedTheme = cmbTheme.Items[idx]?.ToString() ?? "STORM DAY";
                 ApplyTheme(_committedTheme, isPreview: false);
             };
             cmbTheme.PreviewReverted += _ =>
@@ -2191,8 +2701,8 @@ namespace StormArchivator.Installer
             {
                 Location = new Point(432, 48),
                 Size = new Size(194, 24),
-                BackColor = Color.FromArgb(30, 24, 56),
-                ForeColor = Color.White,
+                BackColor = Color.White,
+                ForeColor = Color.Black,
                 SwatchIsCircle = true,
                 SwatchResolver = idx => (idx >= 0 && idx < AccentPalette.Length) ? AccentPalette[idx] : null
             };
@@ -2217,8 +2727,8 @@ namespace StormArchivator.Installer
             {
                 Location = new Point(632, 48),
                 Size = new Size(188, 24),
-                BackColor = Color.FromArgb(30, 24, 56),
-                ForeColor = Color.White,
+                BackColor = Color.White,
+                ForeColor = Color.Black,
                 ItemFontResolver = GetDropdownItemFont
             };
             cmbFont.Items.AddRange(CanonicalFonts);
@@ -2239,17 +2749,17 @@ namespace StormArchivator.Installer
             {
                 Location = new Point(22, 102),
                 Size = new Size(796, 408 + extraH),
-                BackColor = Color.FromArgb(13, 11, 24)
+                BackColor = Color.FromArgb(248, 250, 253)
             };
 
             lblModeTitle = new Label { Font = new Font("Century Gothic", 9.5f, FontStyle.Bold), Location = new Point(0, 0), UseMnemonic = false, AutoSize = false, Size = new Size(792, 22) };
             bodyPanel.Controls.Add(lblModeTitle);
 
-            rbStandard = new StormRadioButton { Checked = true, Location = new Point(8, 24), Size = new Size(784, 24), BackColor = Color.FromArgb(13, 11, 24), ForeColor = Color.White };
+            rbStandard = new StormRadioButton { Checked = true, Location = new Point(8, 24), Size = new Size(784, 24), BackColor = Color.FromArgb(248, 250, 253), ForeColor = Color.Black };
             rbStandard.CheckedChanged += Mode_CheckedChanged;
             bodyPanel.Controls.Add(rbStandard);
 
-            rbPortable = new StormRadioButton { Checked = false, Location = new Point(8, 50), Size = new Size(784, 24), BackColor = Color.FromArgb(13, 11, 24), ForeColor = Color.White };
+            rbPortable = new StormRadioButton { Checked = false, Location = new Point(8, 50), Size = new Size(784, 24), BackColor = Color.FromArgb(248, 250, 253), ForeColor = Color.Black };
             rbPortable.CheckedChanged += Mode_CheckedChanged;
             bodyPanel.Controls.Add(rbPortable);
 
@@ -2261,14 +2771,14 @@ namespace StormArchivator.Installer
                 Text = GetDefaultStandardPath(detectedInstallLocation),
                 Location = new Point(4, 103),
                 Size = new Size(656, 32),
-                BackColor = Color.FromArgb(13, 11, 24),
-                InputBackColor = Color.FromArgb(24, 20, 44),
-                ForeColor = Color.White,
+                BackColor = Color.FromArgb(248, 250, 253),
+                InputBackColor = Color.White,
+                ForeColor = Color.Black,
                 Font = new Font("Century Gothic", 9.5f, FontStyle.Regular)
             };
             bodyPanel.Controls.Add(txtInstallPath);
 
-            btnBrowse = new VolumetricButton { Location = new Point(668, 103), Size = new Size(124, 32), BackColor = Color.FromArgb(13, 11, 24), ForeColor = Color.White };
+            btnBrowse = new VolumetricButton { Location = new Point(668, 103), Size = new Size(124, 32), BackColor = Color.FromArgb(248, 250, 253), ForeColor = Color.Black };
             btnBrowse.Click += BtnBrowse_Click;
             bodyPanel.Controls.Add(btnBrowse);
 
@@ -2292,7 +2802,7 @@ namespace StormArchivator.Installer
             {
                 allOptions[i].Location = new Point(8, OptionStartY + i * OptionStepY);
                 allOptions[i].Size = new Size(784, OptionHeight);
-                allOptions[i].BackColor = Color.FromArgb(13, 11, 24);
+                allOptions[i].BackColor = Color.FromArgb(248, 250, 253);
                 bodyPanel.Controls.Add(allOptions[i]);
             }
 
@@ -2300,8 +2810,8 @@ namespace StormArchivator.Installer
             {
                 Location = new Point(4, 340 + extraH),
                 Size = new Size(788, 16),
-                BackColor = Color.FromArgb(13, 11, 24),
-                TrackBackColor = Color.FromArgb(24, 20, 44),
+                BackColor = Color.FromArgb(248, 250, 253),
+                TrackBackColor = Color.White,
                 AccentColor = currentAccent,
                 Visible = false
             };
@@ -2327,8 +2837,8 @@ namespace StormArchivator.Installer
             };
             this.Controls.Add(bodyPanel);
 
-            bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.FromArgb(20, 16, 38) };
-            btnCancel = new VolumetricButton { Location = new Point(516, 13), Size = new Size(130, 38), ForeColor = Color.White };
+            bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.FromArgb(237, 242, 248) };
+            btnCancel = new VolumetricButton { Location = new Point(516, 13), Size = new Size(130, 38), ForeColor = Color.Black };
             btnCancel.Click += (s, e) => this.Close();
             bottomPanel.Controls.Add(btnCancel);
 
@@ -2390,34 +2900,41 @@ namespace StormArchivator.Installer
 
         private void ApplyTheme(string theme, bool isPreview = false)
         {
-            if (!isPreview) _committedTheme = theme;
-            isDayTheme = string.Equals(theme, "DAY", StringComparison.OrdinalIgnoreCase);
-            (Color bg, Color hdr, Color fg, Color inputBg) = theme switch
+            string normTheme = NormalizeHyperionTheme(theme);
+            if (!isPreview) _committedTheme = normTheme;
+            isDayTheme = normTheme is "STORM DAY" or "STORM DREAM" or "STORM ELEMENTS" or "STORM CITY";
+            // Exact 1-to-1 STORM HYPERION 2026 (3.0.0) palette tokens from design_system_manifest.json
+            (Color bg, Color hdr, Color fg, Color inputBg, Color hoverBg) = normTheme switch
             {
-                "NIGHT" => (Color.FromArgb(4, 5, 8), Color.FromArgb(10, 13, 20), Color.White, Color.FromArgb(16, 20, 30)),
-                "DARK" => (Color.FromArgb(17, 19, 24), Color.FromArgb(24, 28, 36), Color.White, Color.FromArgb(30, 35, 45)),
-                "DAY" => (Color.FromArgb(241, 245, 249), Color.FromArgb(226, 232, 240), Color.FromArgb(15, 23, 42), Color.White),
-                "FANTASY" => (Color.FromArgb(14, 19, 36), Color.FromArgb(22, 30, 56), Color.FromArgb(254, 249, 195), Color.FromArgb(22, 30, 56)),
-                "CYBERPUNK" => (Color.FromArgb(11, 10, 16), Color.FromArgb(22, 16, 34), Color.FromArgb(252, 238, 9), Color.FromArgb(24, 18, 38)),
-                "WARHAMMER 40K" => (Color.FromArgb(12, 10, 8), Color.FromArgb(26, 19, 15), Color.FromArgb(254, 240, 138), Color.FromArgb(26, 19, 15)),
-                "ELEMENTAL" => (Color.FromArgb(9, 19, 24), Color.FromArgb(14, 30, 38), Color.White, Color.FromArgb(14, 30, 38)),
-                "STORM" => (Color.FromArgb(7, 11, 26), Color.FromArgb(16, 25, 54), Color.White, Color.FromArgb(16, 27, 56)),
-                _ => (Color.FromArgb(13, 11, 24), Color.FromArgb(20, 16, 38), Color.White, Color.FromArgb(24, 20, 44))
+                "STORM DAY" => (Color.FromArgb(248, 250, 253), Color.FromArgb(237, 242, 248), Color.Black, Color.FromArgb(255, 255, 255), Color.FromArgb(230, 237, 247)),
+                "STORM NIGHT" => (Color.FromArgb(6, 7, 10), Color.FromArgb(13, 16, 22), Color.White, Color.FromArgb(18, 22, 31), Color.FromArgb(36, 44, 61)),
+                "STORM MIDNIGHT" => (Color.FromArgb(10, 9, 28), Color.FromArgb(18, 16, 48), Color.White, Color.FromArgb(24, 22, 62), Color.FromArgb(45, 41, 107)),
+                "STORM DREAM" => (Color.FromArgb(228, 210, 252), Color.FromArgb(214, 188, 249), Color.Black, Color.FromArgb(247, 238, 255), Color.FromArgb(224, 200, 248)),
+                "STORM ELEMENTS" => (Color.FromArgb(239, 237, 228), Color.FromArgb(228, 225, 213), Color.Black, Color.FromArgb(252, 251, 247), Color.FromArgb(227, 223, 210)),
+                "STORM GOTHIC" => (Color.FromArgb(16, 11, 20), Color.FromArgb(26, 18, 33), Color.White, Color.FromArgb(33, 23, 43), Color.FromArgb(57, 40, 74)),
+                "STORM ENERGY" => (Color.FromArgb(9, 18, 30), Color.FromArgb(16, 30, 48), Color.White, Color.FromArgb(21, 39, 62), Color.FromArgb(38, 69, 108)),
+                "STORM BLADE" => (Color.FromArgb(15, 18, 22), Color.FromArgb(24, 28, 34), Color.White, Color.FromArgb(31, 37, 45), Color.FromArgb(52, 62, 75)),
+                "STORM ELECTRO" => (Color.FromArgb(6, 21, 34), Color.FromArgb(11, 34, 54), Color.White, Color.FromArgb(16, 45, 71), Color.FromArgb(31, 79, 120)),
+                "STORM FANTASY" => (Color.FromArgb(19, 14, 36), Color.FromArgb(29, 22, 54), Color.White, Color.FromArgb(37, 28, 69), Color.FromArgb(62, 48, 112)),
+                "STORM CYBERPUNK 2077" => (Color.FromArgb(8, 7, 12), Color.FromArgb(20, 8, 14), Color.White, Color.FromArgb(29, 12, 20), Color.FromArgb(54, 21, 36)),
+                "STORM WARHAMMER 40K" => (Color.FromArgb(11, 9, 8), Color.FromArgb(22, 16, 14), Color.White, Color.FromArgb(31, 22, 19), Color.FromArgb(56, 37, 32)),
+                "STORM CITY" => (Color.FromArgb(185, 195, 209), Color.FromArgb(168, 180, 197), Color.Black, Color.FromArgb(211, 220, 231), Color.FromArgb(184, 197, 214)),
+                _ => (Color.FromArgb(248, 250, 253), Color.FromArgb(237, 242, 248), Color.Black, Color.FromArgb(255, 255, 255), Color.FromArgb(230, 237, 247))
             };
             this.BackColor = bg;
             headerPanel.BackColor = hdr;
             bodyPanel.BackColor = bg;
             bottomPanel.BackColor = hdr;
             lblTitle.ForeColor = fg; lblModeTitle.ForeColor = fg; lblPathTitle.ForeColor = fg; lblOptionsTitle.ForeColor = fg;
-            lblDropHint.ForeColor = isDayTheme ? Color.FromArgb(3, 105, 161) : Color.FromArgb(56, 189, 248);
-            lblSubtitle.ForeColor = isDayTheme ? Color.FromArgb(71, 85, 105) : currentAccent;
+            lblDropHint.ForeColor = fg;
+            lblSubtitle.ForeColor = fg;
             txtInstallPath.BackColor = bg;
             txtInstallPath.InputBackColor = inputBg;
             txtInstallPath.IsDayTheme = isDayTheme;
             txtInstallPath.AccentColor = currentAccent;
             txtInstallPath.ForeColor = fg;
             txtInstallPath.Invalidate();
-            Color cbBg = isDayTheme ? Color.White : Color.FromArgb(28, 24, 48);
+            Color cbBg = inputBg;
             foreach (var cmb in new[] { cmbLang, cmbTheme, cmbAccent, cmbFont })
             {
                 cmb.PopupBackColor = cbBg;
@@ -2462,8 +2979,8 @@ namespace StormArchivator.Installer
             }
             else
             {
-                lblStatus.ForeColor = isDayTheme ? Color.FromArgb(15, 23, 42) : Color.FromArgb(226, 232, 240);
-                lblPercent.ForeColor = isDayTheme ? Color.FromArgb(71, 85, 105) : currentAccent;
+                lblStatus.ForeColor = fg;
+                lblPercent.ForeColor = fg;
             }
 
             btnBrowse.BackColor = bg;
@@ -2472,7 +2989,9 @@ namespace StormArchivator.Installer
             foreach (var btn in new[] { btnBrowse, btnCancel, btnInstall })
             {
                 btn.IsDayTheme = isDayTheme;
-                btn.ForeColor = isDayTheme ? Color.FromArgb(15, 23, 42) : Color.White;
+                btn.SurfaceColor = inputBg;
+                btn.SurfaceHoverColor = hoverBg;
+                btn.ForeColor = fg;
                 btn.Invalidate();
             }
             if (IsHandleCreated)
@@ -2551,11 +3070,6 @@ namespace StormArchivator.Installer
             txtInstallPath.Invalidate();
             progressBar.AccentColor = currentAccent;
             progressBar.Invalidate();
-            if (!isDayTheme)
-            {
-                lblSubtitle.ForeColor = currentAccent;
-                if (!isCompleted) lblPercent.ForeColor = currentAccent;
-            }
             foreach (var rb in new[] { rbStandard, rbPortable })
             {
                 rb.AccentColor = currentAccent;
@@ -2583,12 +3097,14 @@ namespace StormArchivator.Installer
                 txtInstallPath.Text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AppFolderName);
                 chkDesktop.Checked = false;
                 chkStartMenu.Checked = false;
+                chkFirewall.Checked = false;
             }
             else
             {
                 txtInstallPath.Text = GetDefaultStandardPath(detectedInstallLocation);
                 chkDesktop.Checked = true;
                 chkStartMenu.Checked = true;
+                chkFirewall.Checked = true;
             }
         }
 
@@ -2613,10 +3129,10 @@ namespace StormArchivator.Installer
             progressBar.ResetInstant(0);
             progressBar.Visible = true;
             lblPercent.Text = "0%";
-            lblPercent.ForeColor = isDayTheme ? Color.FromArgb(71, 85, 105) : currentAccent;
+            lblPercent.ForeColor = isDayTheme ? Color.Black : Color.White;
             lblPercent.Visible = true;
             lblStatus.Visible = true;
-            lblStatus.ForeColor = isDayTheme ? Color.FromArgb(15, 23, 42) : Color.FromArgb(226, 232, 240);
+            lblStatus.ForeColor = isDayTheme ? Color.Black : Color.White;
 
             try
             {
@@ -2671,7 +3187,7 @@ namespace StormArchivator.Installer
 
                 if (chkRunAfter.Checked && File.Exists(targetExe))
                 {
-                    Process.Start(new ProcessStartInfo { FileName = targetExe, WorkingDirectory = targetDir, UseShellExecute = true });
+                    LaunchAppDeElevated(targetExe, "", targetDir);
                     await Task.Delay(350);
                     this.Close();
                 }
@@ -2705,6 +3221,7 @@ namespace StormArchivator.Installer
                     try { p.Kill(); p.WaitForExit(1500); } catch { }
                 }
             }
+            StopShellSurrogateDllHost();
 
             string targetExe = Path.Combine(opts.TargetDir, ExeName);
             string targetCer = Path.Combine(opts.TargetDir, "STORM_SERTIFICATE.cer");
@@ -2789,18 +3306,19 @@ namespace StormArchivator.Installer
 
             if (opts.Portable)
             {
+                File.WriteAllText(Path.Combine(opts.TargetDir, "portable.flag"), "portable=true\n");
                 File.WriteAllText(Path.Combine(opts.TargetDir, ".portable"), "STORM ARCHIVATOR\n");
                 Directory.CreateDirectory(Path.Combine(opts.TargetDir, "data"));
             }
             try { DeleteFileW(targetExe + ":Zone.Identifier"); } catch { }
 
             onProgress?.Invoke(90, "integrate");
-            if (opts.DesktopShortcut)
+            if (opts.DesktopShortcut && !opts.Portable)
             {
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 CreateShortcut(Path.Combine(desktop, $"{AppDisplayName}.lnk"), targetExe, targetIco, AppDisplayName);
             }
-            if (opts.StartMenuShortcut)
+            if (opts.StartMenuShortcut && !opts.Portable)
             {
                 string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
                 string startDir = Path.Combine(programs, AppFolderName);
@@ -2844,24 +3362,23 @@ namespace StormArchivator.Installer
 
                 if (File.Exists(targetExe))
                 {
-                    try
+                    var (regLaunched, regExitCode) = LaunchAppDeElevatedAndWait(targetExe, "--register-shell", opts.TargetDir, 20000);
+                    if (!regLaunched)
                     {
-                        var regPsi = new ProcessStartInfo
-                        {
-                            FileName = targetExe,
-                            Arguments = "--register-shell",
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            WindowStyle = ProcessWindowStyle.Hidden
-                        };
-                        using var regProc = Process.Start(regPsi);
-                        regProc?.WaitForExit(20000);
+                        LogInstallerEvent("WARN", "De-elevated --register-shell launch failed.");
                     }
-                    catch { }
+                    else if (!regExitCode.HasValue)
+                    {
+                        LogInstallerEvent("WARN", "--register-shell did not return an exit code (shell fallback or timeout).");
+                    }
+                    else if (regExitCode.Value != 0)
+                    {
+                        LogInstallerEvent("WARN", $"--register-shell returned non-zero exit code {regExitCode.Value}.");
+                    }
                 }
             }
 
-            if (opts.FirewallRules)
+            if (opts.FirewallRules && !opts.Portable)
             {
                 onProgress?.Invoke(95, "firewall");
                 AddFirewallRules(targetExe, AppDisplayName);
@@ -2880,6 +3397,7 @@ namespace StormArchivator.Installer
                     try { p.Kill(); p.WaitForExit(1500); } catch { }
                 }
             }
+            StopShellSurrogateDllHost();
 
             RemoveFirewallRules(AppDisplayName);
             try
@@ -2950,6 +3468,7 @@ namespace StormArchivator.Installer
                 appxProc?.WaitForExit(8000);
             }
             catch { }
+            StopShellSurrogateDllHost();
 
             if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
             {
@@ -3111,14 +3630,14 @@ namespace StormArchivator.Installer
                 string target = !string.IsNullOrWhiteSpace(existingDir)
                     ? existingDir
                     : InstallerForm.GetDefaultStandardPath(null);
-                bool isPortable = File.Exists(Path.Combine(target, ".portable"));
-                InstallerForm.PerformInstall(new InstallerForm.InstallOptions(target, isPortable, !isPortable, !isPortable, true, !isPortable));
+                bool isPortable = InstallerForm.HasPortableMarker(target);
+                InstallerForm.PerformInstall(new InstallerForm.InstallOptions(target, isPortable, !isPortable, !isPortable, !isPortable, !isPortable));
                 if (autoRun)
                 {
                     string exePath = Path.Combine(target, "STORM ARCHIVATOR.exe");
                     if (File.Exists(exePath))
                     {
-                        try { Process.Start(new ProcessStartInfo { FileName = exePath, WorkingDirectory = target, UseShellExecute = true }); } catch { }
+                        InstallerForm.LaunchAppDeElevated(exePath, "", target);
                     }
                 }
                 return;

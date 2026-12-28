@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,11 @@ use rayon::prelude::*;
 use crate::engine::entropy::{should_auto_store_file, should_auto_store_for_level};
 use crate::engine::rar5_compress::compress_rar5_v50;
 use crate::engine::scheduler::SchedulerConfig;
-use crate::engine::security::{normalize_archive_name, safe_join_extract, smart_extract_target};
+use crate::engine::security::{
+    detect_redundant_root_prefix, ensure_safe_extract_path, is_os_junk_entry,
+    normalize_archive_name, plan_smart_extract, strip_entry_root_prefix,
+    unique_collision_safe_path, SmartExtractPlan,
+};
 use crate::engine::zip_fast::{collect_sources, open_seq_read, DiskItem, ProgressSink};
 use crate::models::{ExtractOptions, PackOptions};
 use crate::storage::detect_external_winrar;
@@ -1007,28 +1011,63 @@ pub fn extract_rar5_fast(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>)
         return Ok(Some((0, 0)));
     }
     let all_names: Vec<String> = file_blocks.iter().map(|b| normalize_archive_name(&b.name)).collect();
-    let total_files = file_blocks.iter().filter(|b| !b.is_dir).count();
-    let total_bytes: u64 = file_blocks.iter().map(|b| b.unpacked_size).sum();
-
-    let dest = if opts.smart_extract {
-        smart_extract_target(arch_path, Path::new(&opts.dest_dir), &all_names)
-    } else {
-        PathBuf::from(&opts.dest_dir)
-    };
-    fs::create_dir_all(&dest)?;
-
     let sel: HashSet<String> = opts
         .selected_entries
         .iter()
         .map(|s| normalize_archive_name(s).to_ascii_lowercase())
         .collect();
+    let active_names: Vec<String> = file_blocks
+        .iter()
+        .enumerate()
+        .filter(|(ord, _)| {
+            let norm = &all_names[*ord];
+            !is_os_junk_entry(norm)
+                && (sel.is_empty() || {
+                    let nl = norm.to_ascii_lowercase();
+                    sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
+                })
+        })
+        .map(|(ord, _)| all_names[ord].clone())
+        .collect();
+
+    let total_files = file_blocks
+        .iter()
+        .enumerate()
+        .filter(|(ord, b)| !b.is_dir && !is_os_junk_entry(&all_names[*ord]))
+        .count();
+    let total_bytes: u64 = file_blocks
+        .iter()
+        .enumerate()
+        .filter(|(ord, _)| !is_os_junk_entry(&all_names[*ord]))
+        .map(|(_, b)| b.unpacked_size)
+        .sum();
+
+    let base_dest = PathBuf::from(&opts.dest_dir);
+    let arch_name = arch_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("archive");
+    let plan = if opts.smart_extract {
+        plan_smart_extract(&base_dest, arch_name, &active_names, opts.overwrite, false)
+    } else {
+        SmartExtractPlan {
+            strip_prefix: detect_redundant_root_prefix(&base_dest, &active_names),
+            target_dir: base_dest,
+            is_single_file: false,
+        }
+    };
+    fs::create_dir_all(&plan.target_dir)?;
+    let base_canon = fs::canonicalize(&plan.target_dir).unwrap_or_else(|_| plan.target_dir.clone());
 
     let mut dirs = HashSet::<PathBuf>::new();
     let mut store_jobs: Vec<(&Rar5BlockSpan, PathBuf, String)> = Vec::new();
-    let mut comp_indices: HashSet<usize> = HashSet::new();
+    let mut comp_targets: HashMap<usize, PathBuf> = HashMap::new();
 
     for (ord, blk) in file_blocks.iter().enumerate() {
         let norm = &all_names[ord];
+        if is_os_junk_entry(norm) {
+            continue;
+        }
         let wanted = sel.is_empty() || {
             let nl = norm.to_ascii_lowercase();
             sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
@@ -1036,12 +1075,21 @@ pub fn extract_rar5_fast(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>)
         if !wanted {
             continue;
         }
-        let Some(target) = safe_join_extract(&dest, norm) else {
+        let rel = strip_entry_root_prefix(norm, &plan.strip_prefix);
+        if rel.is_empty() {
             continue;
-        };
+        }
+        let mut target = ensure_safe_extract_path(&base_canon, rel).map_err(|e| anyhow!(e))?;
         if blk.is_dir {
             dirs.insert(target);
             continue;
+        }
+        if !opts.overwrite && target.exists() {
+            if plan.is_single_file {
+                target = unique_collision_safe_path(&target);
+            } else {
+                continue;
+            }
         }
         if let Some(p) = target.parent() {
             dirs.insert(p.to_path_buf());
@@ -1049,12 +1097,12 @@ pub fn extract_rar5_fast(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>)
         if blk.method == 0 && blk.data_size == blk.unpacked_size {
             store_jobs.push((blk, target, norm.clone()));
         } else {
-            comp_indices.insert(ord);
+            comp_targets.insert(ord, target);
         }
     }
 
     for d in dirs {
-        let _ = fs::create_dir_all(d);
+        fs::create_dir_all(d)?;
     }
 
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
@@ -1109,8 +1157,9 @@ pub fn extract_rar5_fast(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>)
     }
 
     // 2. Parallel multi-handle UnRAR extraction ONLY for compressed entries
-    if !comp_indices.is_empty() {
-        let comp_list: Vec<usize> = comp_indices.into_iter().collect();
+    if !comp_targets.is_empty() {
+        let comp_list: Vec<usize> = comp_targets.keys().copied().collect();
+        let comp_targets = Arc::new(comp_targets);
         let k = sched.threads.clamp(1, 8).min(comp_list.len());
         let mut worker_sets: Vec<HashSet<usize>> = (0..k).map(|_| HashSet::new()).collect();
         for (i, ord) in comp_list.into_iter().enumerate() {
@@ -1176,7 +1225,7 @@ pub fn extract_rar5_fast(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>)
                                         &header.entry().filename.to_string_lossy().replace('\\', "/"),
                                     );
                                     let sz = header.entry().unpacked_size;
-                                    if let Some(target) = safe_join_extract(&dest, &norm) {
+                                    if let Some(target) = comp_targets.get(&(ord - 1)).cloned() {
                                         let res = if sz <= 16 * 1024 * 1024 {
                                             header.read().map(|(data, next)| {
                                                 let _ = tx.send((target, data));

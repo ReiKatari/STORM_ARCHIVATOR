@@ -280,6 +280,14 @@ pub struct AppSettings {
     pub last_dir: String,
     #[serde(default)]
     pub password_vault: Vec<VaultEntry>,
+    #[serde(default = "default_nav_structure")]
+    pub nav_structure: String,
+    #[serde(default = "default_icon_pack")]
+    pub icon_pack: String,
+    #[serde(default = "default_layout_view")]
+    pub layout_view: String,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u32,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
@@ -346,6 +354,10 @@ impl Default for AppSettings {
             skipped_version: String::new(),
             last_dir: String::new(),
             password_vault: Vec::new(),
+            nav_structure: default_nav_structure(),
+            icon_pack: default_icon_pack(),
+            layout_view: default_layout_view(),
+            sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             post_queue_action: String::new(),
             window_x: None,
@@ -358,9 +370,13 @@ impl Default for AppSettings {
     }
 }
 
-fn default_theme() -> String { "midnight".to_string() }
+fn default_theme() -> String { "day".to_string() }
 fn default_accent() -> String { "#8B5CF6".to_string() }
 fn default_font() -> String { "Century Gothic".to_string() }
+fn default_nav_structure() -> String { "s1".to_string() }
+fn default_icon_pack() -> String { "studio_3d".to_string() }
+fn default_layout_view() -> String { "flagship".to_string() }
+fn default_sidebar_width() -> u32 { 268 }
 fn default_language() -> String { "auto".to_string() }
 fn default_scale() -> String { "auto".to_string() }
 fn default_ui_scale() -> f64 { 1.0 }
@@ -430,23 +446,14 @@ fn hex_to_colorref(hex: &str, fallback: u32) -> u32 {
 
 pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
     let acc = hex_to_colorref(accent, 0x00F65C8B);
-    match theme {
-        "night" => TrayThemeColors {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "night" | "dark" => TrayThemeColors {
             bg: 0x00080504,
             border: acc,
             hover: 0x003E281E,
             sep: 0x0032211A,
             text: 0x00FAF2EE,
             muted: 0x00C2A79A,
-            accent: acc,
-        },
-        "dark" => TrayThemeColors {
-            bg: 0x00181311,
-            border: acc,
-            hover: 0x003C302B,
-            sep: 0x00342A26,
-            text: 0x00F6F4F4,
-            muted: 0x00B3A7A1,
             accent: acc,
         },
         "day" => TrayThemeColors {
@@ -458,6 +465,51 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
             muted: 0x0065554B,
             accent: acc,
         },
+        "dream" => TrayThemeColors {
+            bg: 0x001E1216,
+            border: acc,
+            hover: 0x003A242D,
+            sep: 0x00322027,
+            text: 0x00FCF6F8,
+            muted: 0x00D8B4C2,
+            accent: acc,
+        },
+        "gothic" => TrayThemeColors {
+            bg: 0x000C0A0C,
+            border: acc,
+            hover: 0x00291F29,
+            sep: 0x00221A22,
+            text: 0x00F5EFF5,
+            muted: 0x00B8A8B8,
+            accent: acc,
+        },
+        "blade" => TrayThemeColors {
+            bg: 0x00120E14,
+            border: acc,
+            hover: 0x002E2434,
+            sep: 0x00261E2B,
+            text: 0x00F6F4F8,
+            muted: 0x00C2B6CC,
+            accent: acc,
+        },
+        "electro" => TrayThemeColors {
+            bg: 0x00161006,
+            border: acc,
+            hover: 0x0034250E,
+            sep: 0x002A1E0C,
+            text: 0x00FCFBF6,
+            muted: 0x00C4D4DC,
+            accent: acc,
+        },
+        "city" => TrayThemeColors {
+            bg: 0x00141210,
+            border: acc,
+            hover: 0x002D2824,
+            sep: 0x0024201D,
+            text: 0x00F8F7F6,
+            muted: 0x00BEB8B2,
+            accent: acc,
+        },
         "fantasy" => TrayThemeColors {
             bg: 0x0024130E,
             border: 0x0037AFD4,
@@ -467,7 +519,7 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
             muted: 0x00DEB8CB,
             accent: acc,
         },
-        "cyberpunk" => TrayThemeColors {
+        "cyberpunk" | "cyberpunk_2077" => TrayThemeColors {
             bg: 0x00100A0B,
             border: 0x0009EEFC,
             hover: 0x0047182A,
@@ -476,7 +528,7 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
             muted: 0x00FCD37D,
             accent: acc,
         },
-        "warhammer" => TrayThemeColors {
+        "warhammer" | "warhammer_40k" => TrayThemeColors {
             bg: 0x00080A0C,
             border: 0x00048ACA,
             hover: 0x00242C38,
@@ -485,7 +537,7 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
             muted: 0x008CA9BD,
             accent: acc,
         },
-        "elemental" => TrayThemeColors {
+        "elemental" | "elements" => TrayThemeColors {
             bg: 0x00181309,
             border: acc,
             hover: 0x0046381B,
@@ -494,7 +546,7 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
             muted: 0x00CFC18F,
             accent: acc,
         },
-        "storm" => TrayThemeColors {
+        "storm" | "energy" => TrayThemeColors {
             bg: 0x001A0B07,
             border: acc,
             hover: 0x0062311D,
@@ -504,7 +556,7 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
             accent: acc,
         },
         _ => TrayThemeColors {
-            // MIDNIGHT default
+            // MIDNIGHT
             bg: 0x00180B0D,
             border: acc,
             hover: 0x0052262E,
@@ -543,6 +595,7 @@ pub enum UserEvent {
     LaunchUpdate(String),
     CheckUpdateNow,
     ShowInExplorer(String),
+    RefreshElevatedDrop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

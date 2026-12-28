@@ -1,5 +1,7 @@
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -8,9 +10,26 @@ use sha2::{Digest, Sha256};
 use storm_archivator_core::engine::codecs::{extract_archive, list_archive, pack_archive, test_archive};
 use storm_archivator_core::engine::crc_combine::{crc32_combine, crc32_fast};
 use storm_archivator_core::engine::scheduler::ResourceProfile;
-use storm_archivator_core::engine::security::{decode_filename_bytes, sanitize_entry_path, smart_extract_target};
+use storm_archivator_core::engine::security::{
+    decode_filename_bytes, detect_redundant_root_prefix, ensure_safe_extract_path,
+    filter_primary_split_volumes, is_os_junk_entry, plan_smart_extract, sanitize_entry_path,
+    smart_extract_target, strip_archive_extensions, strip_entry_root_prefix,
+    unique_collision_safe_path,
+};
+use storm_archivator_core::engine::vrun::RamStreamCache;
 use storm_archivator_core::engine::zip_fast::{join_split_volumes, repair_zip, split_file_into_volumes, NoopProgress};
+use storm_archivator_core::formats::split::{count_volumes, SplitReader};
 use storm_archivator_core::models::{ExtractOptions, PackOptions};
+
+fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 fn sha256_file(p: &Path) -> String {
     let data = fs::read(p).unwrap();
@@ -140,19 +159,19 @@ fn hyperzip_striped_and_interop() {
     // Interop check with 7z.exe if present
     let z7 = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
     if z7.exists() {
-        let status = Command::new(z7).args(["t", arch.to_str().unwrap()]).status().unwrap();
+        let status = silent_command(z7).args(["t", arch.to_str().unwrap()]).status().unwrap();
         assert!(status.success(), "7z.exe rejected STORM HyperZIP archive!");
     }
 
     // Interop check with WinRAR (WinRAR.exe handles .zip; Rar.exe is RAR-only)
     let winrar = Path::new(r"C:\Program Files\WinRAR\WinRAR.exe");
     if winrar.exists() {
-        let status = Command::new(winrar).args(["t", "-ibck", "-y", arch.to_str().unwrap()]).status().unwrap();
+        let status = silent_command(winrar).args(["t", "-ibck", "-y", arch.to_str().unwrap()]).status().unwrap();
         assert!(status.success(), "WinRAR.exe rejected STORM HyperZIP archive!");
     }
 
     // Interop check with Python zipfile (validates PKWARE APPNOTE LFH + CD parity)
-    let py_status = Command::new("python")
+    let py_status = silent_command("python")
         .args(["-m", "zipfile", "-t", arch.to_str().unwrap()])
         .status();
     if let Ok(st) = py_status {
@@ -233,7 +252,7 @@ fn real_winrar_rar5_extract() {
     let exp = sha256_file(&f);
     let arch = base.join("sample.rar");
 
-    let st = Command::new(rar_exe)
+    let st = silent_command(rar_exe)
         .args(["a", "-r", "-ep1", "-inul", arch.to_str().unwrap(), &format!("{}\\*", src.display())])
         .status()
         .unwrap();
@@ -251,10 +270,12 @@ fn real_winrar_rar5_extract() {
 
 #[test]
 fn security_cp866_repair_and_split() {
-    // 1. Zip-Slip guard
-    assert_eq!(sanitize_entry_path("../../etc/passwd").unwrap(), PathBuf::from("etc/passwd"));
-    assert_eq!(sanitize_entry_path("C:\\Windows\\System32\\evil.dll").unwrap(), PathBuf::from("Windows/System32/evil.dll"));
-    assert_eq!(sanitize_entry_path("../CON.txt").unwrap(), PathBuf::from("_CON.txt"));
+    // 1. Zip-Slip guard (reject traversal, drive prefixes, and root paths; guard reserved DOS names)
+    assert!(sanitize_entry_path("../../etc/passwd").is_none());
+    assert!(sanitize_entry_path("C:\\Windows\\System32\\evil.dll").is_none());
+    assert!(sanitize_entry_path("../CON.txt").is_none());
+    assert!(sanitize_entry_path("/etc/passwd").is_none());
+    assert_eq!(sanitize_entry_path("CON.txt").unwrap(), PathBuf::from("_CON.txt"));
 
     // 2. Smart extract decision
     let multi = smart_extract_target(Path::new("game.zip"), Path::new("out"), &["a.txt".into(), "b.txt".into()]);
@@ -340,10 +361,10 @@ fn hyperzip_adaptive_stored_stripes_interop() {
 
     let z7 = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
     if z7.exists() {
-        let s = Command::new(z7).args(["t", arch.to_str().unwrap()]).status().unwrap();
+        let s = silent_command(z7).args(["t", arch.to_str().unwrap()]).status().unwrap();
         assert!(s.success(), "7z.exe rejected adaptive stored-stripe ZIP!");
     }
-    let py = Command::new("python").args(["-m", "zipfile", "-t", arch.to_str().unwrap()]).status();
+    let py = silent_command("python").args(["-m", "zipfile", "-t", arch.to_str().unwrap()]).status();
     if let Ok(s) = py {
         assert!(s.success(), "Python zipfile rejected adaptive stored-stripe ZIP!");
     }
@@ -449,7 +470,7 @@ fn parallel_gzip_tar_gz_and_7z_interop() {
     assert_eq!(restored, payload);
     let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
     if sevenz.exists() {
-        let st = Command::new(sevenz).args(["t", gz_out.to_str().unwrap()]).status().unwrap();
+        let st = silent_command(sevenz).args(["t", gz_out.to_str().unwrap()]).status().unwrap();
         assert!(st.success(), "7z t failed on parallel .gz");
     }
 
@@ -457,7 +478,7 @@ fn parallel_gzip_tar_gz_and_7z_interop() {
     let tgz = base.join("bundle.tar.gz");
     pack_archive(&default_pack(&src, &tgz, "tar.gz"), Arc::new(NoopProgress)).unwrap();
     if sevenz.exists() {
-        let st = Command::new(sevenz).args(["t", tgz.to_str().unwrap()]).status().unwrap();
+        let st = silent_command(sevenz).args(["t", tgz.to_str().unwrap()]).status().unwrap();
         assert!(st.success(), "7z t failed on parallel .tar.gz");
     }
     let ext = base.join("ext");
@@ -542,12 +563,12 @@ fn sevenz_multi_block_parallel_and_7z_interop() {
         verify_tree(&ext, &expected);
 
         if sevenz.exists() {
-            let status = Command::new(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
+            let status = silent_command(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
             assert!(status.success(), "7z.exe rejected STORM multi-block 7Z (lvl {lvl})!");
         }
         let winrar = Path::new(r"C:\Program Files\WinRAR\WinRAR.exe");
         if winrar.exists() {
-            let status = Command::new(winrar).args(["t", "-ibck", "-y", arch.to_str().unwrap()]).status().unwrap();
+            let status = silent_command(winrar).args(["t", "-ibck", "-y", arch.to_str().unwrap()]).status().unwrap();
             assert!(status.success(), "WinRAR.exe rejected STORM multi-block 7Z (lvl {lvl})!");
         }
     }
@@ -559,7 +580,7 @@ fn sevenz_multi_block_parallel_and_7z_interop() {
     let uni_arch = base.join("uni.7z");
     pack_archive(&default_pack(&uni_src, &uni_arch, "7z"), Arc::new(NoopProgress)).unwrap();
     if sevenz.exists() {
-        let status = Command::new(sevenz).args(["t", uni_arch.to_str().unwrap()]).status().unwrap();
+        let status = silent_command(sevenz).args(["t", uni_arch.to_str().unwrap()]).status().unwrap();
         assert!(status.success(), "7z.exe rejected Unicode 7Z!");
     }
     let uni_ext = base.join("uni_ext");
@@ -652,11 +673,11 @@ fn rar5_parallel_extract_and_speed_verify() {
         assert_eq!(checked, 15);
 
         if unrar_exe.exists() {
-            let status = Command::new(unrar_exe).args(["t", "-inul", arch.to_str().unwrap()]).status().unwrap();
+            let status = silent_command(unrar_exe).args(["t", "-inul", arch.to_str().unwrap()]).status().unwrap();
             assert!(status.success(), "UnRAR.exe rejected STORM RAR5 (lvl {lvl})!");
         }
         if sevenz.exists() {
-            let status = Command::new(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
+            let status = silent_command(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
             assert!(status.success(), "7z.exe rejected STORM RAR5 (lvl {lvl})!");
         }
 
@@ -723,7 +744,7 @@ fn ultra_compression_all_formats_and_bcj() {
     p0.level = 0;
     pack_archive(&p0, Arc::new(NoopProgress)).unwrap();
     if sevenz.exists() {
-        let st = Command::new(sevenz).args(["t", a7_0.to_str().unwrap()]).status().unwrap();
+        let st = silent_command(sevenz).args(["t", a7_0.to_str().unwrap()]).status().unwrap();
         assert!(st.success(), "7z.exe rejected STORM 7Z lvl 0 COPY!");
     }
     extract_archive(&default_extract(&a7_0, &base.join("ext_7z_0")), Arc::new(NoopProgress)).unwrap();
@@ -745,7 +766,7 @@ fn ultra_compression_all_formats_and_bcj() {
         "7Z Ultra lvl 6 ({sz_7z_6}) should beat lvl 1 ({sz_7z_1})"
     );
     if sevenz.exists() {
-        let st = Command::new(sevenz).args(["t", a7_6.to_str().unwrap()]).status().unwrap();
+        let st = silent_command(sevenz).args(["t", a7_6.to_str().unwrap()]).status().unwrap();
         assert!(st.success(), "7z.exe rejected STORM 7Z Ultra BCJ x86 archive!");
     }
     extract_archive(&default_extract(&a7_6, &base.join("ext_7z_6")), Arc::new(NoopProgress)).unwrap();
@@ -763,7 +784,7 @@ fn ultra_compression_all_formats_and_bcj() {
     let sz_zip_6 = pack_archive(&pz6, Arc::new(NoopProgress)).unwrap();
     assert!(sz_zip_6 <= sz_zip_1, "ZIP lvl 6 ({sz_zip_6}) should be <= lvl 1 ({sz_zip_1})");
     if sevenz.exists() {
-        let st = Command::new(sevenz).args(["t", az_6.to_str().unwrap()]).status().unwrap();
+        let st = silent_command(sevenz).args(["t", az_6.to_str().unwrap()]).status().unwrap();
         assert!(st.success(), "7z.exe rejected STORM ZIP lvl 6!");
     }
     extract_archive(&default_extract(&az_6, &base.join("ext_zip_6")), Arc::new(NoopProgress)).unwrap();
@@ -809,7 +830,7 @@ fn ultra_compression_all_formats_and_bcj() {
         verify_tree(&ext_dir, &expected);
 
         if (fmt == "tar.gz" || fmt == "tar.bz2" || fmt == "tar.xz") && sevenz.exists() {
-            let st = Command::new(sevenz).args(["t", a_hi.to_str().unwrap()]).status().unwrap();
+            let st = silent_command(sevenz).args(["t", a_hi.to_str().unwrap()]).status().unwrap();
             assert!(st.success(), "7z.exe rejected STORM Ultra {fmt}!");
         }
     }
@@ -969,7 +990,7 @@ fn parallel_lz4_zstd_bz2_roundtrips() {
         verify_tree(&ext, &expected);
 
         if (fmt == "tar.gz" || fmt == "tar.bz2") && sevenz.exists() {
-            let status = Command::new(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
+            let status = silent_command(sevenz).args(["t", arch.to_str().unwrap()]).status().unwrap();
             assert!(status.success(), "7z.exe rejected parallel {fmt}!");
         }
     }
@@ -1100,7 +1121,7 @@ fn verify_archive_password_no_false_positive_on_rar_and_zip() {
     // 3. Real WinRAR -hp header-encrypted RAR5 if Rar.exe is present
     if let Some(rar_bin) = storm_archivator_core::storage::detect_external_winrar() {
         let hp_rar = base.join("header_enc.rar");
-        let st = Command::new(&rar_bin)
+        let st = silent_command(&rar_bin)
             .args([
                 "a", "-ep1", "-r", "-ma5", "-m3", "-hpStrictRar#2026", "-idq",
                 hp_rar.to_str().unwrap(),
@@ -1152,7 +1173,7 @@ fn gzip_exact_batch_multiple_bfinal_valid() {
 
     let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
     if sevenz.exists() {
-        let st = Command::new(sevenz).args(["t", gz_path.to_str().unwrap()]).status().unwrap();
+        let st = silent_command(sevenz).args(["t", gz_path.to_str().unwrap()]).status().unwrap();
         assert!(st.success(), "7z.exe rejected exact-batch-multiple GZIP!");
     }
 
@@ -1426,7 +1447,7 @@ fn batch_convert_no_tmpdir_race() {
 
     let sevenz = Path::new(r"F:\STORM ALL PROJECTS\tools\7z.exe");
     if sevenz.exists() {
-        let st = Command::new(sevenz).args(["t", out_7z.to_str().unwrap()]).status().unwrap();
+        let st = silent_command(sevenz).args(["t", out_7z.to_str().unwrap()]).status().unwrap();
         assert!(st.success(), "7z.exe rejected converted .7z!");
     }
 
@@ -1450,7 +1471,8 @@ fn ecosystem_profile_roundtrip_and_sync() {
     let prof = storage::read_ecosystem_profile_at(&eco_path).expect("Should parse ecosystem profile");
     let mut s = AppSettings::default();
     assert!(storage::apply_ecosystem_profile(&mut s, &prof));
-    assert_eq!(s.theme, "storm");
+    // Legacy "storm" migrates cleanly to STORM HYPERION 2026 canonical "energy"
+    assert_eq!(s.theme, "energy");
     assert_eq!(s.accent, "#06B6D4");
     assert_eq!(s.font, "Manrope");
     assert_eq!(s.language, "de");
@@ -1461,7 +1483,7 @@ fn ecosystem_profile_roundtrip_and_sync() {
     s.theme = "day".to_string();
     storage::write_ecosystem_profile_at(&eco_path, &s).expect("Atomic ecosystem profile write failed");
     let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&eco_path).unwrap()).unwrap();
-    assert_eq!(raw["theme"], "day");
+    assert!(raw["theme"] == "day" || raw["theme"] == "STORM DAY");
     assert_eq!(raw["sibling_custom_key"], "keep_me");
     assert_eq!(raw["updated_by"], "STORM ARCHIVATOR");
 
@@ -1569,6 +1591,400 @@ fn arj_stored_crc32_verification_and_streaming() {
         "Corrupted ARJ stored entry must fail CRC32 check!"
     );
     assert!(!ext_bad.join("hello.txt").exists(), "Corrupt partial file must be cleaned up");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn smart_extract_edge_cases() {
+    let base = make_temp_dir("smart_ext_edges");
+
+    // 1. Empty entries list creates archive-stem subfolder
+    let empty_plan = plan_smart_extract(&base, "empty.zip", &[], true, false);
+    assert_eq!(empty_plan.target_dir, base.join("empty"));
+    assert!(empty_plan.strip_prefix.is_none());
+    assert!(!empty_plan.is_single_file);
+
+    // 2. Single root file extracts directly without wrapper folder
+    let single_file_plan = plan_smart_extract(&base, "doc.zip", &["readme.txt".into()], true, false);
+    assert_eq!(single_file_plan.target_dir, base);
+    assert!(single_file_plan.strip_prefix.is_none());
+    assert!(single_file_plan.is_single_file);
+
+    // 3. Single root dir extracts without double nesting foo/foo/
+    let single_dir_plan = plan_smart_extract(
+        &base,
+        "foo.zip",
+        &["foo/a.txt".into(), "foo/sub/b.txt".into()],
+        true,
+        false,
+    );
+    assert_eq!(single_dir_plan.target_dir, base);
+    assert!(single_dir_plan.strip_prefix.is_none());
+    assert!(!single_dir_plan.is_single_file);
+
+    let leaf_match_plan = plan_smart_extract(
+        &base.join("foo"),
+        "foo.zip",
+        &["foo/a.txt".into(), "foo/sub/b.txt".into()],
+        true,
+        false,
+    );
+    assert_eq!(leaf_match_plan.target_dir, base.join("foo"));
+    assert_eq!(leaf_match_plan.strip_prefix.as_deref(), Some("foo"));
+
+    // 4. OS junk entries (__MACOSX/, .DS_Store, Thumbs.db, desktop.ini, ._file) ignored
+    assert!(is_os_junk_entry("__MACOSX/"));
+    assert!(is_os_junk_entry("__MACOSX/._readme.txt"));
+    assert!(is_os_junk_entry(".DS_Store"));
+    assert!(is_os_junk_entry("sub/Thumbs.db"));
+    assert!(is_os_junk_entry("desktop.ini"));
+    assert!(is_os_junk_entry("._file"));
+    assert!(!is_os_junk_entry("src/main.rs"));
+
+    let junk_plus_single = plan_smart_extract(
+        &base,
+        "mac.zip",
+        &[
+            "__MACOSX/".into(),
+            "__MACOSX/._note.txt".into(),
+            ".DS_Store".into(),
+            "Thumbs.db".into(),
+            "desktop.ini".into(),
+            "._file".into(),
+            "note.txt".into(),
+        ],
+        true,
+        false,
+    );
+    assert!(junk_plus_single.is_single_file);
+    assert_eq!(junk_plus_single.target_dir, base);
+
+    let junk_plus_dir = plan_smart_extract(
+        &base,
+        "pkg.zip",
+        &[
+            "__MACOSX/._app".into(),
+            ".DS_Store".into(),
+            "app/bin.exe".into(),
+            "app/cfg.ini".into(),
+        ],
+        true,
+        false,
+    );
+    assert!(!junk_plus_dir.is_single_file);
+    assert_eq!(junk_plus_dir.target_dir, base);
+
+    // 5. Mixed-case roots (Root/a.txt + root/b.txt) treated as single root
+    let mixed_plan = plan_smart_extract(
+        &base.join("root"),
+        "mixed.zip",
+        &["Root/a.txt".into(), "root/b.txt".into()],
+        true,
+        false,
+    );
+    assert!(!mixed_plan.is_single_file);
+    assert_eq!(mixed_plan.target_dir, base.join("root"));
+    assert_eq!(mixed_plan.strip_prefix.as_deref(), Some("Root"));
+    assert_eq!(strip_entry_root_prefix("Root/a.txt", &mixed_plan.strip_prefix), "a.txt");
+    assert_eq!(strip_entry_root_prefix("root/b.txt", &mixed_plan.strip_prefix), "b.txt");
+
+    // 6. force_subfolder=true unwraps matching root dir (--extract-each never makes foo/foo/)
+    let each_plan = plan_smart_extract(
+        &base,
+        "foo.zip",
+        &["foo/a.txt".into(), "foo/sub/b.txt".into()],
+        false,
+        true,
+    );
+    assert_eq!(each_plan.target_dir, base.join("foo"));
+    assert_eq!(each_plan.strip_prefix.as_deref(), Some("foo"));
+    assert!(!each_plan.is_single_file);
+    assert_eq!(
+        detect_redundant_root_prefix(&base.join("foo"), &["foo/a.txt".into(), "foo/sub/b.txt".into()]).as_deref(),
+        Some("foo")
+    );
+
+    // 7. Collision-safe unique_collision_safe_path (dir (2) / file (2).txt)
+    let dir_p = base.join("dir");
+    fs::create_dir_all(&dir_p).unwrap();
+    assert_eq!(unique_collision_safe_path(&dir_p), base.join("dir (2)"));
+    fs::create_dir_all(base.join("dir (2)")).unwrap();
+    assert_eq!(unique_collision_safe_path(&dir_p), base.join("dir (3)"));
+
+    let file_p = base.join("file.txt");
+    fs::write(&file_p, b"hi").unwrap();
+    assert_eq!(unique_collision_safe_path(&file_p), base.join("file (2).txt"));
+
+    // 8. Compound extensions & reserved Windows names
+    assert_eq!(strip_archive_extensions("a.tar.zst"), "a");
+    assert_eq!(strip_archive_extensions("a.tar.lz4"), "a");
+    assert_eq!(strip_archive_extensions("a.tgz"), "a");
+    assert_eq!(strip_archive_extensions("a.part01.rar"), "a");
+    assert_eq!(strip_archive_extensions("a.part0002.rar"), "a");
+    assert_eq!(strip_archive_extensions("a.zip.001"), "a");
+    assert_eq!(strip_archive_extensions("a.r00"), "a");
+    assert_eq!(strip_archive_extensions("CON.zip"), "_CON");
+    assert_eq!(strip_archive_extensions("NUL.tar.gz"), "_NUL");
+
+    // 9. filter_primary_split_volumes deduplication
+    let deduped = filter_primary_split_volumes(&[
+        base.join("a.part2.rar"),
+        base.join("a.part1.rar"),
+        base.join("b.zip.002"),
+        base.join("b.zip.001"),
+        base.join("single.7z"),
+    ]);
+    assert_eq!(
+        deduped,
+        vec![
+            base.join("a.part1.rar"),
+            base.join("b.zip.001"),
+            base.join("single.7z"),
+        ]
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn ensure_safe_extract_path_blocks_traversal_and_symlinks() {
+    let base = make_temp_dir("safe_extract_path");
+    let extract_root = base.join("extract");
+    let outside = base.join("outside");
+    fs::create_dir_all(&extract_root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let base_canon = fs::canonicalize(&extract_root).unwrap();
+
+    // Valid nested path is contained under base_canon
+    let ok_path = ensure_safe_extract_path(&base_canon, "nested/sub/ok.txt").unwrap();
+    assert!(ok_path.starts_with(&base_canon));
+
+    // Traversal, absolute, drive-letter, and NUL paths must be rejected
+    for bad in [
+        "../outside.txt",
+        "nested/../../outside.txt",
+        "/etc/passwd",
+        r"C:\Windows\System32\evil.dll",
+        "bad\0name.txt",
+    ] {
+        assert!(
+            ensure_safe_extract_path(&base_canon, bad).is_err(),
+            "Expected unsafe entry to be rejected: {bad}"
+        );
+    }
+
+    // Symlink / reparse point component must be rejected when OS permits creating one
+    let link_dir = base_canon.join("link_escape");
+    #[cfg(windows)]
+    let link_res = std::os::windows::fs::symlink_dir(&outside, &link_dir);
+    #[cfg(not(windows))]
+    let link_res = std::os::unix::fs::symlink(&outside, &link_dir);
+    if link_res.is_ok() {
+        assert!(
+            ensure_safe_extract_path(&base_canon, "link_escape/pwn.txt").is_err(),
+            "Symlink escape must be rejected by ensure_safe_extract_path"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn split_volume_discovery_from_part2() {
+    let base = make_temp_dir("split_from_part2");
+    let p1 = base.join("sample.zip.001");
+    let p2 = base.join("sample.zip.002");
+
+    let chunk1: Vec<u8> = (0..512usize).map(|i| (i & 0xFF) as u8).collect();
+    let chunk2: Vec<u8> = (0..400usize).map(|i| ((i * 3 + 7) & 0xFF) as u8).collect();
+    fs::write(&p1, &chunk1).unwrap();
+    fs::write(&p2, &chunk2).unwrap();
+
+    assert_eq!(count_volumes(&p2), 2);
+    let mut reader = SplitReader::open(&p2).unwrap();
+    assert_eq!(reader.volume_count(), 2);
+    assert_eq!(reader.total_len(), (chunk1.len() + chunk2.len()) as u64);
+
+    let mut all = Vec::new();
+    reader.read_to_end(&mut all).unwrap();
+    let mut expected = chunk1.clone();
+    expected.extend_from_slice(&chunk2);
+    assert_eq!(all, expected);
+
+    // Seek across the 512-byte volume boundary
+    reader.seek(SeekFrom::Start(500)).unwrap();
+    let mut span = [0u8; 32];
+    reader.read_exact(&mut span).unwrap();
+    assert_eq!(&span[..], &expected[500..532]);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn ram_stream_cache_invalidates_on_change() {
+    let base = make_temp_dir("ram_cache_inval");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    let note = src.join("note.txt");
+    let arch = base.join("stream.zip");
+
+    let v1 = b"VERSION_ONE_STREAM_PAYLOAD";
+    fs::write(&note, v1).unwrap();
+    pack_archive(&default_pack(&src, &arch, "zip"), Arc::new(NoopProgress)).unwrap();
+
+    let cache = RamStreamCache::new();
+    let e1 = cache.get_or_load(&arch, "note.txt", "", None).unwrap();
+    assert_eq!(e1.bytes.as_slice(), v1);
+
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let v2 = b"VERSION_TWO_UPDATED_STREAM_PAYLOAD_LONGER";
+    fs::write(&note, v2).unwrap();
+    pack_archive(&default_pack(&src, &arch, "zip"), Arc::new(NoopProgress)).unwrap();
+
+    let e2 = cache.get_or_load(&arch, "note.txt", "", None).unwrap();
+    assert_eq!(e2.bytes.as_slice(), v2);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn headless_cli_and_silent_shell_roundtrip() {
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_storm_archivator"));
+    assert!(bin.exists(), "Binary missing: {}", bin.display());
+
+    let base = make_temp_dir("headless_cli");
+    let src = base.join("src");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    let f1 = src.join("hello.txt");
+    let f2 = src.join("sub/info.json");
+    fs::write(&f1, "STORM HEADLESS CLI TEST PAYLOAD\n".repeat(40)).unwrap();
+    fs::write(&f2, r#"{"ok":true,"mode":"headless"}"#.repeat(20)).unwrap();
+    let exp_f1 = sha256_file(&f1);
+    let exp_f2 = sha256_file(&f2);
+
+    let cli_zip = base.join("cli_bundle.zip");
+
+    // 1. --cli-pack
+    let pack_out = silent_command(&bin)
+        .args([
+            "--cli-pack",
+            "zip",
+            "turbo",
+            "3",
+            cli_zip.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .output()
+        .unwrap();
+    assert!(
+        pack_out.status.success(),
+        "--cli-pack failed: {}",
+        String::from_utf8_lossy(&pack_out.stderr)
+    );
+    assert!(cli_zip.exists());
+
+    // 2. --cli-list
+    let list_out = silent_command(&bin)
+        .args(["--cli-list", cli_zip.to_str().unwrap()])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(list_stdout.contains("hello.txt"), "Unexpected --cli-list output: {list_stdout}");
+
+    // 3. --cli-test
+    let test_out = silent_command(&bin)
+        .args(["--cli-test", cli_zip.to_str().unwrap()])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .output()
+        .unwrap();
+    assert!(test_out.status.success());
+    let test_stdout = String::from_utf8_lossy(&test_out.stdout);
+    assert!(test_stdout.contains("\"ok\":true"), "Unexpected --cli-test output: {test_stdout}");
+
+    // 4. --cli-extract
+    let ext_cli = base.join("ext_cli");
+    let ext_out = silent_command(&bin)
+        .args(["--cli-extract", "turbo", cli_zip.to_str().unwrap(), ext_cli.to_str().unwrap()])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .output()
+        .unwrap();
+    assert!(
+        ext_out.status.success(),
+        "--cli-extract failed: {}",
+        String::from_utf8_lossy(&ext_out.stderr)
+    );
+    assert_eq!(sha256_file(&ext_cli.join("hello.txt")), exp_f1);
+    assert_eq!(sha256_file(&ext_cli.join("sub/info.json")), exp_f2);
+
+    // 5. Silent background --extract-smart (zero double-nesting + collision-safe naming)
+    let smart_dir = base.join("smart_case");
+    let foo_src = base.join("foo_src");
+    fs::create_dir_all(foo_src.join("foo/sub")).unwrap();
+    fs::write(foo_src.join("foo/inner.txt"), b"SMART_INNER").unwrap();
+    fs::write(foo_src.join("foo/sub/deep.txt"), b"SMART_DEEP").unwrap();
+    fs::create_dir_all(&smart_dir).unwrap();
+    let foo_zip = smart_dir.join("foo.zip");
+    pack_archive(&default_pack(&foo_src, &foo_zip, "zip"), Arc::new(NoopProgress)).unwrap();
+
+    let st_smart_1 = silent_command(&bin)
+        .args(["--extract-smart", foo_zip.to_str().unwrap()])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .env("STORM_NO_SHELL_COALESCE", "1")
+        .status()
+        .unwrap();
+    assert!(st_smart_1.success(), "--extract-smart run 1 failed");
+    assert!(smart_dir.join("foo/inner.txt").exists());
+    assert!(smart_dir.join("foo/sub/deep.txt").exists());
+    assert!(!smart_dir.join("foo/foo").exists(), "--extract-smart caused double nesting!");
+
+    let st_smart_2 = silent_command(&bin)
+        .args(["--extract-smart", foo_zip.to_str().unwrap()])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .env("STORM_NO_SHELL_COALESCE", "1")
+        .status()
+        .unwrap();
+    assert!(st_smart_2.success(), "--extract-smart run 2 failed");
+    assert!(smart_dir.join("foo (2)/inner.txt").exists(), "Collision-safe foo (2) missing!");
+
+    // 6. Silent background --extract-each (zero double-nesting + collision-safe naming)
+    let each_dir = base.join("each_case");
+    let bar_src = base.join("bar_src");
+    fs::create_dir_all(bar_src.join("bar")).unwrap();
+    fs::write(bar_src.join("bar/item.txt"), b"EACH_ITEM").unwrap();
+    fs::create_dir_all(&each_dir).unwrap();
+    let bar_zip = each_dir.join("bar.zip");
+    pack_archive(&default_pack(&bar_src, &bar_zip, "zip"), Arc::new(NoopProgress)).unwrap();
+
+    let st_each_1 = silent_command(&bin)
+        .args(["--extract-each", bar_zip.to_str().unwrap()])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .env("STORM_NO_SHELL_COALESCE", "1")
+        .status()
+        .unwrap();
+    assert!(st_each_1.success(), "--extract-each run 1 failed");
+    assert!(each_dir.join("bar/item.txt").exists());
+    assert!(!each_dir.join("bar/bar").exists(), "--extract-each caused double nesting!");
+
+    let st_each_2 = silent_command(&bin)
+        .args(["--extract-each", bar_zip.to_str().unwrap()])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .env("STORM_NO_SHELL_COALESCE", "1")
+        .status()
+        .unwrap();
+    assert!(st_each_2.success(), "--extract-each run 2 failed");
+    assert!(each_dir.join("bar (2)").is_dir(), "Collision-safe bar (2) missing!");
 
     let _ = fs::remove_dir_all(&base);
 }

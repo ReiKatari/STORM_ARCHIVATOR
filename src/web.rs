@@ -137,26 +137,72 @@ pub fn generate_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn is_localhost_authority(val: &str) -> bool {
-    let lower = val.trim().to_ascii_lowercase();
-    let stripped = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"))
-        .unwrap_or(&lower);
-    let host = stripped.split('/').next().unwrap_or("");
-    let host_no_port = host.split(':').next().unwrap_or("");
-    matches!(host_no_port, "127.0.0.1" | "localhost")
-}
-
-fn check_auth(req: &Request, state: &AppState) -> bool {
-    // Reject cross-origin DNS-rebinding or foreign Origin/Host requests
-    if let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
-        if !is_localhost_authority(host) {
+fn is_localhost_host_header(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed.contains('@') || trimmed.contains('/') || trimmed.contains('\\') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if addr != "::1" {
+            return false;
+        }
+        if after.is_empty() {
+            return true;
+        }
+        let Some(port_str) = after.strip_prefix(':') else {
+            return false;
+        };
+        return !port_str.is_empty() && port_str.parse::<u16>().is_ok();
+    }
+    let mut parts = lower.split(':');
+    let host = parts.next().unwrap_or("");
+    let port_opt = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    if let Some(port_str) = port_opt {
+        if port_str.is_empty() || port_str.parse::<u16>().is_err() {
             return false;
         }
     }
+    matches!(host, "127.0.0.1" | "localhost")
+}
+
+fn is_localhost_origin_header(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed.contains('@') {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    matches!(lower.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+fn check_auth(req: &Request, state: &AppState) -> bool {
+    // Reject missing/empty or non-localhost Host and cross-origin Origin headers
+    let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    if !is_localhost_host_header(host) {
+        return false;
+    }
     if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !is_localhost_authority(origin) && !(state.headless && origin == "null") {
+        if !is_localhost_origin_header(origin) {
             return false;
         }
     }
@@ -1232,6 +1278,18 @@ async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Valu
             s.max_concurrent_jobs = (v as usize).clamp(1, 8);
             state.jobs.set_max_concurrent(s.max_concurrent_jobs);
         }
+        if let Some(v) = patch.get("nav_structure").and_then(|x| x.as_str()) {
+            if !v.trim().is_empty() { s.nav_structure = v.trim().to_string(); }
+        }
+        if let Some(v) = patch.get("icon_pack").and_then(|x| x.as_str()) {
+            if !v.trim().is_empty() { s.icon_pack = v.trim().to_string(); }
+        }
+        if let Some(v) = patch.get("layout_view").and_then(|x| x.as_str()) {
+            if !v.trim().is_empty() { s.layout_view = v.trim().to_string(); }
+        }
+        if let Some(v) = patch.get("sidebar_width").and_then(|x| x.as_u64()) {
+            s.sidebar_width = (v as u32).clamp(220, 520);
+        }
         if let Some(v) = patch.get("sidebar_collapsed").and_then(|x| x.as_bool()) { s.sidebar_collapsed = v; }
         if let Some(v) = patch.get("post_queue_action").and_then(|x| x.as_str()) { s.post_queue_action = v.to_string(); }
         if let Some(v) = patch.get("aes256_default").and_then(|x| x.as_bool()) { s.aes256_default = v; }
@@ -1557,24 +1615,44 @@ async fn api_update_check(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct UpdateInstallReq {
+    #[serde(default)]
     url: String,
+    #[serde(default)]
     asset_name: String,
     #[serde(default)]
     notes: String,
 }
 
 async fn api_update_install(State(state): State<AppState>, Json(req): Json<UpdateInstallReq>) -> impl IntoResponse {
-    // Prefer server-verified release metadata from `state.last_update` over client-supplied notes
-    let server_notes = state
-        .last_update
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|u| u.notes.clone()))
-        .unwrap_or_default();
-    let exp = updater::extract_expected_sha256(&server_notes, &req.asset_name)
-        .or_else(|| updater::extract_expected_sha256(&req.notes, &req.asset_name));
-    match updater::download_and_verify_installer(&state.http_client, &req.url, &req.asset_name, exp).await {
+    // Strictly use server-verified release metadata from `state.last_update`; ignore untrusted client url/notes overrides.
+    let server_info = state.last_update.lock().ok().and_then(|g| g.clone());
+    let Some(info) = server_info else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "No verified update metadata available; check for updates first" })),
+        );
+    };
+    if !info.has_update {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "No update available" })));
+    }
+    let req_url = req.url.trim();
+    let (verified_url, verified_asset) = if !req_url.is_empty() && !info.sgw_download_url.is_empty() && req_url == info.sgw_download_url {
+        (info.sgw_download_url.clone(), info.sgw_asset_name.clone())
+    } else if !req_url.is_empty() && !info.github_download_url.is_empty() && req_url == info.github_download_url {
+        (info.github_download_url.clone(), info.github_asset_name.clone())
+    } else {
+        (info.download_url.clone(), info.asset_name.clone())
+    };
+    if verified_url.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "No verified update download URL available" })),
+        );
+    }
+    let exp = updater::extract_expected_sha256(&info.notes, &verified_asset);
+    match updater::download_and_verify_installer(&state.http_client, &verified_url, &verified_asset, exp).await {
         Ok(path) => {
             storage::append_log("INFO", &format!("Update verified and launching: {}", path.display()));
             emit_host(&state, UserEvent::LaunchUpdate(path.to_string_lossy().to_string()));

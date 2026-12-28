@@ -1,4 +1,4 @@
-/* STORM ARCHIVATOR - Canonical Interactive 16-Language Guide (Laws 46 & 59, STORM READER / STORM LIMITS parity) */
+/* STORM ARCHIVATOR - Canonical Interactive 16-Language Guide (STORM HYPERION 2026: Laws 46, 59, 76) */
 (function () {
   "use strict";
 

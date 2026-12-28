@@ -24,8 +24,9 @@ use crate::engine::entropy::{
 };
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::security::{
-    decode_filename_bytes, is_excluded, normalize_archive_name, safe_join_extract,
-    smart_extract_target,
+    decode_filename_bytes, detect_redundant_root_prefix, ensure_safe_extract_path, is_excluded,
+    is_os_junk_entry, normalize_archive_name, plan_smart_extract, strip_entry_root_prefix,
+    unique_collision_safe_path, SmartExtractPlan,
 };
 use crate::models::{ArchiveEntry, ArchiveInfo, ExtractOptions, PackOptions};
 
@@ -1604,6 +1605,12 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
         Some(opts.encoding.as_str())
     };
     let (mut entries, _) = parse_zip_cd(&mmap, enc_ov)?;
+    let cd_meta: Vec<(bool, u32)> = entries
+        .iter()
+        .map(|e| ((e.flags & GP_UTF8) != 0, e.ext_attr))
+        .collect();
+
+    entries.retain(|e| !is_os_junk_entry(&e.name));
 
     if !opts.selected_entries.is_empty() {
         let sel: HashSet<String> = opts
@@ -1618,19 +1625,28 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
     }
 
     let base_dest = PathBuf::from(&opts.dest_dir);
-    let target_root = if opts.smart_extract {
-        let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
-        smart_extract_target(&arch_path, &base_dest, &names)
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let arch_name = arch_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("archive");
+    let plan = if opts.smart_extract {
+        plan_smart_extract(&base_dest, arch_name, &names, opts.overwrite, false)
     } else {
-        base_dest
+        SmartExtractPlan {
+            strip_prefix: detect_redundant_root_prefix(&base_dest, &names),
+            target_dir: base_dest,
+            is_single_file: false,
+        }
     };
-    fs::create_dir_all(&target_root)?;
+    fs::create_dir_all(&plan.target_dir)?;
+    let base_canon = fs::canonicalize(&plan.target_dir).unwrap_or_else(|_| plan.target_dir.clone());
 
     let needs_fallback = entries.iter().any(|e| {
         e.encrypted || !matches!(e.method, METHOD_STORED | METHOD_DEFLATE | METHOD_ZSTD)
     });
     if needs_fallback {
-        return extract_zip_fallback(&arch_path, &target_root, opts, progress);
+        return extract_zip_fallback(&arch_path, &plan, &cd_meta, opts, progress);
     }
 
     // Sort by local_offset for sequential OS page-cache read-ahead
@@ -1640,20 +1656,32 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
     let mut total_bytes = 0u64;
     let mut file_entries = Vec::new();
     for e in entries {
+        if ((e.ext_attr >> 16) & 0o170000) == 0o120000 {
+            return Err(anyhow!("Symlink entry rejected in ZIP archive: {}", e.name));
+        }
+        let rel = strip_entry_root_prefix(&e.name, &plan.strip_prefix).to_string();
+        if rel.is_empty() {
+            continue;
+        }
+        let mut out_p = ensure_safe_extract_path(&base_canon, &rel).map_err(|msg| anyhow!(msg))?;
         if e.is_dir {
-            if let Some(d) = safe_join_extract(&target_root, &e.name) {
-                dirs.insert(d);
+            dirs.insert(out_p);
+        } else {
+            if plan.is_single_file && !opts.overwrite && out_p.exists() {
+                out_p = unique_collision_safe_path(&out_p);
             }
-        } else if let Some(out_p) = safe_join_extract(&target_root, &e.name) {
             if let Some(parent) = out_p.parent() {
                 dirs.insert(parent.to_path_buf());
             }
             total_bytes += e.uncomp_size;
-            file_entries.push((e, out_p));
+            file_entries.push((e, rel, out_p));
         }
     }
     for d in dirs {
-        let _ = fs::create_dir_all(&d);
+        fs::create_dir_all(&d)?;
+    }
+    for (_, rel, _) in &file_entries {
+        let _ = ensure_safe_extract_path(&base_canon, rel).map_err(|msg| anyhow!(msg))?;
     }
 
     let files_total = file_entries.len();
@@ -1670,7 +1698,7 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
     pool.install(|| {
         file_entries.par_iter().for_each_init(
             || Vec::<u8>::with_capacity(256 * 1024),
-            |scratch, (entry, out_path)| {
+            |scratch, (entry, _rel, out_path)| {
                 if cancelled.load(Ordering::Relaxed) {
                     return;
                 }
@@ -1857,7 +1885,8 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
 
 fn extract_zip_fallback(
     arch_path: &Path,
-    target_root: &Path,
+    plan: &SmartExtractPlan,
+    cd_meta: &[(bool, u32)],
     opts: &ExtractOptions,
     progress: Arc<dyn ProgressSink>,
 ) -> Result<(usize, u64)> {
@@ -1869,6 +1898,7 @@ fn extract_zip_fallback(
         .iter()
         .map(|s| normalize_archive_name(s).to_ascii_lowercase())
         .collect();
+    let base_canon = fs::canonicalize(&plan.target_dir).unwrap_or_else(|_| plan.target_dir.clone());
 
     let mut extracted_files = 0usize;
     let mut extracted_bytes = 0u64;
@@ -1888,12 +1918,19 @@ fn extract_zip_fallback(
         if !progress.check_control() {
             return Err(anyhow!("Cancelled"));
         }
+        let (gp_utf8, ext_attr) = cd_meta.get(i).copied().unwrap_or((false, 0));
+        if ((ext_attr >> 16) & 0o170000) == 0o120000 {
+            return Err(anyhow!("Symlink entry rejected in ZIP archive at index {i}"));
+        }
         let mut entry = if opts.password.is_empty() {
             za.by_index(i)?
         } else {
             za.by_index_decrypt(i, opts.password.as_bytes())?
         };
-        let decoded_name = decode_filename_bytes(entry.name_raw(), false, enc_override);
+        let decoded_name = decode_filename_bytes(entry.name_raw(), gp_utf8, enc_override);
+        if is_os_junk_entry(&decoded_name) {
+            continue;
+        }
         let norm = normalize_archive_name(&decoded_name);
         if !sel.is_empty() {
             let nl = norm.to_ascii_lowercase();
@@ -1901,16 +1938,28 @@ fn extract_zip_fallback(
                 continue;
             }
         }
-        let Some(out_p) = safe_join_extract(target_root, &norm) else { continue };
+        let rel = strip_entry_root_prefix(&decoded_name, &plan.strip_prefix);
+        if rel.is_empty() {
+            continue;
+        }
+        let mut out_p = ensure_safe_extract_path(&base_canon, rel).map_err(|msg| anyhow!(msg))?;
         if entry.is_dir() {
             fs::create_dir_all(&out_p)?;
             continue;
         }
         if !opts.overwrite && out_p.exists() {
-            continue;
+            if plan.is_single_file {
+                out_p = unique_collision_safe_path(&out_p);
+            } else {
+                continue;
+            }
         }
         if let Some(parent) = out_p.parent() {
             fs::create_dir_all(parent)?;
+        }
+        out_p = ensure_safe_extract_path(&base_canon, rel).map_err(|msg| anyhow!(msg))?;
+        if plan.is_single_file && !opts.overwrite && out_p.exists() {
+            out_p = unique_collision_safe_path(&out_p);
         }
         let mut out_f = BufWriter::with_capacity(2 * 1024 * 1024, File::create(&out_p)?);
         let n = std::io::copy(&mut entry, &mut out_f)?;
@@ -2387,19 +2436,23 @@ pub fn split_file_into_volumes(path: &Path, volume_bytes: u64) -> Result<usize> 
     Ok(part)
 }
 
-/// Join `.001`, `.002`, ... split volumes into a single target file.
+/// Join `.001`..`.999`, `.z01`..`.z99`/`.zip`, `.r00`..`.r99`/`.rar`, or `.part<N>.rar`
+/// split volumes into a single target file (case-insensitive, normalized from volume 1).
 pub fn join_split_volumes(first_part: &Path, output_path: &Path) -> Result<u64> {
-    let name = first_part.to_string_lossy().to_string();
-    let base = name.strip_suffix(".001").unwrap_or(&name);
+    let parts = crate::formats::split::resolve_split_volume_paths(first_part);
+    if parts.is_empty() {
+        return Err(anyhow!("Split volume not found: {}", first_part.display()));
+    }
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
     let mut out = BufWriter::with_capacity(8 * 1024 * 1024, File::create(output_path)?);
     let mut total = 0u64;
-    let mut part = 1usize;
-    loop {
-        let p = PathBuf::from(format!("{base}.{part:03}"));
-        if !p.exists() { break; }
+    for p in parts {
         let mut src = open_seq_read(&p)?;
         total += std::io::copy(&mut src, &mut out)?;
-        part += 1;
     }
     out.flush()?;
     Ok(total)

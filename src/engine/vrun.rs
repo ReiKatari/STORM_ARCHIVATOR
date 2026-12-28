@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use crate::engine::codecs::{extract_archive, extract_entry_bytes, list_archive};
 use crate::engine::scheduler::ResourceProfile;
-use crate::engine::security::{normalize_archive_name, safe_join_extract};
+use crate::engine::security::{ensure_safe_extract_path, normalize_archive_name};
 use crate::engine::zip_fast::NoopProgress;
 use crate::models::ExtractOptions;
 
@@ -107,7 +107,29 @@ impl RamStreamCache {
         encoding: Option<&str>,
     ) -> Result<CachedStreamEntry> {
         let norm_entry = normalize_archive_name(entry_path);
-        let key = format!("{}::{}", archive_path.to_string_lossy(), norm_entry);
+        let meta = fs::metadata(archive_path)?;
+        let file_len = meta.len();
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let enc_norm = encoding.unwrap_or("auto").trim().to_ascii_lowercase();
+        let pw_hash = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(password.as_bytes());
+            format!("{:016x}", u64::from_le_bytes(digest[..8].try_into().unwrap_or([0u8; 8])))
+        };
+        let key = format!(
+            "{}::{}::{}::{}::{}::{}",
+            archive_path.to_string_lossy(),
+            file_len,
+            mtime_nanos,
+            norm_entry,
+            enc_norm,
+            pw_hash
+        );
 
         if let Ok(mut g) = self.inner.lock() {
             if let Some(pos) = g.items.iter().position(|x| x.key == key) {
@@ -273,6 +295,7 @@ impl VirtualRunManager {
         let id = format!("vr_{:08x}", rand::random::<u32>());
         let sandbox_dir = std::env::temp_dir().join(format!("storm_vrun_{}_{id}", std::process::id()));
         fs::create_dir_all(&sandbox_dir)?;
+        let sandbox_canon = fs::canonicalize(&sandbox_dir).unwrap_or_else(|_| sandbox_dir.clone());
 
         let mut staged_files = 0usize;
         let mut staged_bytes = 0u64;
@@ -323,8 +346,8 @@ impl VirtualRunManager {
         }
 
         if did_subtree {
-            target_path = safe_join_extract(&sandbox_dir, &norm_entry)
-                .ok_or_else(|| anyhow!("Unsafe entry path: {norm_entry}"))?;
+            target_path = ensure_safe_extract_path(&sandbox_canon, &norm_entry)
+                .map_err(|e| anyhow!(e))?;
             if !target_path.exists() {
                 let _ = fs::remove_dir_all(&sandbox_dir);
                 return Err(anyhow!("Target entry missing after staging: {norm_entry}"));
@@ -341,8 +364,8 @@ impl VirtualRunManager {
                 let _ = fs::remove_dir_all(&sandbox_dir);
                 return Err(anyhow!("Entry exceeds 512 MB ephemeral run limit"));
             }
-            target_path = safe_join_extract(&sandbox_dir, &norm_entry)
-                .ok_or_else(|| anyhow!("Unsafe entry path: {norm_entry}"))?;
+            target_path = ensure_safe_extract_path(&sandbox_canon, &norm_entry)
+                .map_err(|e| anyhow!(e))?;
             if let Some(p) = target_path.parent() {
                 fs::create_dir_all(p)?;
             }

@@ -1,6 +1,8 @@
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -20,23 +22,28 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, LoadCursorW, LoadIconW, LoadImageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, CW_USEDEFAULT, GWLP_USERDATA, HICON, HWND_TOPMOST, IDC_ARROW,
-    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, LR_SHARED, MSG, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSW, WS_CLIPSIBLINGS,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetMessageW, GetWindowLongPtrW, KillTimer, LoadCursorW, LoadIconW, LoadImageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, CW_USEDEFAULT, GWLP_USERDATA, HICON, HWND_TOPMOST,
+    IDC_ARROW, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, LR_SHARED, MSG,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::models::{theme_tray_colors, TrayThemeColors};
 
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const WM_UPDATE_TOOLTIP: u32 = WM_APP + 43;
-const WM_EXIT_TRAY_THREAD: u32 = WM_APP + 44;
+const WM_DESTROY_TRAY: u32 = WM_APP + 44;
 const WM_REFRESH_MENU: u32 = WM_APP + 45;
 const WM_SHOW_BALLOON: u32 = WM_APP + 46;
+const BALLOON_TIMER_ID: usize = 1;
+const BALLOON_PACING_MS: u32 = 3500;
+const BALLOON_QUEUE_CAP: usize = 64;
+const NIN_BALLOONTIMEOUT: u32 = 0x0404;
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TME_LEAVE: u32 = 0x0000_0002;
 const VK_ESCAPE: u16 = 0x001B;
@@ -81,13 +88,20 @@ struct TraySharedState {
     colors: TrayThemeColors,
     language: String,
     tooltip: String,
-    balloon_title: String,
-    balloon_body: String,
+    balloon_queue: VecDeque<(String, String, bool)>,
+}
+
+fn push_balloon_queued(queue: &mut VecDeque<(String, String, bool)>, title: String, body: String, silent: bool) {
+    if queue.len() >= BALLOON_QUEUE_CAP {
+        queue.pop_front();
+    }
+    queue.push_back((title, body, silent));
 }
 
 pub struct TrayHandle {
     hwnd: isize,
     shared: Arc<Mutex<TraySharedState>>,
+    destroyed: Arc<AtomicBool>,
 }
 
 impl TrayHandle {
@@ -120,8 +134,7 @@ impl TrayHandle {
 
     pub fn show_balloon(&self, title: &str, body: &str) {
         if let Ok(mut s) = self.shared.lock() {
-            s.balloon_title = title.to_string();
-            s.balloon_body = body.to_string();
+            push_balloon_queued(&mut s.balloon_queue, title.to_string(), body.to_string(), true);
         }
         if self.hwnd != 0 {
             unsafe { PostMessageW(self.hwnd as HWND, WM_SHOW_BALLOON, 0, 0); }
@@ -129,8 +142,15 @@ impl TrayHandle {
     }
 
     pub fn destroy(&self) {
-        if self.hwnd != 0 {
-            unsafe { PostMessageW(self.hwnd as HWND, WM_EXIT_TRAY_THREAD, 0, 0); }
+        if self.hwnd == 0 || self.destroyed.load(Ordering::Acquire) {
+            return;
+        }
+        unsafe { PostMessageW(self.hwnd as HWND, WM_DESTROY_TRAY, 0, 0); }
+        for _ in 0..30 {
+            if self.destroyed.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }
@@ -138,10 +158,12 @@ impl TrayHandle {
 struct ThreadCtx {
     on_action: Box<dyn Fn(TrayAction) + Send + Sync>,
     shared: Arc<Mutex<TraySharedState>>,
+    destroyed: Arc<AtomicBool>,
     nid: NOTIFYICONDATAW,
     menu_hwnd: HWND,
     hovered_idx: i32,
     tracking_mouse: bool,
+    balloon_active: bool,
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -381,6 +403,33 @@ unsafe extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
     }
 }
 
+unsafe fn try_show_next_balloon(hwnd: HWND, ctx: &mut ThreadCtx) {
+    if ctx.balloon_active {
+        return;
+    }
+    let next = ctx
+        .shared
+        .lock()
+        .ok()
+        .and_then(|mut s| s.balloon_queue.pop_front());
+    let Some((title, body, silent)) = next else {
+        return;
+    };
+    let t_w = to_wide(&title);
+    let b_w = to_wide(&body);
+    ctx.nid.szInfoTitle.fill(0);
+    ctx.nid.szInfo.fill(0);
+    let tn = t_w.len().min(ctx.nid.szInfoTitle.len() - 1);
+    let bn = b_w.len().min(ctx.nid.szInfo.len() - 1);
+    ctx.nid.szInfoTitle[..tn].copy_from_slice(&t_w[..tn]);
+    ctx.nid.szInfo[..bn].copy_from_slice(&b_w[..bn]);
+    ctx.nid.dwInfoFlags = if silent { NIIF_INFO | NIIF_NOSOUND } else { NIIF_INFO };
+    ctx.nid.uFlags = NIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &ctx.nid);
+    ctx.balloon_active = true;
+    SetTimer(hwnd, BALLOON_TIMER_ID, BALLOON_PACING_MS, None);
+}
+
 unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ThreadCtx;
     match msg {
@@ -392,6 +441,10 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                     (ctx.on_action)(TrayAction::ShowWindow);
                 } else if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
                     show_menu(ctx);
+                } else if event == NIN_BALLOONTIMEOUT || event == NIN_BALLOONUSERCLICK {
+                    KillTimer(hwnd, BALLOON_TIMER_ID);
+                    ctx.balloon_active = false;
+                    try_show_next_balloon(hwnd, ctx);
                 }
             }
             0
@@ -412,20 +465,16 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         WM_SHOW_BALLOON => {
             if !ptr.is_null() {
+                try_show_next_balloon(hwnd, &mut *ptr);
+            }
+            0
+        }
+        WM_TIMER => {
+            if !ptr.is_null() && wp == BALLOON_TIMER_ID {
                 let ctx = &mut *ptr;
-                if let Ok(s) = ctx.shared.lock() {
-                    let t_w = to_wide(&s.balloon_title);
-                    let b_w = to_wide(&s.balloon_body);
-                    ctx.nid.szInfoTitle.fill(0);
-                    ctx.nid.szInfo.fill(0);
-                    let tn = t_w.len().min(ctx.nid.szInfoTitle.len() - 1);
-                    let bn = b_w.len().min(ctx.nid.szInfo.len() - 1);
-                    ctx.nid.szInfoTitle[..tn].copy_from_slice(&t_w[..tn]);
-                    ctx.nid.szInfo[..bn].copy_from_slice(&b_w[..bn]);
-                    ctx.nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-                    ctx.nid.uFlags = NIF_INFO;
-                    Shell_NotifyIconW(NIM_MODIFY, &ctx.nid);
-                }
+                KillTimer(hwnd, BALLOON_TIMER_ID);
+                ctx.balloon_active = false;
+                try_show_next_balloon(hwnd, ctx);
             }
             0
         }
@@ -442,15 +491,24 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             0
         }
-        WM_EXIT_TRAY_THREAD => {
+        WM_DESTROY_TRAY => {
             if !ptr.is_null() {
-                Shell_NotifyIconW(NIM_DELETE, &(*ptr).nid);
-                DestroyWindow((*ptr).menu_hwnd);
+                let ctx = &mut *ptr;
+                KillTimer(hwnd, BALLOON_TIMER_ID);
+                if let Ok(mut s) = ctx.shared.lock() {
+                    s.balloon_queue.clear();
+                }
+                Shell_NotifyIconW(NIM_DELETE, &ctx.nid);
+                ctx.destroyed.store(true, Ordering::Release);
+                DestroyWindow(ctx.menu_hwnd);
             }
             DestroyWindow(hwnd);
             0
         }
         WM_DESTROY => {
+            if !ptr.is_null() {
+                (*ptr).destroyed.store(true, Ordering::Release);
+            }
             PostQuitMessage(0);
             0
         }
@@ -466,11 +524,12 @@ where
         colors: theme_tray_colors(theme, accent),
         language: lang.to_string(),
         tooltip: "STORM ARCHIVATOR".to_string(),
-        balloon_title: String::new(),
-        balloon_body: String::new(),
+        balloon_queue: VecDeque::new(),
     }));
+    let destroyed = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<isize>();
     let shared_t = shared.clone();
+    let destroyed_t = destroyed.clone();
 
     std::thread::spawn(move || unsafe {
         let hinst = GetModuleHandleW(ptr::null());
@@ -536,10 +595,12 @@ where
         let ctx = Box::new(ThreadCtx {
             on_action: Box::new(on_action),
             shared: shared_t,
+            destroyed: destroyed_t,
             nid,
             menu_hwnd,
             hovered_idx: -1,
             tracking_mouse: false,
+            balloon_active: false,
         });
         let raw_ctx = Box::into_raw(ctx);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ctx as isize);
@@ -556,5 +617,40 @@ where
     });
 
     let hwnd = rx.recv().unwrap_or(0);
-    TrayHandle { hwnd, shared }
+    TrayHandle { hwnd, shared, destroyed }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_balloon_queue_fifo_and_cap() {
+        let mut q = VecDeque::new();
+        push_balloon_queued(&mut q, "T1".into(), "B1".into(), true);
+        push_balloon_queued(&mut q, "T2".into(), "B2".into(), false);
+        assert_eq!(q.pop_front(), Some(("T1".into(), "B1".into(), true)));
+        assert_eq!(q.pop_front(), Some(("T2".into(), "B2".into(), false)));
+        assert_eq!(q.pop_front(), None);
+
+        for i in 0..70 {
+            push_balloon_queued(&mut q, format!("T{i}"), format!("B{i}"), true);
+        }
+        assert_eq!(q.len(), BALLOON_QUEUE_CAP);
+        assert_eq!(q.front().map(|x| x.0.as_str()), Some("T6"));
+    }
+
+    #[test]
+    fn test_tray_menu_labels_all_16_languages() {
+        for lang in [
+            "ru", "en", "de", "es", "fr", "it", "pt-BR", "vi",
+            "be", "uk", "ur", "ar", "hi", "bn", "ja", "zh",
+        ] {
+            let (a, b, c, d, e, f) = menu_labels(lang);
+            for s in [a, b, c, d, e, f] {
+                assert!(!s.trim().is_empty(), "empty tray label in {lang}");
+                assert!(!s.contains('\u{2013}') && !s.contains('\u{2014}'), "em/en dash in {lang}: {s}");
+            }
+        }
+    }
 }

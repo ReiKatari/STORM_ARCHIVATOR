@@ -4,7 +4,8 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
@@ -13,28 +14,40 @@ use storm_archivator_core::engine::codecs::{
 };
 use storm_archivator_core::engine::jobs::JobManager;
 use storm_archivator_core::engine::scheduler::ResourceProfile;
-use storm_archivator_core::engine::security::strip_archive_extensions;
+use storm_archivator_core::engine::security::{
+    filter_primary_split_volumes, strip_archive_extensions, unique_collision_safe_path,
+};
 use storm_archivator_core::engine::tools::run_live_benchmark;
 use storm_archivator_core::engine::vrun::{RamStreamCache, VirtualRunManager};
 use storm_archivator_core::engine::zip_fast::{NoopProgress, ProgressSink};
-use storm_archivator_core::models::{ExtractOptions, PackOptions, UserEvent};
+use storm_archivator_core::models::{ExtractOptions, JobStatus, PackOptions, UserEvent};
 use storm_archivator_core::{storage, taskbar, tray, updater, web};
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, ResizeDirection, WindowBuilder};
 use tokio::sync::broadcast;
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
-use windows_sys::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WAIT_ABANDONED,
+    WAIT_OBJECT_0, WPARAM,
 };
-use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, ReleaseMutex, WaitForSingleObject,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Shell::{
+    DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, RemoveWindowSubclass,
+    SetCurrentProcessExplicitAppUserModelID, SetWindowSubclass, HDROP,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, EnumWindows, GetWindowTextW, IsIconic, SetForegroundWindow,
-    ShowWindow, MSGFLT_ALLOW, SW_RESTORE, SW_SHOW,
+    ChangeWindowMessageFilterEx, EnumChildWindows, EnumWindows, GetWindowRect, GetWindowTextW,
+    IsIconic, IsZoomed, SetForegroundWindow, ShowWindow, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, MSGFLT_ALLOW, SW_MAXIMIZE,
+    SW_RESTORE, SW_SHOW, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
 };
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
 
@@ -43,6 +56,189 @@ const WM_COPYGLOBALDATA_MSG: u32 = 0x0049;
 const WM_COPYDATA_MSG: u32 = 0x004A;
 const WM_DROPFILES_MSG: u32 = 0x0233;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const MAIN_SUBCLASS_UID: usize = 0x5354_4F52;
+
+#[link(name = "ole32")]
+extern "system" {
+    fn RevokeDragDrop(hwnd: HWND) -> i32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(
+        process_handle: *mut core::ffi::c_void,
+        desired_access: u32,
+        token_handle: *mut *mut core::ffi::c_void,
+    ) -> i32;
+    fn GetTokenInformation(
+        token_handle: *mut core::ffi::c_void,
+        token_information_class: u32,
+        token_information: *mut core::ffi::c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+fn is_process_elevated() -> bool {
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+
+    let mut h_token: *mut core::ffi::c_void = ptr::null_mut();
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h_token) };
+    if ok == 0 || h_token.is_null() {
+        return false;
+    }
+    let mut elev = TokenElevation { token_is_elevated: 0 };
+    let mut ret_len: u32 = 0;
+    let ok2 = unsafe {
+        GetTokenInformation(
+            h_token,
+            TOKEN_ELEVATION_CLASS,
+            &mut elev as *mut _ as *mut _,
+            std::mem::size_of::<TokenElevation>() as u32,
+            &mut ret_len,
+        )
+    };
+    unsafe { CloseHandle(h_token) };
+    ok2 != 0 && elev.token_is_elevated != 0
+}
+
+unsafe extern "system" fn elevated_child_dd_proc(child: HWND, _lp: LPARAM) -> BOOL {
+    let _ = RevokeDragDrop(child);
+    let _ = ChangeWindowMessageFilterEx(child, WM_COPYGLOBALDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
+    let _ = ChangeWindowMessageFilterEx(child, WM_COPYDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
+    let _ = ChangeWindowMessageFilterEx(child, WM_DROPFILES_MSG, MSGFLT_ALLOW, ptr::null_mut());
+    1
+}
+
+fn apply_elevated_drop_bypass(hwnd: HWND) {
+    unsafe {
+        DragAcceptFiles(hwnd, 1);
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES_MSG, MSGFLT_ALLOW, ptr::null_mut());
+        EnumChildWindows(hwnd, Some(elevated_child_dd_proc), 0);
+    }
+}
+
+struct SubclassState {
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+unsafe extern "system" fn main_wnd_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    uid_subclass: usize,
+    ref_data: usize,
+) -> LRESULT {
+    match msg {
+        WM_DROPFILES_MSG => {
+            let hdrop = wp as HDROP;
+            let count = DragQueryFileW(hdrop, u32::MAX, ptr::null_mut(), 0);
+            let mut paths = Vec::with_capacity(count as usize);
+            for idx in 0..count {
+                let len = DragQueryFileW(hdrop, idx, ptr::null_mut(), 0);
+                if len > 0 {
+                    let mut buf = vec![0u16; len as usize + 1];
+                    let copied = DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), len + 1);
+                    if copied > 0 {
+                        paths.push(String::from_utf16_lossy(&buf[..copied as usize]));
+                    }
+                }
+            }
+            DragFinish(hdrop);
+            if !paths.is_empty() && ref_data != 0 {
+                let state = &*(ref_data as *const SubclassState);
+                let _ = state.proxy.send_event(UserEvent::FilesDropped(paths));
+            }
+            0
+        }
+        WM_NCHITTEST => {
+            let mut rc: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rc) != 0 {
+                let sx = (lp & 0xFFFF) as i16 as i32;
+                let sy = ((lp >> 16) & 0xFFFF) as i16 as i32;
+                let dpi = GetDpiForWindow(hwnd);
+                let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+                let zoomed = IsZoomed(hwnd) != 0;
+                let border = (6.0 * scale).round() as i32;
+
+                if !zoomed {
+                    let on_left = sx >= rc.left && sx < rc.left + border;
+                    let on_right = sx < rc.right && sx >= rc.right - border;
+                    let on_top = sy >= rc.top && sy < rc.top + border;
+                    let on_bottom = sy < rc.bottom && sy >= rc.bottom - border;
+                    if on_top && on_left {
+                        return HTTOPLEFT as LRESULT;
+                    }
+                    if on_top && on_right {
+                        return HTTOPRIGHT as LRESULT;
+                    }
+                    if on_bottom && on_left {
+                        return HTBOTTOMLEFT as LRESULT;
+                    }
+                    if on_bottom && on_right {
+                        return HTBOTTOMRIGHT as LRESULT;
+                    }
+                    if on_left {
+                        return HTLEFT as LRESULT;
+                    }
+                    if on_right {
+                        return HTRIGHT as LRESULT;
+                    }
+                    if on_top {
+                        return HTTOP as LRESULT;
+                    }
+                    if on_bottom {
+                        return HTBOTTOM as LRESULT;
+                    }
+                }
+
+                // Top-right maximize button rect for Win11 native Snap Layouts hover
+                let max_left = rc.right - (92.0 * scale).round() as i32;
+                let max_right = rc.right - (48.0 * scale).round() as i32;
+                let max_top = rc.top + if zoomed { 0 } else { border };
+                let max_bottom = rc.top + (38.0 * scale).round() as i32;
+                if sx >= max_left && sx < max_right && sy >= max_top && sy < max_bottom {
+                    return HTMAXBUTTON as LRESULT;
+                }
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+        WM_NCLBUTTONDOWN => {
+            if (wp as u32) == HTMAXBUTTON {
+                return 0;
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+        WM_NCLBUTTONUP => {
+            if (wp as u32) == HTMAXBUTTON {
+                if IsZoomed(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    ShowWindow(hwnd, SW_MAXIMIZE);
+                }
+                return 0;
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(main_wnd_subclass_proc), uid_subclass);
+            if ref_data != 0 {
+                drop(Box::from_raw(ref_data as *mut SubclassState));
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
+        _ => DefSubclassProc(hwnd, msg, wp, lp),
+    }
+}
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -347,8 +543,9 @@ fn parse_cli_action(args: &[String]) -> Option<(String, Vec<String>)> {
         return None;
     }
     match args[0].as_str() {
-        "--extract-here" | "--extract-smart" | "--extract-to-folder" | "--extract-prompt"
-        | "--test" | "--pack-zip" | "--pack-rar" | "--pack-7z" | "--pack-zst" | "--pack-dialog" => {
+        "--extract-here" | "--extract-smart" | "--extract-to-folder" | "--extract-each"
+        | "--extract-prompt" | "--test" | "--pack-zip" | "--pack-rar" | "--pack-7z"
+        | "--pack-zst" | "--pack-dialog" => {
             Some((args[0].clone(), expand_cli_paths(&args[1..])))
         }
         "--paths-file" => {
@@ -371,6 +568,7 @@ fn is_coalesceable_shell_action(action: &str) -> bool {
             | "--extract-here"
             | "--extract-smart"
             | "--extract-to-folder"
+            | "--extract-each"
             | "--extract-prompt"
             | "--test"
     )
@@ -393,6 +591,26 @@ fn normalize_parent_key(path: &str) -> String {
         .unwrap_or_default()
 }
 
+fn evict_stale_shell_batch_files(tmp_dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(tmp_dir) {
+        for item in rd.filter_map(|e| e.ok()) {
+            let name = item.file_name().to_string_lossy().to_string();
+            if name.starts_with("storm_shell_batch_") {
+                let stale = item
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|mt| mt.elapsed().ok())
+                    .map(|age| age > Duration::from_secs(30))
+                    .unwrap_or(false);
+                if stale {
+                    let _ = std::fs::remove_file(item.path());
+                }
+            }
+        }
+    }
+}
+
 /// Coalesce simultaneous single-file launches from Windows classic context menu
 /// (where Explorer spawns one process per selected item) into a single multi-file batch.
 fn coalesce_shell_invocation_with_timings(
@@ -412,6 +630,7 @@ fn coalesce_shell_invocation_with_timings(
     let token = fnv1a_64_hex(&format!("{action}|{parent_key}"));
     let mutex_name = to_wide(&format!("Local\\STORM_SHELL_COALESCE_{token}"));
     let tmp_dir = std::env::temp_dir();
+    evict_stale_shell_batch_files(&tmp_dir);
     let batch_file = tmp_dir.join(format!("storm_shell_batch_{token}.txt"));
     let open_file = tmp_dir.join(format!("storm_shell_batch_{token}.open"));
 
@@ -429,6 +648,20 @@ fn coalesce_shell_invocation_with_timings(
         }
     }
     let _mh = MutexHandle(h_mutex);
+
+    struct LeaderBatchGuard {
+        open_file: PathBuf,
+        batch_file: PathBuf,
+        active: bool,
+    }
+    impl Drop for LeaderBatchGuard {
+        fn drop(&mut self) {
+            if self.active {
+                let _ = std::fs::remove_file(&self.open_file);
+                let _ = std::fs::remove_file(&self.batch_file);
+            }
+        }
+    }
 
     let acquire = || -> bool {
         let w = unsafe { WaitForSingleObject(h_mutex, 5000) };
@@ -462,6 +695,11 @@ fn coalesce_shell_invocation_with_timings(
     }
 
     // Leader process: initialize batch gate and wait briefly for sibling launches.
+    let _leader_guard = LeaderBatchGuard {
+        open_file: open_file.clone(),
+        batch_file: batch_file.clone(),
+        active: true,
+    };
     let _ = std::fs::write(&batch_file, format!("{}\n", paths[0]));
     let _ = std::fs::write(&open_file, format!("{}", std::process::id()));
     let mut last_len = std::fs::metadata(&batch_file).map(|m| m.len()).unwrap_or(0);
@@ -514,7 +752,19 @@ fn coalesce_shell_invocation(action: &str, paths: Vec<String>) -> Option<Vec<Str
 }
 
 fn is_background_shell_action(action: &str) -> bool {
-    matches!(action, "--pack-zip" | "--pack-rar" | "--pack-7z" | "--pack-zst")
+    matches!(
+        action,
+        "--pack-zip"
+            | "--pack-rar"
+            | "--pack-7z"
+            | "--pack-zst"
+            | "--extract-smart"
+            | "--extract-here"
+            | "--extract-to-folder"
+            | "--extract-each"
+            | "--extract-prompt"
+            | "--test"
+    )
 }
 
 fn fmt_size_short(bytes: u64) -> String {
@@ -558,29 +808,10 @@ fn stem_for_shell_pack(first: &Path, count: usize) -> String {
             .to_string();
     }
     let fname = first.file_name().and_then(|n| n.to_str()).unwrap_or("archive");
-    let lower = fname.to_ascii_lowercase();
-    const COMPOUNDS: &[&str] = &[
-        ".tar.zst", ".tar.zstd", ".tar.gz", ".tar.gzip", ".tar.xz", ".tar.bz2",
-        ".tar.bzip2", ".tar.lz4", ".tar.br", ".tar.lzma", ".tar.lz", ".tar.sz",
-        ".tar.z", ".zip.001", ".7z.001", ".tar.001", ".part1.rar", ".part01.rar",
-        ".part001.rar",
-    ];
-    for c in COMPOUNDS {
-        if lower.ends_with(c) {
-            let keep = fname.len().saturating_sub(c.len());
-            let s = fname[..keep].trim();
-            return if s.is_empty() { "archive".to_string() } else { s.to_string() };
-        }
+    if !fname.contains('.') {
+        return fname.to_string();
     }
-    if let Some(dot) = fname.rfind('.') {
-        if dot > 0 {
-            let s = fname[..dot].trim();
-            if !s.is_empty() {
-                return s.to_string();
-            }
-        }
-    }
-    fname.to_string()
+    strip_archive_extensions(fname)
 }
 
 fn build_shell_pack_options(
@@ -640,67 +871,319 @@ fn build_shell_pack_options(
     Some((opts, parent, out_name))
 }
 
-/// Run Explorer context-menu quick pack 100% silently in the background (ZERO window, ZERO focus steal!).
-fn run_cold_background_pack(action: &str, paths: &[String]) -> i32 {
-    let settings = storage::load_settings();
-    let Some((opts, parent, out_name)) = build_shell_pack_options(action, paths, &settings) else {
+fn resolve_pw_from_settings_snapshot(
+    path: &Path,
+    settings: &mut storm_archivator_core::models::AppSettings,
+) -> String {
+    if let Some(m) = resolve_vault_password_for_archive(path, settings) {
+        if let Some(entry) = settings.password_vault.iter_mut().find(|v| v.id == m.id) {
+            entry.use_count = entry.use_count.saturating_add(1);
+            entry.last_used_at = chrono::Utc::now().to_rfc3339();
+            let _ = storage::save_settings(settings);
+        }
+        return m.password;
+    }
+    String::new()
+}
+
+/// Run Explorer context-menu shell verbs 100% silently in the background
+/// (ZERO tao Window, ZERO WebView2, ZERO Axum HTTP server, ZERO focus steal).
+fn run_cold_background_shell_action(action: &str, paths: &[PathBuf]) -> i32 {
+    if paths.is_empty() {
         return 0;
+    }
+    let is_pack = matches!(action, "--pack-zip" | "--pack-rar" | "--pack-7z" | "--pack-zst");
+    let work_paths = if is_pack {
+        paths.to_vec()
+    } else {
+        filter_primary_split_volumes(paths)
     };
+    if work_paths.is_empty() {
+        return 0;
+    }
+
+    let prompt_dir = if action == "--extract-prompt" {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        match rfd::FileDialog::new().pick_folder() {
+            Some(folder) => Some(folder),
+            None => return 0,
+        }
+    } else {
+        None
+    };
+
+    let mut settings = storage::load_settings();
     let lang = storage::resolve_language(&settings.language);
-    let tray = tray::spawn_tray(&settings.theme, &settings.accent, &lang, |_| {});
-    tray.update_tooltip(&format!("STORM ARCHIVATOR - {out_name} (0%)"));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new((Mutex::new(false), Condvar::new()));
+
+    let cancel_cb = cancelled.clone();
+    let paused_cb = paused.clone();
+    let tray = tray::spawn_tray(&settings.theme, &settings.accent, &lang, move |act| match act {
+        tray::TrayAction::PauseAll => {
+            if let Ok(mut g) = paused_cb.0.lock() {
+                *g = true;
+            }
+        }
+        tray::TrayAction::ResumeAll => {
+            if let Ok(mut g) = paused_cb.0.lock() {
+                *g = false;
+                paused_cb.1.notify_all();
+            }
+        }
+        tray::TrayAction::Exit | tray::TrayAction::SystemShutdown => {
+            cancel_cb.store(true, Ordering::Relaxed);
+            if let Ok(mut g) = paused_cb.0.lock() {
+                *g = false;
+                paused_cb.1.notify_all();
+            }
+        }
+        _ => {}
+    });
 
     struct BgTrayProgress {
-        tray_ref: std::sync::Arc<tray::TrayHandle>,
-        name: String,
-        last_pct: std::sync::atomic::AtomicU64,
+        tray_ref: Arc<tray::TrayHandle>,
+        active_name: Mutex<String>,
+        last_tooltip: Mutex<String>,
+        last_pct: AtomicU64,
+        cancelled: Arc<AtomicBool>,
+        paused: Arc<(Mutex<bool>, Condvar)>,
+    }
+    impl BgTrayProgress {
+        fn set_item(&self, name: &str) {
+            self.last_pct.store(u64::MAX, Ordering::Relaxed);
+            if let Ok(mut n) = self.active_name.lock() {
+                *n = name.to_string();
+            }
+            self.emit_tooltip_if_changed(0);
+        }
+
+        fn emit_tooltip_if_changed(&self, pct: u64) {
+            let name = self.active_name.lock().map(|g| g.clone()).unwrap_or_default();
+            let next_tip = if name.is_empty() {
+                "STORM ARCHIVATOR".to_string()
+            } else {
+                format!("STORM ARCHIVATOR - {name} ({pct}%)")
+            };
+            if let Ok(mut last) = self.last_tooltip.lock() {
+                if *last != next_tip {
+                    *last = next_tip.clone();
+                    self.tray_ref.update_tooltip(&next_tip);
+                }
+            }
+        }
     }
     impl ProgressSink for BgTrayProgress {
         fn on_progress(&self, bd: u64, bt: u64, _fd: usize, _ft: usize, _cur: &str) {
             if bt > 0 {
                 let pct = ((bd as f64 / bt as f64) * 100.0).clamp(0.0, 100.0) as u64;
-                let prev = self.last_pct.load(std::sync::atomic::Ordering::Relaxed);
-                if pct >= prev + 5 || pct == 100 {
-                    self.last_pct.store(pct, std::sync::atomic::Ordering::Relaxed);
-                    self.tray_ref.update_tooltip(&format!("STORM ARCHIVATOR - {} ({pct}%)", self.name));
+                let prev = self.last_pct.load(Ordering::Relaxed);
+                if prev == u64::MAX || pct >= prev + 5 || pct == 100 {
+                    self.last_pct.store(pct, Ordering::Relaxed);
+                    self.emit_tooltip_if_changed(pct);
                 }
             }
         }
         fn on_output_bytes(&self, _ob: u64) {}
-        fn check_control(&self) -> bool { true }
+        fn check_control(&self) -> bool {
+            if self.cancelled.load(Ordering::Relaxed) {
+                return false;
+            }
+            if let Ok(mut g) = self.paused.0.lock() {
+                while *g && !self.cancelled.load(Ordering::Relaxed) {
+                    g = self.paused.1.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+            }
+            !self.cancelled.load(Ordering::Relaxed)
+        }
     }
 
     let tray_arc = Arc::new(tray);
     let sink = Arc::new(BgTrayProgress {
         tray_ref: tray_arc.clone(),
-        name: out_name.clone(),
-        last_pct: std::sync::atomic::AtomicU64::new(0),
+        active_name: Mutex::new(String::new()),
+        last_tooltip: Mutex::new(String::new()),
+        last_pct: AtomicU64::new(u64::MAX),
+        cancelled: cancelled.clone(),
+        paused: paused.clone(),
     });
 
     let t0 = std::time::Instant::now();
-    let res = pack_archive(&opts, sink);
-    let elapsed_s = t0.elapsed().as_secs_f64();
-    notify_explorer_dir(&parent);
-
-    let code = match res {
-        Ok(out_sz) => {
-            let body = if lang == "ru" {
-                format!("{out_name} - готово ({}, {:.2} с)", fmt_size_short(out_sz), elapsed_s)
-            } else {
-                format!("{out_name} - done ({}, {:.2} s)", fmt_size_short(out_sz), elapsed_s)
-            };
-            tray_arc.show_balloon("STORM ARCHIVATOR", &body);
-            std::thread::sleep(Duration::from_millis(1600));
-            0
+    let (code, balloon_body) = if is_pack {
+        let str_paths: Vec<String> = work_paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let Some((opts, parent, out_name)) = build_shell_pack_options(action, &str_paths, &settings) else {
+            tray_arc.destroy();
+            return 0;
+        };
+        sink.set_item(&out_name);
+        let res = pack_archive(&opts, sink.clone());
+        let elapsed_s = t0.elapsed().as_secs_f64();
+        notify_explorer_dir(&parent);
+        match res {
+            Ok(out_sz) => {
+                let body = if lang == "ru" {
+                    format!("{out_name} - готово ({}, {:.2} с)", fmt_size_short(out_sz), elapsed_s)
+                } else {
+                    format!("{out_name} - done ({}, {:.2} s)", fmt_size_short(out_sz), elapsed_s)
+                };
+                (0, body)
+            }
+            Err(e) => (1, format!("{out_name}: {e}")),
         }
-        Err(e) => {
-            tray_arc.show_balloon("STORM ARCHIVATOR", &format!("{out_name}: {e}"));
-            std::thread::sleep(Duration::from_millis(2800));
-            1
+    } else if action == "--test" {
+        let mut passed = 0usize;
+        let mut failed = 0usize;
+        let mut first_err = String::new();
+        for arch in &work_paths {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            let name = arch.file_name().and_then(|n| n.to_str()).unwrap_or("archive").to_string();
+            sink.set_item(&name);
+            let pw = resolve_pw_from_settings_snapshot(arch, &mut settings);
+            match test_archive(arch, &pw, settings.resource_profile, sink.clone()) {
+                Ok((_, errs)) if errs.is_empty() => passed += 1,
+                Ok((_, errs)) => {
+                    failed += 1;
+                    if first_err.is_empty() {
+                        first_err = format!("{name}: {}", errs.join("; "));
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    if first_err.is_empty() {
+                        first_err = format!("{name}: {e}");
+                    }
+                }
+            }
+        }
+        let elapsed_s = t0.elapsed().as_secs_f64();
+        if cancelled.load(Ordering::Relaxed) {
+            (1, if lang == "ru" { "Проверка отменена".to_string() } else { "Test cancelled".to_string() })
+        } else if failed == 0 {
+            let body = if lang == "ru" {
+                format!("Проверено: {passed} ОК ({elapsed_s:.2} с)")
+            } else {
+                format!("Tested: {passed} OK ({elapsed_s:.2} s)")
+            };
+            (0, body)
+        } else {
+            let body = if lang == "ru" {
+                format!("Проверка: {passed} ОК, {failed} с ошибками ({first_err})")
+            } else {
+                format!("Tested: {passed} OK, {failed} failed ({first_err})")
+            };
+            (1, body)
+        }
+    } else {
+        let mut ok_count = 0usize;
+        let mut total_files = 0usize;
+        let mut total_bytes = 0u64;
+        let mut err_count = 0usize;
+        let mut first_err = String::new();
+        let mut touched_dirs = Vec::<PathBuf>::new();
+
+        for arch in &work_paths {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            let name = arch.file_name().and_then(|n| n.to_str()).unwrap_or("archive").to_string();
+            sink.set_item(&name);
+            let parent = arch.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+            let stem = strip_archive_extensions(&name);
+            let (dest_dir, smart_extract, overwrite) = match action {
+                "--extract-smart" => (parent.clone(), true, false),
+                "--extract-each" | "--extract-to-folder" => {
+                    (unique_collision_safe_path(&parent.join(&stem)), false, false)
+                }
+                "--extract-here" => (parent.clone(), false, true),
+                "--extract-prompt" => (
+                    prompt_dir.clone().unwrap_or_else(|| parent.clone()),
+                    true,
+                    false,
+                ),
+                _ => (parent.clone(), true, false),
+            };
+            let notify_dir = if action == "--extract-prompt" {
+                dest_dir.clone()
+            } else {
+                parent.clone()
+            };
+            if !touched_dirs.contains(&notify_dir) {
+                touched_dirs.push(notify_dir);
+            }
+
+            let pw = resolve_pw_from_settings_snapshot(arch, &mut settings);
+            let opts = ExtractOptions {
+                archive_path: arch.to_string_lossy().to_string(),
+                dest_dir: dest_dir.to_string_lossy().to_string(),
+                smart_extract,
+                selected_entries: Vec::new(),
+                password: pw,
+                encoding: "auto".to_string(),
+                overwrite,
+                profile: settings.resource_profile,
+                custom_threads: settings.custom_threads,
+                ram_limit_mb: settings.ram_limit_mb.max(256),
+                preserve_timestamps: true,
+                delete_archive_after: false,
+            };
+            match extract_archive(&opts, sink.clone()) {
+                Ok((files, bytes)) => {
+                    ok_count += 1;
+                    total_files = total_files.saturating_add(files);
+                    total_bytes = total_bytes.saturating_add(bytes);
+                }
+                Err(e) => {
+                    err_count += 1;
+                    if first_err.is_empty() {
+                        first_err = format!("{name}: {e}");
+                    }
+                }
+            }
+        }
+        for dir in &touched_dirs {
+            notify_explorer_dir(dir);
+        }
+        let elapsed_s = t0.elapsed().as_secs_f64();
+        if cancelled.load(Ordering::Relaxed) {
+            (1, if lang == "ru" { "Распаковка отменена".to_string() } else { "Extraction cancelled".to_string() })
+        } else if err_count == 0 {
+            let body = if lang == "ru" {
+                format!(
+                    "Распаковано: {ok_count} арх. ({total_files} файл., {}, {elapsed_s:.2} с)",
+                    fmt_size_short(total_bytes)
+                )
+            } else {
+                format!(
+                    "Extracted: {ok_count} archive(s) ({total_files} files, {}, {elapsed_s:.2} s)",
+                    fmt_size_short(total_bytes)
+                )
+            };
+            (0, body)
+        } else {
+            let body = if lang == "ru" {
+                format!("Распаковано: {ok_count}, ошибок: {err_count} ({first_err})")
+            } else {
+                format!("Extracted: {ok_count}, failed: {err_count} ({first_err})")
+            };
+            (1, body)
         }
     };
+
+    tray_arc.show_balloon("STORM ARCHIVATOR", &balloon_body);
+    for _ in 0..35 {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     tray_arc.destroy();
-    std::thread::sleep(Duration::from_millis(120));
     code
 }
 
@@ -807,88 +1290,189 @@ fn resolve_pw_from_settings(
     String::new()
 }
 
+fn watch_warm_background_jobs(
+    jobs: JobManager,
+    job_ids: Vec<String>,
+    notify_dirs: Vec<PathBuf>,
+    lang: String,
+    kind_label: &'static str,
+    send_ev: Arc<dyn Fn(UserEvent) + Send + Sync>,
+) {
+    if job_ids.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let snap = jobs.snapshot();
+            let mut active = false;
+            let mut ok_cnt = 0usize;
+            let mut fail_cnt = 0usize;
+            let mut total_bytes = 0u64;
+            let mut total_ms = 0u64;
+            let mut first_err = String::new();
+            for jid in &job_ids {
+                if let Some(j) = snap.iter().find(|x| &x.id == jid) {
+                    match j.status {
+                        JobStatus::Queued | JobStatus::Running | JobStatus::Paused => {
+                            active = true;
+                        }
+                        JobStatus::Completed => {
+                            ok_cnt += 1;
+                            total_bytes = total_bytes.saturating_add(j.output_size.max(j.bytes_done));
+                            total_ms = total_ms.max(j.elapsed_ms);
+                        }
+                        JobStatus::Failed => {
+                            fail_cnt += 1;
+                            if first_err.is_empty() {
+                                first_err = format!("{}: {}", j.title, j.error);
+                            }
+                        }
+                        JobStatus::Cancelled => {}
+                    }
+                }
+            }
+            if !active {
+                for dir in &notify_dirs {
+                    notify_explorer_dir(dir);
+                }
+                if ok_cnt + fail_cnt > 0 {
+                    let secs = total_ms as f64 / 1000.0;
+                    let body = if fail_cnt == 0 {
+                        if lang == "ru" {
+                            format!("{kind_label}: {ok_cnt} готово ({}, {secs:.2} с)", fmt_size_short(total_bytes))
+                        } else {
+                            format!("{kind_label}: {ok_cnt} done ({}, {secs:.2} s)", fmt_size_short(total_bytes))
+                        }
+                    } else if lang == "ru" {
+                        format!("{kind_label}: {ok_cnt} ОК, {fail_cnt} с ошибкой ({first_err})")
+                    } else {
+                        format!("{kind_label}: {ok_cnt} OK, {fail_cnt} failed ({first_err})")
+                    };
+                    send_ev(UserEvent::TrayBalloon("STORM ARCHIVATOR".to_string(), body));
+                }
+                break;
+            }
+        }
+    });
+}
+
 fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, settings: &Arc<Mutex<storm_archivator_core::models::AppSettings>>, send_ev: impl Fn(UserEvent) + Send + Sync + 'static) {
-    let eval_tx = |js: String| send_ev(UserEvent::EvalJs(js));
+    let send_arc: Arc<dyn Fn(UserEvent) + Send + Sync> = Arc::new(send_ev);
+    let eval_tx = |js: String| send_arc(UserEvent::EvalJs(js));
     if paths.is_empty() {
         return;
     }
-    let first = PathBuf::from(&paths[0]);
-    let parent = first.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-    let stem = strip_archive_extensions(first.file_name().and_then(|n| n.to_str()).unwrap_or("archive"));
     let profile = settings.lock().map(|s| s.resource_profile).unwrap_or(ResourceProfile::Balanced);
+    let ram_limit = settings.lock().map(|s| s.ram_limit_mb.max(256)).unwrap_or(256);
+    let custom_threads = settings.lock().map(|s| s.custom_threads).unwrap_or(0);
+    let lang = settings
+        .lock()
+        .map(|s| storage::resolve_language(&s.language))
+        .unwrap_or_else(|_| "en".to_string());
 
     match action {
         "--open" => {
-            eval_tx(format!("window.__stormOpenArchive && window.__stormOpenArchive({})", js_escape_json(&json!(paths[0]))));
-        }
-        "--extract-smart" | "--extract-here" | "--extract-to-folder" => {
-            let smart = action == "--extract-smart";
-            let dest_dir = if action == "--extract-to-folder" {
-                parent.join(&stem)
+            if paths.len() > 1 {
+                if let Ok(mut s) = settings.lock() {
+                    for p in paths[1..].iter().rev() {
+                        storage::push_recent(&mut s, Path::new(p));
+                    }
+                    let _ = storage::save_settings(&s);
+                }
+                eval_tx(format!(
+                    "if (window.__stormOpenArchives) {{ window.__stormOpenArchives({}); }} else if (window.__stormOpenArchive) {{ window.__stormOpenArchive({}); }}",
+                    js_escape_json(&json!(paths)),
+                    js_escape_json(&json!(paths[0]))
+                ));
             } else {
-                parent.clone()
-            };
-            for raw in paths {
-                let p = PathBuf::from(raw);
-                let pw = resolve_pw_from_settings(&p, settings);
-                let per_dest = if action == "--extract-to-folder" && paths.len() > 1 {
-                    let s2 = strip_archive_extensions(p.file_name().and_then(|n| n.to_str()).unwrap_or("archive"));
-                    p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| parent.clone()).join(s2)
-                } else {
-                    dest_dir.clone()
+                eval_tx(format!("window.__stormOpenArchive && window.__stormOpenArchive({})", js_escape_json(&json!(paths[0]))));
+            }
+        }
+        "--extract-smart" | "--extract-here" | "--extract-to-folder" | "--extract-each" => {
+            let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let filtered = filter_primary_split_volumes(&path_bufs);
+            let mut job_ids = Vec::new();
+            let mut notify_dirs = Vec::new();
+
+            for p in filtered {
+                let parent = p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+                if !notify_dirs.contains(&parent) {
+                    notify_dirs.push(parent.clone());
+                }
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("archive");
+                let stem = strip_archive_extensions(fname);
+                let (dest_dir, smart_extract, overwrite) = match action {
+                    "--extract-smart" => (parent.clone(), true, false),
+                    "--extract-each" | "--extract-to-folder" => {
+                        (unique_collision_safe_path(&parent.join(&stem)), false, false)
+                    }
+                    _ => (parent.clone(), false, true),
                 };
-                jobs.spawn_extract(ExtractOptions {
-                    archive_path: raw.clone(),
-                    dest_dir: per_dest.to_string_lossy().to_string(),
-                    smart_extract: smart,
+                let pw = resolve_pw_from_settings(&p, settings);
+                let jid = jobs.spawn_extract(ExtractOptions {
+                    archive_path: p.to_string_lossy().to_string(),
+                    dest_dir: dest_dir.to_string_lossy().to_string(),
+                    smart_extract,
                     selected_entries: Vec::new(),
                     password: pw,
                     encoding: "auto".to_string(),
-                    overwrite: true,
+                    overwrite,
                     profile,
-                    custom_threads: 0,
-                    ram_limit_mb: 256,
+                    custom_threads,
+                    ram_limit_mb: ram_limit,
                     preserve_timestamps: true,
                     delete_archive_after: false,
                 });
+                job_ids.push(jid);
             }
-            eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
+            let label = if lang == "ru" { "Распаковка" } else { "Extraction" };
+            watch_warm_background_jobs(jobs.clone(), job_ids, notify_dirs, lang, label, send_arc);
         }
         "--extract-prompt" => {
-            let arch_list = paths.to_vec();
+            let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let filtered = filter_primary_split_volumes(&path_bufs);
             let jobs_c = jobs.clone();
             let settings_c = settings.clone();
+            let send_c = send_arc.clone();
             std::thread::spawn(move || {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     let dest = folder.to_string_lossy().to_string();
-                    for raw in arch_list {
-                        let p = PathBuf::from(&raw);
+                    let mut job_ids = Vec::new();
+                    for p in filtered {
                         let pw = resolve_pw_from_settings(&p, &settings_c);
-                        jobs_c.spawn_extract(ExtractOptions {
-                            archive_path: raw,
+                        let jid = jobs_c.spawn_extract(ExtractOptions {
+                            archive_path: p.to_string_lossy().to_string(),
                             dest_dir: dest.clone(),
                             smart_extract: true,
                             selected_entries: Vec::new(),
                             password: pw,
                             encoding: "auto".to_string(),
-                            overwrite: true,
+                            overwrite: false,
                             profile,
-                            custom_threads: 0,
-                            ram_limit_mb: 256,
+                            custom_threads,
+                            ram_limit_mb: ram_limit,
                             preserve_timestamps: true,
                             delete_archive_after: false,
                         });
+                        job_ids.push(jid);
                     }
+                    let label = if lang == "ru" { "Распаковка" } else { "Extraction" };
+                    watch_warm_background_jobs(jobs_c, job_ids, vec![folder], lang, label, send_c);
                 }
             });
-            eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
         }
         "--test" => {
-            for raw in paths {
-                let pw = resolve_pw_from_settings(Path::new(raw), settings);
-                jobs.spawn_test(raw.clone(), pw, profile);
+            let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let filtered = filter_primary_split_volumes(&path_bufs);
+            let mut job_ids = Vec::new();
+            for p in filtered {
+                let pw = resolve_pw_from_settings(&p, settings);
+                let jid = jobs.spawn_test(p.to_string_lossy().to_string(), pw, profile);
+                job_ids.push(jid);
             }
-            eval_tx("window.__stormSwitchView && window.__stormSwitchView('tasks')".to_string());
+            let label = if lang == "ru" { "Проверка" } else { "Test" };
+            watch_warm_background_jobs(jobs.clone(), job_ids, Vec::new(), lang, label, send_arc);
         }
         "--pack-dialog" => {
             eval_tx(format!(
@@ -901,14 +1485,14 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
             if let Some((opts, parent, out_name)) = build_shell_pack_options(action, paths, &snap) {
                 let job_id = jobs.spawn_pack(opts);
                 let jobs_w = jobs.clone();
-                let lang = storage::resolve_language(&snap.language);
+                let send_c = send_arc.clone();
                 std::thread::spawn(move || {
                     loop {
                         std::thread::sleep(Duration::from_millis(250));
                         let done_snap = jobs_w.snapshot().into_iter().find(|j| j.id == job_id);
                         if let Some(j) = done_snap {
                             match j.status {
-                                storm_archivator_core::models::JobStatus::Completed => {
+                                JobStatus::Completed => {
                                     notify_explorer_dir(&parent);
                                     let secs = j.elapsed_ms as f64 / 1000.0;
                                     let body = if lang == "ru" {
@@ -916,14 +1500,14 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
                                     } else {
                                         format!("{out_name} - done ({}, {:.2} s)", fmt_size_short(j.output_size), secs)
                                     };
-                                    send_ev(UserEvent::TrayBalloon("STORM ARCHIVATOR".to_string(), body));
+                                    send_c(UserEvent::TrayBalloon("STORM ARCHIVATOR".to_string(), body));
                                     break;
                                 }
-                                storm_archivator_core::models::JobStatus::Failed => {
-                                    send_ev(UserEvent::TrayBalloon("STORM ARCHIVATOR".to_string(), format!("{out_name}: {}", j.error)));
+                                JobStatus::Failed => {
+                                    send_c(UserEvent::TrayBalloon("STORM ARCHIVATOR".to_string(), format!("{out_name}: {}", j.error)));
                                     break;
                                 }
-                                storm_archivator_core::models::JobStatus::Cancelled => break,
+                                JobStatus::Cancelled => break,
                                 _ => {}
                             }
                         } else {
@@ -996,8 +1580,9 @@ fn main() {
             if forward_to_existing_instance(init_action.as_ref()) {
                 return;
             }
-            // Cold-start Explorer quick-pack: run 100% silently in background (zero GUI window)!
-            std::process::exit(run_cold_background_pack(act, paths));
+            // Cold-start Explorer background action: run 100% silently in background (zero GUI window)!
+            let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            std::process::exit(run_cold_background_shell_action(act, &path_bufs));
         }
     }
     if forward_to_existing_instance(init_action.as_ref()) {
@@ -1089,22 +1674,26 @@ fn main() {
 
     let hwnd = window.hwnd() as HWND;
     storage::write_runtime_endpoint_with_hwnd(bound_port, &token, hwnd as isize);
+    let elevated = is_process_elevated();
     unsafe {
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
         // Bypass UIPI so Explorer Drag-and-Drop always works even when elevated
+        DragAcceptFiles(hwnd, 1);
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES_MSG, MSGFLT_ALLOW, ptr::null_mut());
+        let sub_state = Box::into_raw(Box::new(SubclassState { proxy: proxy.clone() })) as usize;
+        let _ = SetWindowSubclass(hwnd, Some(main_wnd_subclass_proc), MAIN_SUBCLASS_UID, sub_state);
     }
 
     let wv_data = storage::data_dir().join("webview2");
     let mut web_ctx = WebContext::new(Some(wv_data));
     let url = format!("http://127.0.0.1:{bound_port}/");
-    let dd_proxy = proxy.clone();
-    let webview = WebViewBuilder::new_with_web_context(&mut web_ctx)
-        .with_url(&url)
-        .with_drag_drop_handler(move |ev| {
+    let mut wv_builder = WebViewBuilder::new_with_web_context(&mut web_ctx).with_url(&url);
+    if !elevated {
+        let dd_proxy = proxy.clone();
+        wv_builder = wv_builder.with_drag_drop_handler(move |ev| {
             if let DragDropEvent::Drop { paths, .. } = ev {
                 let list: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().to_string()).collect();
                 if !list.is_empty() {
@@ -1112,9 +1701,18 @@ fn main() {
                 }
             }
             true
-        })
-        .build(&window)
-        .expect("Failed to create WebView2");
+        });
+    }
+    let webview = wv_builder.build(&window).expect("Failed to create WebView2");
+
+    if elevated {
+        apply_elevated_drop_bypass(hwnd);
+        let p_dd = proxy.clone();
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            let _ = p_dd.send_event(UserEvent::RefreshElevatedDrop);
+        });
+    }
 
     let (init_theme, init_accent, init_lang) = settings
         .lock()
@@ -1178,19 +1776,38 @@ fn main() {
         });
     }
 
-    // Periodic taskbar progress + tray tooltip mirror
+    // Periodic taskbar progress + tray tooltip mirror (emit only on change)
     {
         let jobs_m = jobs.clone();
         let tb_proxy = proxy.clone();
         rt.spawn(async move {
+            let mut last_tooltip = String::new();
+            let mut last_tb: Option<(u64, u64)> = None;
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let (done, total) = jobs_m.overall_progress();
-                let _ = tb_proxy.send_event(UserEvent::TaskbarProgress(done, total));
-                if total > 0 {
-                    let _ = tb_proxy.send_event(UserEvent::TrayTooltip(format!("STORM ARCHIVATOR - {done}%")));
+                if last_tb != Some((done, total)) {
+                    last_tb = Some((done, total));
+                    let _ = tb_proxy.send_event(UserEvent::TaskbarProgress(done, total));
+                }
+                let next_tip = if total > 0 {
+                    let snap = jobs_m.snapshot();
+                    let active_title = snap
+                        .iter()
+                        .find(|j| matches!(j.status, JobStatus::Running | JobStatus::Paused))
+                        .map(|j| j.title.trim())
+                        .filter(|s| !s.is_empty());
+                    if let Some(title) = active_title {
+                        format!("STORM ARCHIVATOR - {title} ({done}%)")
+                    } else {
+                        format!("STORM ARCHIVATOR - {done}%")
+                    }
                 } else {
-                    let _ = tb_proxy.send_event(UserEvent::TrayTooltip("STORM ARCHIVATOR".to_string()));
+                    "STORM ARCHIVATOR".to_string()
+                };
+                if next_tip != last_tooltip {
+                    last_tooltip = next_tip.clone();
+                    let _ = tb_proxy.send_event(UserEvent::TrayTooltip(next_tip));
                 }
             }
         });
@@ -1390,11 +2007,29 @@ fn main() {
                     let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{p}")).spawn();
                 }
                 UserEvent::LaunchUpdate(installer_path) => {
-                    let _ = vrun.cleanup_all();
-                    let _ = open::that(&installer_path);
-                    tray.destroy();
-                    storage::clear_runtime_endpoint();
-                    *control_flow = ControlFlow::Exit;
+                    if storage::is_portable() {
+                        let _ = std::fs::remove_file(&installer_path);
+                        let rel_url = last_update
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|u| u.release_url.clone()))
+                            .filter(|u| u.starts_with("https://"))
+                            .unwrap_or_else(|| "https://stormgamesworld.ru/programs?repo=STORM_ARCHIVATOR".to_string());
+                        let _ = open::that(&rel_url);
+                    } else {
+                        let _ = vrun.cleanup_all();
+                        let _ = std::process::Command::new(&installer_path)
+                            .args(["--silent", "--auto"])
+                            .spawn();
+                        tray.destroy();
+                        storage::clear_runtime_endpoint();
+                        *control_flow = ControlFlow::Exit;
+                    }
+                }
+                UserEvent::RefreshElevatedDrop => {
+                    if elevated {
+                        apply_elevated_drop_bypass(hwnd_raw as HWND);
+                    }
                 }
                 UserEvent::CheckUpdateNow => {
                     let c = http_client.clone();

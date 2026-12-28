@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" dir="ltr">
+<html lang="en" dir="ltr" class="theme-day" data-theme="day">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,8 +8,7 @@
   <link rel="stylesheet" href="/ui/fonts.css" />
   <link rel="stylesheet" href="/ui/styles.css" />
 </head>
-<body class="theme-midnight">
-  <canvas id="storm-canvas"></canvas>
+<body class="theme-day" data-theme="day" data-struct="s1" data-icon-pack="studio_3d" data-layout-view="flagship">
 
   <!-- 8-edge frameless resize grips -->
   <div class="resize-grip grip-n" data-resize="n"></div>
@@ -22,14 +21,14 @@
   <div class="resize-grip grip-sw" data-resize="sw"></div>
 
   <div class="app-shell">
-    <!-- Canonical Titlebar with Hamburger Sidebar Toggle FIRST (Law 58) -->
+    <!-- Canonical Titlebar (STORM HYPERION 2026) -->
     <header class="titlebar">
       <div class="titlebar-left">
         <button class="tb-icon-btn" id="btnToggleSidebar" type="button" data-i18n-title="tip_toggle_sidebar" data-i18n-aria="tip_toggle_sidebar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="3" y1="6" x2="21" y2="6"/>
-            <line x1="3" y1="12" x2="21" y2="12"/>
-            <line x1="3" y1="18" x2="21" y2="18"/>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6" stroke="var(--ico-sky)"/>
+            <line x1="3" y1="12" x2="17" y2="12" stroke="var(--ico-cyan)"/>
+            <line x1="3" y1="18" x2="21" y2="18" stroke="var(--ico-indigo)"/>
           </svg>
         </button>
         <img class="title-icon" src="/icon.png" alt="STORM ARCHIVATOR" />
@@ -38,18 +37,28 @@
           <span class="pulse-dot" id="liveDot"></span>
           <span id="liveStatusText" data-i18n="status_ready">READY</span>
         </span>
-        <button class="update-pill-btn hidden" id="btnUpdatePill" type="button"></button>
+        <button class="update-pill-btn hidden" id="btnUpdatePill" type="button" data-i18n-title="upd_title" data-i18n-aria="upd_title"></button>
       </div>
       <div class="titlebar-drag" id="titlebarDrag"></div>
       <div class="titlebar-quick">
-        <button class="tb-icon-btn" id="btnTopOpen" type="button" data-i18n-title="btn_open_arch" data-i18n-aria="btn_open_arch">
-          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/></svg>
+        <button class="tb-icon-btn" id="btnCtrlK" type="button" data-i18n-title="tip_smart_search" data-i18n-aria="tip_smart_search">
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/>
+            <line x1="21" y1="21" x2="16.2" y2="16.2" stroke="var(--ico-cyan)" stroke-width="2.3"/>
+          </svg>
         </button>
-        <button class="tb-icon-btn" id="btnTopFormats" type="button" data-i18n-title="btn_formats_matrix" data-i18n-aria="btn_formats_matrix">
-          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5" fill="var(--ico-emerald)" fill-opacity="0.24" stroke="var(--ico-emerald)"/><rect x="14" y="3" width="7" height="7" rx="1.5" fill="var(--ico-cyan)" fill-opacity="0.24" stroke="var(--ico-cyan)"/><rect x="3" y="14" width="7" height="7" rx="1.5" fill="var(--ico-amber)" fill-opacity="0.24" stroke="var(--ico-amber)"/><rect x="14" y="14" width="7" height="7" rx="1.5" fill="var(--ico-violet)" fill-opacity="0.24" stroke="var(--ico-violet)"/></svg>
+        <button class="tb-icon-btn" id="btnHotkeys" type="button" data-i18n-title="tip_hotkeys" data-i18n-aria="tip_hotkeys">
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2" fill="var(--ico-indigo)" fill-opacity="0.20" stroke="var(--ico-indigo)"/>
+            <path d="M9.5 9.5a2.5 2.5 0 0 1 4.5 1.5c0 1.5-2 1.8-2 3" stroke="var(--ico-amber)"/>
+            <circle cx="12" cy="16.8" r="0.9" fill="var(--ico-emerald)" stroke="none"/>
+          </svg>
         </button>
         <button class="tb-icon-btn" id="btnTopSettings" type="button" data-i18n-title="settings_title" data-i18n-aria="settings_title">
-          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" fill="var(--ico-cyan)" fill-opacity="0.32" stroke="var(--ico-cyan)"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.1H21a2 2 0 1 1 0 4h-.09c-.65.08-1.16.5-1.51 1.1z" stroke="var(--ico-violet)"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" fill="var(--ico-cyan)" fill-opacity="0.32" stroke="var(--ico-cyan)"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.1H21a2 2 0 1 1 0 4h-.09c-.65.08-1.16.5-1.51 1.1z" stroke="var(--ico-violet)"/>
+          </svg>
         </button>
       </div>
       <div class="win-controls">
@@ -66,58 +75,61 @@
     </header>
 
     <div class="workspace">
-      <aside class="sidebar" id="sidebar">
+      <aside class="sidebar" id="sidebar" role="navigation" data-i18n-aria="sec_main" aria-label="Workspace">
         <div class="brand-hero">
           <img src="/icon.png" alt="STORM ARCHIVATOR" />
-          <div>
-            <div class="brand-name"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
-            <div class="brand-sub" data-i18n="app_subtitle">Hyper-Speed Rust Archiver</div>
+          <div class="sidebar-brand-text">
+            <div class="brand-name sidebar-title"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
+            <div class="brand-sub sidebar-sub" data-i18n="app_subtitle">Hyper-Speed Rust Archiver</div>
           </div>
         </div>
 
         <div class="nav-section" data-i18n="sec_main">WORKSPACE</div>
-        <button class="nav-pill active" data-view="explorer" type="button">
+        <button class="nav-pill active" data-view="explorer" type="button" aria-current="page" data-i18n-title="nav_explorer">
           <span class="ico"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/><path d="M3 8l9 5 9-5" stroke="var(--ico-cyan)"/><path d="M12 13v8" stroke="var(--ico-indigo)"/></svg></span>
-          <span data-i18n="nav_explorer">Archive Explorer</span>
+          <span class="nav-lbl" data-i18n="nav_explorer">Archive Explorer</span>
         </button>
-        <button class="nav-pill" data-view="pack" type="button">
+        <button class="nav-pill" data-view="pack" type="button" data-i18n-title="nav_pack">
           <span class="ico"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="var(--ico-violet)" fill-opacity="0.26" stroke="var(--ico-violet)"/></svg></span>
-          <span data-i18n="nav_pack">Quick Pack</span>
+          <span class="nav-lbl" data-i18n="nav_pack">Quick Pack</span>
         </button>
-        <button class="nav-pill" data-view="tasks" type="button">
+        <button class="nav-pill" data-view="tasks" type="button" data-i18n-title="nav_tasks">
           <span class="ico"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="var(--ico-emerald)"/></svg></span>
-          <span data-i18n="nav_tasks">Tasks and Speed</span>
+          <span class="nav-lbl" data-i18n="nav_tasks">Tasks and Speed</span>
           <span class="nav-badge hidden" id="activeJobsBadge">0</span>
         </button>
 
         <div class="nav-section" data-i18n="sec_tools">POWER TOOLS</div>
-        <button class="nav-pill" data-view="convert" type="button">
+        <button class="nav-pill" data-view="convert" type="button" data-i18n-title="nav_convert">
           <span class="ico"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8" stroke="var(--ico-amber)"/><line x1="4" y1="20" x2="21" y2="3" stroke="var(--ico-orange)"/><polyline points="21 16 21 21 16 21" stroke="var(--ico-amber)"/><line x1="15" y1="15" x2="21" y2="21" stroke="var(--ico-orange)"/></svg></span>
-          <span data-i18n="nav_convert">Batch Converter</span>
+          <span class="nav-lbl" data-i18n="nav_convert">Batch Converter</span>
         </button>
-        <button class="nav-pill" data-view="tools" type="button">
+        <button class="nav-pill" data-view="tools" type="button" data-i18n-title="nav_tools">
           <span class="ico"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="var(--ico-rose)" fill-opacity="0.24" stroke="var(--ico-rose)"/><path d="m9 12 2 2 4-4" stroke="var(--ico-pink)" stroke-width="2.2"/></svg></span>
-          <span data-i18n="nav_tools">Tools and Compare</span>
+          <span class="nav-lbl" data-i18n="nav_tools">Tools and Compare</span>
         </button>
-        <button class="nav-pill" data-view="benchmark" type="button">
+        <button class="nav-pill" data-view="benchmark" type="button" data-i18n-title="nav_bench">
           <span class="ico"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4" stroke="var(--ico-lime)" stroke-width="2.2"/><path d="M3.34 19a10 10 0 1 1 17.32 0" fill="var(--ico-cyan)" fill-opacity="0.18" stroke="var(--ico-cyan)"/></svg></span>
-          <span data-i18n="nav_bench">Speed Benchmark</span>
+          <span class="nav-lbl" data-i18n="nav_bench">Speed Benchmark</span>
         </button>
-        <button class="nav-pill" data-view="guide" type="button">
+        <button class="nav-pill" data-view="guide" type="button" data-i18n-title="nav_guide">
           <span class="ico"><svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" fill="var(--ico-indigo)" fill-opacity="0.24" stroke="var(--ico-indigo)"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" fill="var(--ico-teal)" fill-opacity="0.24" stroke="var(--ico-teal)"/></svg></span>
-          <span data-i18n="nav_guide">Инструкция</span>
+          <span class="nav-lbl" data-i18n="nav_guide">Guide</span>
         </button>
 
-        <!-- Canonical Sidebar Telemetry Card (Law 58) -->
-        <div class="sidebar-footer">
+        <!-- Active Queue Summary Only (No duplicate RAM/CPU/Formats telemetry - P1-116) -->
+        <div class="sidebar-footer hidden" id="sidebarQueueFooter">
           <div class="sidebar-status-card hv-facet-field">
-            <div class="sidebar-status-row"><span class="hv-field-label" data-i18n="sys_ram">RAM</span><strong class="tabular" id="statRam">0</strong></div>
-            <div class="sidebar-status-row"><span class="hv-field-label" data-i18n="sys_cores">CPU Threads</span><strong class="tabular" id="statCores">-</strong></div>
-            <div class="sidebar-status-row"><span class="hv-field-label" data-i18n="sys_formats">Formats</span><strong class="tabular" id="statFormats">160+</strong></div>
-            <div class="sidebar-status-row"><span class="hv-field-label" data-i18n="sys_profile">Engine Mode</span><strong id="statProfile">-</strong></div>
+            <div class="sidebar-status-row">
+              <span class="hv-field-label" data-i18n="foot_active_jobs">Active Jobs</span>
+              <strong class="tabular" id="sidebarQueueCount">0</strong>
+            </div>
           </div>
         </div>
       </aside>
+
+      <!-- Law 75 Bounded Resizable Sidebar Splitter -->
+      <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-valuemin="224" aria-valuemax="420" aria-valuenow="268" tabindex="0" data-i18n-aria="tip_resize_sidebar" data-i18n-title="tip_resize_sidebar"></div>
 
       <main class="content">
         <!-- 1. Archive Explorer -->
@@ -145,25 +157,25 @@
           </div>
 
           <div class="drop-zone" id="expEmpty">
-            <svg viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <svg class="storm-ico drop-hero-ico" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" fill="var(--ico-sky)" fill-opacity="0.18" stroke="var(--ico-sky)"/>
+              <polyline points="17 8 12 3 7 8" stroke="var(--ico-violet)"/>
+              <line x1="12" y1="3" x2="12" y2="15" stroke="var(--ico-cyan)"/>
+            </svg>
             <h2 data-i18n="empty_heading">Drop Archive or Folder Here</h2>
             <p data-i18n="empty_desc">Instant browsing and parallel extraction across 160+ formats: ZIP, 7Z, RAR5, ARCH, ARC, TAR.ZST, ASAR, VPK, PAK, WAD, BSA, PHAR, CAB, ISO, DEB, RPM, WIM, DMG, VHDX, and split volumes.</p>
             <div class="hv-icon-grid" id="emptyActionGrid">
               <button class="hv-icon-tile hv-facet-field" id="btnEmptyOpen" type="button">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="var(--ico-sky)" fill-opacity="0.24" stroke="var(--ico-sky)"/></svg>
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="var(--ico-sky)" fill-opacity="0.24" stroke="var(--ico-sky)"/><path d="M8 13h8" stroke="var(--ico-cyan)"/></svg>
                 <span class="hv-icon-label-slot"><span class="hv-icon-label" data-i18n="btn_open_arch">Open Archive</span></span>
               </button>
-              <button class="hv-icon-tile hv-facet-field" id="btnEmptyPack" type="button">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="var(--ico-violet)" fill-opacity="0.26" stroke="var(--ico-violet)"/></svg>
-                <span class="hv-icon-label-slot"><span class="hv-icon-label" data-i18n="btn_create_new">Create Archive</span></span>
+              <button class="hv-icon-tile hv-facet-field" id="btnEmptyExtract" type="button">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" fill="var(--ico-emerald)" fill-opacity="0.20" stroke="var(--ico-emerald)"/><polyline points="7 10 12 15 17 10" stroke="var(--ico-teal)"/><line x1="12" y1="15" x2="12" y2="3" stroke="var(--ico-cyan)"/></svg>
+                <span class="hv-icon-label-slot"><span class="hv-icon-label" data-i18n="btn_extract_archive">Extract Archive</span></span>
               </button>
               <button class="hv-icon-tile hv-facet-field" id="btnEmptyFormats" type="button">
                 <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5" fill="var(--ico-emerald)" fill-opacity="0.24" stroke="var(--ico-emerald)"/><rect x="14" y="3" width="7" height="7" rx="1.5" fill="var(--ico-cyan)" fill-opacity="0.24" stroke="var(--ico-cyan)"/><rect x="3" y="14" width="7" height="7" rx="1.5" fill="var(--ico-amber)" fill-opacity="0.24" stroke="var(--ico-amber)"/><rect x="14" y="14" width="7" height="7" rx="1.5" fill="var(--ico-pink)" fill-opacity="0.24" stroke="var(--ico-pink)"/></svg>
                 <span class="hv-icon-label-slot"><span class="hv-icon-label" data-i18n="btn_formats_matrix">Formats (160+)</span></span>
-              </button>
-              <button class="hv-icon-tile hv-facet-field" id="btnEmptyBench" type="button">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4" stroke="var(--ico-lime)" stroke-width="2.2"/><path d="M3.34 19a10 10 0 1 1 17.32 0" fill="var(--ico-teal)" fill-opacity="0.20" stroke="var(--ico-teal)"/></svg>
-                <span class="hv-icon-label-slot"><span class="hv-icon-label" data-i18n="nav_bench">Speed Benchmark</span></span>
               </button>
             </div>
             <div class="format-chips" id="recentChips"></div>
@@ -199,13 +211,13 @@
                 <table class="storm-table">
                   <thead>
                     <tr>
-                      <th data-sort="name" data-i18n="col_name">NAME</th>
-                      <th data-sort="size" data-i18n="col_size">SIZE</th>
-                      <th data-sort="packed" data-i18n="col_packed">PACKED</th>
-                      <th data-sort="ratio" data-i18n="col_ratio">RATIO</th>
-                      <th data-sort="method" data-i18n="col_method">METHOD</th>
-                      <th data-sort="modified" data-i18n="col_mod">MODIFIED</th>
-                      <th data-sort="crc32" data-i18n="col_crc">CRC32</th>
+                      <th scope="col" data-sort="name" data-i18n="col_name">NAME</th>
+                      <th scope="col" data-sort="size" data-i18n="col_size">SIZE</th>
+                      <th scope="col" data-sort="packed" data-i18n="col_packed">PACKED</th>
+                      <th scope="col" data-sort="ratio" data-i18n="col_ratio">RATIO</th>
+                      <th scope="col" data-sort="method" data-i18n="col_method">METHOD</th>
+                      <th scope="col" data-sort="modified" data-i18n="col_mod">MODIFIED</th>
+                      <th scope="col" data-sort="crc32" data-i18n="col_crc">CRC32</th>
                     </tr>
                   </thead>
                   <tbody id="expTableBody"></tbody>
@@ -256,7 +268,7 @@
                 </div>
                 <div class="table-wrap" style="flex:1;">
                   <table class="storm-table">
-                    <thead><tr><th data-i18n="col_name">NAME</th><th data-i18n="col_size">SIZE</th><th data-i18n="col_mod">MODIFIED</th></tr></thead>
+                    <thead><tr><th scope="col" data-i18n="col_name">NAME</th><th scope="col" data-i18n="col_size">SIZE</th><th scope="col" data-i18n="col_mod">MODIFIED</th></tr></thead>
                     <tbody id="fsTableBody"></tbody>
                   </table>
                 </div>
@@ -323,15 +335,15 @@
 
               <div class="pack-section">
                 <div class="pack-section-title" data-i18n="pack_sec_options">Packing Options</div>
-                <div class="pack-opts-grid">
-                  <label class="storm-check"><input type="checkbox" id="chkAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store_short">Smart Auto-Store</span></label>
-                  <label class="storm-check"><input type="checkbox" id="chkAes256" checked /><span class="box"></span><span data-i18n="opt_aes256">AES-256</span></label>
-                  <label class="storm-check"><input type="checkbox" id="chkSolid" /><span class="box"></span><span data-i18n="opt_solid">Solid (7z)</span></label>
-                  <label class="storm-check"><input type="checkbox" id="chkEncHdr" /><span class="box"></span><span data-i18n="opt_enc_hdr">Encrypt filenames</span></label>
-                  <label class="storm-check"><input type="checkbox" id="chkVerifyAfter" /><span class="box"></span><span data-i18n="opt_verify_pack">Verify after pack</span></label>
-                  <label class="storm-check"><input type="checkbox" id="chkSeparate" /><span class="box"></span><span data-i18n="opt_separate">Separate archives</span></label>
-                  <label class="storm-check"><input type="checkbox" id="chkSfx" /><span class="box"></span><span data-i18n="opt_sfx">Create SFX (.exe)</span></label>
-                  <label class="storm-check"><input type="checkbox" id="chkDelSrc" /><span class="box"></span><span data-i18n="opt_del_src">Delete sources</span></label>
+                <div class="hv-switch-grid">
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_auto_store_short">Smart Auto-Store</span><input type="checkbox" class="hv-switch" role="switch" id="chkAutoStore" checked /></label>
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_aes256">AES-256</span><input type="checkbox" class="hv-switch" role="switch" id="chkAes256" checked /></label>
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_solid">Solid (7z)</span><input type="checkbox" class="hv-switch" role="switch" id="chkSolid" /></label>
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_enc_hdr">Encrypt filenames</span><input type="checkbox" class="hv-switch" role="switch" id="chkEncHdr" /></label>
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_verify_pack">Verify after pack</span><input type="checkbox" class="hv-switch" role="switch" id="chkVerifyAfter" /></label>
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_separate">Separate archives</span><input type="checkbox" class="hv-switch" role="switch" id="chkSeparate" /></label>
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_sfx">Create SFX (.exe)</span><input type="checkbox" class="hv-switch" role="switch" id="chkSfx" /></label>
+                  <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_del_src">Delete sources</span><input type="checkbox" class="hv-switch" role="switch" id="chkDelSrc" /></label>
                 </div>
                 <button class="btn-3d primary full-width" id="btnStartPack" type="button" style="height:40px;font-size:13.5px;margin-top:8px;" data-i18n="btn_start_pack">Pack Archive Now</button>
               </div>
@@ -404,15 +416,15 @@
               <div class="view-sub" data-i18n="tools_sub">Single-pass SIMD hashes, ZIP recovery, volume splitting, and archive comparison</div>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:13px;overflow-y:auto;padding-right:12px;">
+          <div class="tools-grid-scroll">
             <div class="card" style="display:flex;flex-direction:column;gap:9px;">
               <strong data-i18n="hash_title">Multi-Hash Calculator</strong>
               <div style="display:flex;gap:6px;">
                 <input class="storm-input mono" id="hashFilePath" style="flex:1;" data-i18n-ph="ph_file_path" />
                 <button class="btn-3d sm" id="btnPickHash" type="button">...</button>
               </div>
-              <div style="display:flex;gap:6px;">
-                <input class="storm-input mono" id="hashVerifyVal" style="flex:1;" data-i18n-ph="ph_hash_verify" />
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input class="storm-input mono" id="hashVerifyVal" style="flex:1;min-width:140px;" data-i18n-ph="ph_hash_verify" />
                 <button class="btn-3d primary sm" id="btnCalcHash" type="button" data-i18n="btn_calc_hash">Compute</button>
                 <button class="btn-3d sm" id="btnCopyHash" type="button" data-i18n="btn_copy">Copy</button>
               </div>
@@ -439,20 +451,22 @@
               </div>
             </div>
 
-            <!-- Batch Multi-Archive Extractor -->
+            <!-- Batch Multi-Archive Extractor (Isolated Switch Cards - DEF-012) -->
             <div class="card" style="grid-column:1 / -1;display:flex;flex-direction:column;gap:9px;">
               <strong data-i18n="batch_ext_title">Batch Multi-Archive Extractor</strong>
               <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;">
-                <textarea class="storm-input mono" id="batchExtPaths" style="flex:1;min-width:260px;height:66px;padding:8px;" data-i18n-ph="ph_batch_ext_paths"></textarea>
+                <textarea class="storm-input mono" id="batchExtPaths" style="flex:1;min-width:220px;height:66px;padding:8px;" data-i18n-ph="ph_batch_ext_paths"></textarea>
                 <button class="btn-3d sm" id="btnPickBatchExt" type="button">...</button>
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                <input class="storm-input mono" id="batchExtOutDir" style="flex:1;min-width:220px;" data-i18n-ph="ph_out_dir" />
+                <input class="storm-input mono" id="batchExtOutDir" style="flex:1;min-width:200px;" data-i18n-ph="ph_out_dir" />
                 <button class="btn-3d sm" id="btnPickBatchExtOut" type="button">...</button>
-                <label class="storm-check"><input type="checkbox" id="chkBatchSmart" checked /><span class="box"></span><span data-i18n="btn_smart_extract">Smart Extract</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkBatchVault" checked /><span class="box"></span><span data-i18n="opt_auto_vault">Auto-Vault</span></label>
-                <label class="storm-check"><input type="checkbox" id="chkBatchDel" /><span class="box"></span><span data-i18n="opt_del_src">Delete after</span></label>
                 <button class="btn-3d emerald sm" id="btnStartBatchExt" type="button" data-i18n="btn_batch_ext_go">Extract All</button>
+              </div>
+              <div class="hv-switch-grid">
+                <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="btn_smart_extract">Smart Extract</span><input type="checkbox" class="hv-switch" role="switch" id="chkBatchSmart" checked /></label>
+                <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_auto_vault">Auto-Vault</span><input type="checkbox" class="hv-switch" role="switch" id="chkBatchVault" checked /></label>
+                <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_del_src">Delete after</span><input type="checkbox" class="hv-switch" role="switch" id="chkBatchDel" /></label>
               </div>
             </div>
 
@@ -460,11 +474,11 @@
             <div class="card" style="grid-column:1 / -1;display:flex;flex-direction:column;gap:9px;">
               <strong data-i18n="diff_title">Archive Compare (Diff)</strong>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <div style="display:flex;gap:6px;flex:1;min-width:220px;">
+                <div style="display:flex;gap:6px;flex:1;min-width:200px;">
                   <input class="storm-input mono" id="cmpPathA" style="flex:1;" data-i18n-ph="ph_arch_a" />
                   <button class="btn-3d sm" id="btnPickCmpA" type="button">...</button>
                 </div>
-                <div style="display:flex;gap:6px;flex:1;min-width:220px;">
+                <div style="display:flex;gap:6px;flex:1;min-width:200px;">
                   <input class="storm-input mono" id="cmpPathB" style="flex:1;" data-i18n-ph="ph_arch_b" />
                   <button class="btn-3d sm" id="btnPickCmpB" type="button">...</button>
                 </div>
@@ -475,10 +489,10 @@
                 <table class="storm-table">
                   <thead>
                     <tr>
-                      <th data-i18n="col_status">STATUS</th>
-                      <th data-i18n="col_name">NAME</th>
-                      <th data-i18n="col_size_a">SIZE A</th>
-                      <th data-i18n="col_size_b">SIZE B</th>
+                      <th scope="col" data-i18n="col_status">STATUS</th>
+                      <th scope="col" data-i18n="col_name">NAME</th>
+                      <th scope="col" data-i18n="col_size_a">SIZE A</th>
+                      <th scope="col" data-i18n="col_size_b">SIZE B</th>
                     </tr>
                   </thead>
                   <tbody id="cmpTableBody"></tbody>
@@ -508,14 +522,14 @@
             <table class="storm-table">
               <thead>
                 <tr>
-                  <th data-i18n="bcol_engine">ENGINE</th>
-                  <th data-i18n="col_format">FORMAT</th>
-                  <th data-i18n="bcol_profile">PROFILE</th>
-                  <th data-i18n="bcol_size">SIZE</th>
-                  <th data-i18n="col_ratio">RATIO</th>
-                  <th data-i18n="bcol_pack">PACK</th>
-                  <th data-i18n="bcol_unpack">UNPACK</th>
-                  <th data-i18n="bcol_ok">OK</th>
+                  <th scope="col" data-i18n="bcol_engine">ENGINE</th>
+                  <th scope="col" data-i18n="col_format">FORMAT</th>
+                  <th scope="col" data-i18n="bcol_profile">PROFILE</th>
+                  <th scope="col" data-i18n="bcol_size">SIZE</th>
+                  <th scope="col" data-i18n="col_ratio">RATIO</th>
+                  <th scope="col" data-i18n="bcol_pack">PACK</th>
+                  <th scope="col" data-i18n="bcol_unpack">UNPACK</th>
+                  <th scope="col" data-i18n="bcol_ok">OK</th>
                 </tr>
               </thead>
               <tbody id="benchTableBody"></tbody>
@@ -530,7 +544,27 @@
       </main>
     </div>
 
-    <!-- Canonical Unified 3-Zone Statusbar Footer (Law 58) -->
+    <!-- Mobile 390px Bottom Navigation Bar (DEF-011) -->
+    <nav class="mob-bottom-tabs" id="mobBottomTabs" data-i18n-aria="sec_main" aria-label="Workspace">
+      <button class="mob-tab-btn active" data-view="explorer" type="button" aria-current="page">
+        <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/><path d="M3 8l9 5 9-5" stroke="var(--ico-cyan)"/></svg>
+        <span data-i18n="nav_explorer">Explorer</span>
+      </button>
+      <button class="mob-tab-btn" data-view="pack" type="button">
+        <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="var(--ico-violet)" fill-opacity="0.26" stroke="var(--ico-violet)"/></svg>
+        <span data-i18n="nav_pack">Pack</span>
+      </button>
+      <button class="mob-tab-btn" data-view="tasks" type="button">
+        <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="var(--ico-emerald)"/></svg>
+        <span data-i18n="nav_tasks">Tasks</span>
+      </button>
+      <button class="mob-tab-btn" data-view="tools" type="button">
+        <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="var(--ico-rose)" fill-opacity="0.24" stroke="var(--ico-rose)"/><path d="m9 12 2 2 4-4" stroke="var(--ico-pink)"/></svg>
+        <span data-i18n="nav_tools">Tools</span>
+      </button>
+    </nav>
+
+    <!-- Canonical Unified 3-Zone Statusbar Footer (Single source of live telemetry - P1-116) -->
     <footer class="statusbar">
       <div class="status-zone left">
         <span class="status-dot" id="footDot"></span>
@@ -547,49 +581,41 @@
     </footer>
   </div>
 
-  <!-- Canonical Resizable Settings Modal (Laws 28, 51, 57, 59, 61) -->
+  <!-- Canonical Resizable Settings Modal (4 Consolidated Tabs: Appearance, System, Security, About) -->
   <div class="modal-backdrop hidden" id="settingsBackdrop">
-    <div class="modal-card modal-settings" role="dialog" aria-modal="true" id="settingsModal">
+    <div class="modal-card modal-settings" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" id="settingsModal">
       <div class="m-resize mrg-n" data-mdir="n"></div>
       <div class="m-resize mrg-s" data-mdir="s"></div>
       <div class="m-resize mrg-w" data-mdir="w"></div>
       <div class="m-resize mrg-e" data-mdir="e"></div>
       <div class="m-resize mrg-se" data-mdir="se"></div>
       <div class="modal-head">
-        <h3 class="modal-title-ico">
+        <h3 class="modal-title-ico" id="settingsTitle">
           <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" fill="var(--ico-violet)" fill-opacity="0.30" stroke="var(--ico-violet)"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="var(--ico-sky)"/></svg>
           <span data-i18n="settings_title">Settings</span>
         </h3>
       </div>
-      <div class="modal-tabs" id="settingsTabs">
-        <button class="modal-tab active" data-tab="appearance" type="button">
+      <div class="modal-tabs" id="settingsTabs" role="tablist">
+        <button class="modal-tab active" data-tab="appearance" type="button" role="tab" aria-selected="true" aria-controls="stab-appearance">
           <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".8" fill="var(--ico-amber)" stroke="var(--ico-amber)"/><circle cx="17.5" cy="10.5" r=".8" fill="var(--ico-sky)" stroke="var(--ico-sky)"/><circle cx="8.5" cy="7.5" r=".8" fill="var(--ico-rose)" stroke="var(--ico-rose)"/><circle cx="6.5" cy="12.5" r=".8" fill="var(--ico-emerald)" stroke="var(--ico-emerald)"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" fill="var(--ico-pink)" fill-opacity="0.18" stroke="var(--ico-pink)"/></svg>
           <span data-i18n="tab_appearance">Appearance</span>
         </button>
-        <button class="modal-tab" data-tab="system" type="button">
+        <button class="modal-tab" data-tab="system" type="button" role="tab" aria-selected="false" aria-controls="stab-system">
           <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="21" y1="4" x2="14" y2="4" stroke="var(--ico-sky)"/><line x1="10" y1="4" x2="3" y2="4" stroke="var(--ico-sky)"/><line x1="21" y1="12" x2="12" y2="12" stroke="var(--ico-amber)"/><line x1="8" y1="12" x2="3" y2="12" stroke="var(--ico-amber)"/><line x1="21" y1="20" x2="16" y2="20" stroke="var(--ico-emerald)"/><line x1="12" y1="20" x2="3" y2="20" stroke="var(--ico-emerald)"/><line x1="14" y1="2" x2="14" y2="6" stroke="var(--ico-cyan)"/><line x1="8" y1="10" x2="8" y2="14" stroke="var(--ico-orange)"/><line x1="16" y1="18" x2="16" y2="22" stroke="var(--ico-teal)"/></svg>
           <span data-i18n="tab_system">System</span>
         </button>
-        <button class="modal-tab" data-tab="shell" type="button">
-          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-amber)" fill-opacity="0.22" stroke="var(--ico-amber)"/><path d="M9 14h6" stroke="var(--ico-cyan)"/></svg>
-          <span data-i18n="tab_shell">System Integration</span>
-        </button>
-        <button class="modal-tab" data-tab="security" type="button">
+        <button class="modal-tab" data-tab="security" type="button" role="tab" aria-selected="false" aria-controls="stab-security">
           <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" fill="var(--ico-rose)" fill-opacity="0.22" stroke="var(--ico-rose)"/><path d="M7 11V7a5 5 0 0 1 10 0v4" stroke="var(--ico-amber)"/></svg>
           <span data-i18n="tab_security">Security and Vault</span>
         </button>
-        <button class="modal-tab" data-tab="backup" type="button">
-          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke="var(--ico-emerald)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" fill="var(--ico-teal)" fill-opacity="0.20"/><ellipse cx="12" cy="5" rx="9" ry="3" fill="var(--ico-emerald)" fill-opacity="0.30"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" stroke="var(--ico-cyan)"/></svg>
-          <span data-i18n="tab_backup">Backup</span>
-        </button>
-        <button class="modal-tab" data-tab="about" type="button">
+        <button class="modal-tab" data-tab="about" type="button" role="tab" aria-selected="false" aria-controls="stab-about">
           <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke="var(--ico-sky)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" fill="var(--ico-sky)" fill-opacity="0.22"/><line x1="12" y1="16" x2="12" y2="12" stroke="var(--ico-indigo)" stroke-width="2.4"/><circle cx="12" cy="8" r="1.2" fill="var(--ico-cyan)" stroke="none"/></svg>
           <span data-i18n="tab_about">About</span>
         </button>
       </div>
       <div class="modal-body">
-        <!-- 1. Canonical Appearance Tab (Laws 57, 59, 61 + Live Dynamic Hover Preview) -->
-        <div class="stab-pane" id="stab-appearance">
+        <!-- 1. Canonical Appearance Tab (STORM HYPERION 2026: 13 Themes, 13 Accents, 5 Structures, 5 Icon Packs, 4 Views, 11 Fonts) -->
+        <div class="stab-pane" id="stab-appearance" role="tabpanel">
           <div class="settings-section-card">
             <div class="settings-grid">
               <div class="form-row">
@@ -625,9 +651,9 @@
                 <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" fill="var(--ico-indigo)" fill-opacity="0.24" stroke="var(--ico-indigo)"/><line x1="8" y1="21" x2="16" y2="21" stroke="var(--ico-cyan)"/><line x1="12" y1="17" x2="12" y2="21" stroke="var(--ico-cyan)"/></svg>
                 <span data-i18n="ui_preview_title">Interface Preview</span>
               </span>
-              <span class="preview-state-badge" id="previewStateBadge">MIDNIGHT - #8B5CF6 - Century Gothic</span>
+              <span class="preview-state-badge" id="previewStateBadge">STORM DAY - #8B5CF6 - Century Gothic</span>
             </div>
-            <div class="appearance-preview-card" id="appearancePreview" data-preview-theme="midnight">
+            <div class="appearance-preview-card" id="appearancePreview" data-preview-theme="day">
               <div class="ap-titlebar">
                 <div class="ap-tb-left">
                   <span class="ap-logo-dot"></span>
@@ -668,7 +694,7 @@
                 <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" fill="var(--ico-amber)" fill-opacity="0.28" stroke="var(--ico-amber)"/><path d="M19 3v4" stroke="var(--ico-violet)"/><path d="M21 5h-4" stroke="var(--ico-sky)"/></svg>
                 <span data-i18n="lbl_theme">Theme</span>
               </label>
-              <div class="theme-chips" id="themeChips"></div>
+              <div class="theme-chips hyp-grid-themes" id="themeChips" data-option-group="themes"></div>
             </div>
           </div>
 
@@ -682,19 +708,47 @@
             </div>
             <div class="form-row">
               <label class="form-label">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="18" rx="1.5" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="var(--ico-violet)" fill-opacity="0.22" stroke="var(--ico-violet)"/><rect x="13" y="13" width="8" height="8" rx="1.5" fill="var(--ico-emerald)" fill-opacity="0.22" stroke="var(--ico-emerald)"/></svg>
+                <span data-i18n="lbl_structure">Navigation Structure</span>
+              </label>
+              <div class="hyp-grid-5" id="structGrid" data-option-group="structures"></div>
+            </div>
+            <div class="form-row">
+              <label class="form-label">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15 8.5 22 9.3 17 14 18.4 21 12 17.6 5.6 21 7 14 2 9.3 9 8.5 12 2" fill="var(--ico-amber)" fill-opacity="0.26" stroke="var(--ico-amber)"/><circle cx="12" cy="12" r="2.2" fill="var(--ico-cyan)" stroke="none"/></svg>
+                <span data-i18n="lbl_icon_pack">Icon Pack</span>
+              </label>
+              <div class="hyp-grid-5" id="iconPackGrid" data-option-group="icon-packs"></div>
+            </div>
+            <div class="form-row">
+              <label class="form-label">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5" fill="var(--ico-teal)" fill-opacity="0.24" stroke="var(--ico-teal)"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="var(--ico-sky)" fill-opacity="0.24" stroke="var(--ico-sky)"/><rect x="3" y="13" width="18" height="8" rx="1.5" fill="var(--ico-indigo)" fill-opacity="0.22" stroke="var(--ico-indigo)"/></svg>
+                <span data-i18n="lbl_layout_view">Layout View</span>
+              </label>
+              <div class="hyp-grid-4" id="layoutViewGrid" data-option-group="layout-views"></div>
+            </div>
+            <div class="form-row">
+              <label class="form-label">
                 <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7" stroke="var(--ico-orange)"/><line x1="9" y1="20" x2="15" y2="20" stroke="var(--ico-rose)"/><line x1="12" y1="4" x2="12" y2="20" stroke="var(--ico-amber)"/></svg>
                 <span data-i18n="lbl_font">Font</span>
               </label>
-              <div class="font-pills" id="fontPills"></div>
+              <div class="font-pills hyp-grid-fonts" id="fontPills" data-option-group="fonts"></div>
             </div>
-            <div class="form-row" style="margin-top:6px;">
-              <label class="storm-check"><input type="checkbox" id="chkSyncEcoProfile" checked /><span class="box"></span><span class="hv-field-label" data-i18n="opt_sync_eco_profile">Sync appearance with STORM Ecosystem (ecosystem_profile.json)</span></label>
+            <div class="hv-switch-grid" style="margin-top:6px;">
+              <label class="hv-switch-card">
+                <span class="hv-switch-label" data-i18n="opt_icon_only_mode">Icon-Only Navigation</span>
+                <input type="checkbox" class="hv-switch" role="switch" id="chkIconOnlyMode" />
+              </label>
+              <label class="hv-switch-card">
+                <span class="hv-switch-label" data-i18n="opt_sync_eco_profile">Sync appearance with STORM Ecosystem (ecosystem_profile.json)</span>
+                <input type="checkbox" class="hv-switch" role="switch" id="chkSyncEcoProfile" checked />
+              </label>
             </div>
           </div>
         </div>
 
-        <!-- 2. System (Law 61: Common STORM block + App-Unique Engine block) -->
-        <div class="stab-pane hidden" id="stab-system">
+        <!-- 2. Consolidated System Tab (System + Shell Integration + Backup & Diagnostics) -->
+        <div class="stab-pane hidden" id="stab-system" role="tabpanel">
           <div class="settings-section-card">
             <div class="settings-section-head">
               <span class="settings-section-title">
@@ -702,17 +756,13 @@
                 <span data-i18n="sys_common_title">Common System Settings</span>
               </span>
             </div>
-            <div style="display:flex;flex-direction:column;gap:9px;">
-              <label class="storm-check"><input type="checkbox" id="chkCloseToTray" checked /><span class="box"></span><span data-i18n="opt_tray">Minimize to system tray on close</span></label>
-              <label class="storm-check"><input type="checkbox" id="chkAutoCheckUpdates" checked /><span class="box"></span><span data-i18n="opt_auto_updates">Automatically check for updates</span></label>
+            <div class="hv-switch-grid">
+              <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_tray">Minimize to system tray on close</span><input type="checkbox" class="hv-switch" role="switch" id="chkCloseToTray" checked /></label>
+              <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_auto_updates">Automatically check for updates</span><input type="checkbox" class="hv-switch" role="switch" id="chkAutoCheckUpdates" checked /></label>
             </div>
             <div class="sys-btn-row">
-              <button class="btn-3d primary sm" id="btnSetCheckUpd" type="button">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-                <span data-i18n="btn_check_upd">Check Updates</span>
-              </button>
               <button class="btn-3d sm" id="btnOpenDataDir" type="button">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-amber)" fill-opacity="0.26" stroke="var(--ico-amber)"/></svg>
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-amber)" fill-opacity="0.26" stroke="var(--ico-amber)"/><path d="M9 13h6" stroke="var(--ico-cyan)"/></svg>
                 <span data-i18n="btn_open_data_dir">Open Data Folder</span>
               </button>
             </div>
@@ -722,7 +772,7 @@
           <div class="settings-section-card">
             <div class="settings-section-head">
               <span class="settings-section-title">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="var(--ico-cyan)"/></svg>
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" stroke="var(--ico-cyan)"/><circle cx="15" cy="21" r="1.4" fill="var(--ico-emerald)" stroke="none"/></svg>
                 <span data-i18n="sys_engine_title">Engine and Speed</span>
               </span>
             </div>
@@ -748,28 +798,25 @@
               <label><span data-i18n="lbl_max_jobs">Max Concurrent Jobs</span>: <strong class="mono" id="maxJobsLbl">2</strong></label>
               <input type="range" class="storm-range" id="rngMaxJobs" min="1" max="8" value="2" />
             </div>
-            <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
-              <label class="storm-check"><input type="checkbox" id="chkDefAutoStore" checked /><span class="box"></span><span data-i18n="opt_auto_store">Smart Auto-Store</span></label>
-              <label class="storm-check"><input type="checkbox" id="chkDefSmartExt" checked /><span class="box"></span><span data-i18n="opt_smart_ext">Smart Extract</span></label>
-              <label class="storm-check"><input type="checkbox" id="chkDefVerify" checked /><span class="box"></span><span data-i18n="opt_verify">Hardware CRC32 verification</span></label>
+            <div class="hv-switch-grid" style="margin-top:4px;">
+              <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_auto_store">Smart Auto-Store</span><input type="checkbox" class="hv-switch" role="switch" id="chkDefAutoStore" checked /></label>
+              <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_smart_ext">Smart Extract</span><input type="checkbox" class="hv-switch" role="switch" id="chkDefSmartExt" checked /></label>
+              <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_verify">Hardware CRC32 verification</span><input type="checkbox" class="hv-switch" role="switch" id="chkDefVerify" checked /></label>
             </div>
           </div>
-        </div>
 
-        <!-- 3. System Integration & 160+ Associations -->
-        <div class="stab-pane hidden" id="stab-shell">
           <div class="settings-section-card">
             <div class="settings-section-head">
               <span class="settings-section-title">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/></svg>
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" fill="var(--ico-sky)" fill-opacity="0.22" stroke="var(--ico-sky)"/><path d="M9 14h6" stroke="var(--ico-amber)"/></svg>
                 <span data-i18n="shell_ctx_title">Windows Explorer Shell</span>
               </span>
             </div>
-            <label class="storm-check"><input type="checkbox" id="chkCtxMenu" /><span class="box"></span><span data-i18n="opt_ctx_menu">Enable Explorer context menu</span></label>
+            <div class="hv-switch-grid">
+              <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_ctx_menu">Enable Explorer context menu</span><input type="checkbox" class="hv-switch" role="switch" id="chkCtxMenu" /></label>
+            </div>
             <div style="font-size:12px;color:var(--muted);" data-i18n="ctx_desc"></div>
-          </div>
-          <div class="settings-section-card">
-            <div class="settings-section-head">
+            <div class="settings-section-head" style="margin-top:6px;">
               <span class="settings-section-title">
                 <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2" fill="var(--ico-violet)" fill-opacity="0.28" stroke="var(--ico-violet)"/><polyline points="2 12 12 17 22 12" stroke="var(--ico-cyan)"/><polyline points="2 17 12 22 22 17" stroke="var(--ico-emerald)"/></svg>
                 <span data-i18n="assoc_title">Archive Format Associations</span>
@@ -785,10 +832,34 @@
             </div>
             <div class="assoc-grid" id="assocGrid"></div>
           </div>
+
+          <div class="settings-section-card">
+            <div class="settings-section-head">
+              <span class="settings-section-title">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="var(--ico-emerald)" fill-opacity="0.22" stroke="var(--ico-emerald)"/><path d="m9 12 2 2 4-4" stroke="var(--ico-cyan)" stroke-width="2.2"/></svg>
+                <span data-i18n="backup_common_title">Backup and Restore</span>
+              </span>
+            </div>
+            <div class="sys-btn-row">
+              <button class="btn-3d primary sm" id="btnExportBackup" type="button">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="var(--ico-cyan)"/><polyline points="17 8 12 3 7 8" stroke="var(--ico-amber)"/><line x1="12" y1="3" x2="12" y2="15" stroke="var(--ico-sky)"/></svg>
+                <span data-i18n="btn_export_backup">Export Backup (JSON)</span>
+              </button>
+              <button class="btn-3d emerald sm" id="btnImportBackup" type="button">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="var(--ico-lime)"/><polyline points="7 10 12 15 17 10" stroke="var(--ico-cyan)"/><line x1="12" y1="15" x2="12" y2="3" stroke="var(--ico-amber)"/></svg>
+                <span data-i18n="btn_import_backup">Import Backup (JSON)</span>
+              </button>
+              <button class="btn-3d sm" id="btnExportDiag" type="button">
+                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="var(--ico-violet)" fill-opacity="0.20" stroke="var(--ico-violet)"/><polyline points="14 2 14 8 20 8" stroke="var(--ico-sky)"/><line x1="12" y1="18" x2="12" y2="12" stroke="var(--ico-emerald)"/><line x1="9" y1="15" x2="15" y2="15" stroke="var(--ico-emerald)"/></svg>
+                <span data-i18n="btn_export_diag">Diagnostics (ZIP)</span>
+              </button>
+            </div>
+            <p class="modal-text" data-i18n="backup_desc">Exports and imports application preferences, engine profiles, format associations, and vault label metadata. DPAPI-encrypted password secrets are excluded from backup files for security.</p>
+          </div>
         </div>
 
-        <!-- 4. Security & DPAPI Vault -->
-        <div class="stab-pane hidden" id="stab-security">
+        <!-- 3. Security & DPAPI Vault -->
+        <div class="stab-pane hidden" id="stab-security" role="tabpanel">
           <div class="settings-section-card">
             <div class="settings-section-head">
               <span class="settings-section-title">
@@ -802,9 +873,11 @@
                 <input class="storm-input" id="vaultPass" type="password" style="flex:1;min-width:160px;" data-i18n-ph="ph_vault_pass" />
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <input class="storm-input mono" id="vaultSites" style="flex:1;min-width:220px;" data-i18n-ph="ph_vault_sites" />
-                <label class="storm-check"><input type="checkbox" id="chkVaultAutoApply" checked /><span class="box"></span><span data-i18n="opt_vault_auto_apply">Auto-try on encrypted archives</span></label>
+                <input class="storm-input mono" id="vaultSites" style="flex:1;min-width:200px;" data-i18n-ph="ph_vault_sites" />
                 <button class="btn-3d primary sm" id="btnVaultAdd" type="button" data-i18n="btn_save">Save</button>
+              </div>
+              <div class="hv-switch-grid">
+                <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_vault_auto_apply">Auto-try on encrypted archives</span><input type="checkbox" class="hv-switch" role="switch" id="chkVaultAutoApply" checked /></label>
               </div>
             </div>
             <div id="vaultList" class="vault-list"></div>
@@ -816,56 +889,23 @@
                 <span data-i18n="sec_aes_title">Encryption Policy</span>
               </span>
             </div>
-            <label class="storm-check"><input type="checkbox" id="chkDefAes" checked /><span class="box"></span><span data-i18n="opt_aes256_def">AES-256 default</span></label>
+            <div class="hv-switch-grid">
+              <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_aes256_def">AES-256 default</span><input type="checkbox" class="hv-switch" role="switch" id="chkDefAes" checked /></label>
+            </div>
           </div>
         </div>
 
-        <!-- 5. Canonical Backup Tab (Law 61) -->
-        <div class="stab-pane hidden" id="stab-backup">
-          <div class="settings-section-card">
-            <div class="settings-section-head">
-              <span class="settings-section-title">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="var(--ico-emerald)" fill-opacity="0.22" stroke="var(--ico-emerald)"/><path d="m9 12 2 2 4-4" stroke="var(--ico-cyan)" stroke-width="2.2"/></svg>
-                <span data-i18n="backup_common_title">Backup and Restore</span>
-              </span>
-            </div>
-            <div class="sys-btn-row">
-              <button class="btn-3d primary sm" id="btnExportBackup" type="button">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                <span data-i18n="btn_export_backup">Export Backup (JSON)</span>
-              </button>
-              <button class="btn-3d emerald sm" id="btnImportBackup" type="button">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span data-i18n="btn_import_backup">Import Backup (JSON)</span>
-              </button>
-              <button class="btn-3d sm" id="btnExportDiag" type="button">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
-                <span data-i18n="btn_export_diag">Diagnostics (ZIP)</span>
-              </button>
-            </div>
-          </div>
-          <div class="settings-section-card">
-            <div class="settings-section-head">
-              <span class="settings-section-title">
-                <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2" fill="var(--ico-sky)" fill-opacity="0.28" stroke="var(--ico-sky)"/><polyline points="2 12 12 17 22 12" stroke="var(--ico-violet)"/><polyline points="2 17 12 22 22 17" stroke="var(--ico-pink)"/></svg>
-                <span data-i18n="backup_app_title">STORM ARCHIVATOR Data</span>
-              </span>
-            </div>
-            <p class="modal-text" data-i18n="backup_desc">Exports and imports application preferences, engine profiles, format associations, and vault label metadata. DPAPI-encrypted password secrets are excluded from backup files for security.</p>
-          </div>
-        </div>
-
-        <!-- 6. Canonical About Tab (Laws 57, 59, 61) -->
-        <div class="stab-pane hidden" id="stab-about">
+        <!-- 4. Canonical About Tab (Single Check Updates trigger, System & Engine summary) -->
+        <div class="stab-pane hidden" id="stab-about" role="tabpanel">
           <div class="about-header">
             <img class="about-icon" src="/icon.png" alt="STORM ARCHIVATOR" width="64" height="64" />
             <div class="about-header-copy">
               <div class="about-title"><span class="brand-storm">STORM</span> ARCHIVATOR</div>
-              <div class="about-version-line tabular" id="aboutVersion">1.3.6</div>
+              <div class="about-version-line tabular" id="aboutVersion">1.4.0</div>
               <p class="about-desc" data-i18n="about_desc"></p>
               <div class="about-head-actions">
                 <button class="btn-3d primary sm" id="btnCheckUpdates" type="button">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+                  <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4" stroke="var(--ico-amber)"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke="var(--ico-cyan)"/></svg>
                   <span data-i18n="btn_check_upd">Check Updates</span>
                 </button>
                 <button class="btn-3d sm" id="btnLinkSgw" type="button">
@@ -893,7 +933,7 @@
             </strong>
             <div class="about-ack-line">7-Zip, WinRAR / UnRAR, PeaZip, FreeArc, Zstandard, libdeflate, zlib-rs, LZ4, Brotli</div>
             <div class="about-ack-line">Rust, tokio, axum, rayon, tao, wry, sevenz-rust2, blake3, memmap2 (THIRD_PARTY_NOTICES.txt)</div>
-            <div class="about-ack-line">STORM TORRENT, STORM READER, STORM LIMITS - STORM HYPER VELVET (STORM AURORA FLUID NEXT)</div>
+            <div class="about-ack-line">STORM TORRENT, STORM READER, STORM LIMITS - STORM HYPERION 2026</div>
           </div>
         </div>
       </div>
@@ -903,15 +943,64 @@
     </div>
   </div>
 
-  <!-- Canonical STORM Update Modal (100% Identical Across All STORM Apps - Laws 53 & 57) -->
+  <!-- Ctrl+K Smart Search Modal (P1-125) -->
+  <div class="modal-backdrop hidden" id="ctrlKBackdrop">
+    <div class="modal-card modal-sm" role="dialog" aria-modal="true" aria-labelledby="ctrlKTitle" style="width:min(560px, 94vw);">
+      <div class="modal-head">
+        <h3 class="modal-title-ico" id="ctrlKTitle">
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7" fill="var(--ico-sky)" fill-opacity="0.24" stroke="var(--ico-sky)"/><line x1="21" y1="21" x2="16.2" y2="16.2" stroke="var(--ico-cyan)" stroke-width="2.4"/></svg>
+          <span data-i18n="ctrlk_title">Smart Search</span>
+        </h3>
+        <span class="pill-tag mono">Ctrl+K</span>
+      </div>
+      <div class="modal-body" style="gap:8px;">
+        <input class="storm-input" id="ctrlKInput" data-i18n-ph="ctrlk_ph" placeholder="Search views, actions, settings, or archive entries..." />
+        <div class="hyp-cmd-list" id="ctrlKList" role="listbox" style="max-height:320px;"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-3d" id="btnCtrlKClose" type="button" data-i18n="btn_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Cheat-Sheet Modal (P1-125) -->
+  <div class="modal-backdrop hidden" id="hotkeysBackdrop">
+    <div class="modal-card modal-sm" role="dialog" aria-modal="true" aria-labelledby="hotkeysTitle" style="width:min(520px, 94vw);">
+      <div class="modal-head">
+        <h3 class="modal-title-ico" id="hotkeysTitle">
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2" fill="var(--ico-indigo)" fill-opacity="0.22" stroke="var(--ico-indigo)"/><line x1="6" y1="10" x2="9" y2="10" stroke="var(--ico-cyan)"/><line x1="11" y1="10" x2="18" y2="10" stroke="var(--ico-amber)"/><line x1="6" y1="14" x2="18" y2="14" stroke="var(--ico-emerald)"/></svg>
+          <span data-i18n="hotkeys_title">Keyboard Shortcuts</span>
+        </h3>
+        <span class="pill-tag mono">?</span>
+      </div>
+      <div class="modal-body">
+        <div class="table-wrap">
+          <table class="storm-table">
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="hk_col_key">KEY</th>
+                <th scope="col" data-i18n="hk_col_action">ACTION</th>
+              </tr>
+            </thead>
+            <tbody id="hotkeysTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-3d primary" id="btnHotkeysClose" type="button" data-i18n="btn_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Canonical STORM Update Modal -->
   <div class="modal-backdrop hidden" id="updateBackdrop">
-    <div class="modal-card storm-upd-modal" role="dialog" aria-modal="true">
+    <div class="modal-card storm-upd-modal" role="dialog" aria-modal="true" aria-labelledby="updModalTitle">
       <div class="storm-upd-head">
         <div class="storm-upd-icon-box">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5" stroke="var(--ico-cyan)"/><polyline points="5 12 12 5 19 12" stroke="var(--ico-amber)"/></svg>
         </div>
         <div class="storm-upd-title-col">
-          <h3 data-i18n="upd_title">Update Available</h3>
+          <h3 id="updModalTitle" data-i18n="upd_title">Update Available</h3>
           <span class="storm-upd-sub">STORM ARCHIVATOR</span>
         </div>
       </div>
@@ -919,10 +1008,10 @@
         <div class="storm-upd-ver-card">
           <div class="storm-upd-ver-col">
             <span class="storm-upd-kicker" data-i18n="upd_current">CURRENT</span>
-            <strong class="storm-upd-ver tabular" id="updCurVer">1.3.6</strong>
+            <strong class="storm-upd-ver tabular" id="updCurVer">1.4.0</strong>
           </div>
           <div class="storm-upd-arrow">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12" stroke="var(--ico-sky)"/><polyline points="12 5 19 12 12 19" stroke="var(--ico-violet)"/></svg>
           </div>
           <div class="storm-upd-ver-col right">
             <span class="storm-upd-kicker" data-i18n="upd_new">NEW</span>
@@ -951,9 +1040,9 @@
 
   <!-- Formats Matrix Modal (160+ extensions) -->
   <div class="modal-backdrop hidden" id="formatsBackdrop">
-    <div class="modal-card" role="dialog" aria-modal="true" style="width:860px;height:600px;">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="formatsModalTitle" style="width:860px;height:600px;">
       <div class="modal-head">
-        <h3 data-i18n="formats_modal_title">Supported Formats Matrix</h3>
+        <h3 id="formatsModalTitle" data-i18n="formats_modal_title">Supported Formats Matrix</h3>
         <input class="storm-input" id="fmtMatrixSearch" style="width:220px;height:32px;" data-i18n-ph="ph_filter" />
       </div>
       <div class="modal-body">
@@ -967,9 +1056,9 @@
 
   <!-- Archive Space & Duplicate Analyzer Modal -->
   <div class="modal-backdrop hidden" id="analyzeBackdrop">
-    <div class="modal-card" role="dialog" aria-modal="true" style="width:820px;height:600px;">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="analyzeModalTitle" style="width:820px;height:600px;">
       <div class="modal-head">
-        <h3 data-i18n="analyze_title">Archive Space and Duplicate Analyzer</h3>
+        <h3 id="analyzeModalTitle" data-i18n="analyze_title">Archive Space and Duplicate Analyzer</h3>
       </div>
       <div class="modal-body" id="analyzeBody"></div>
       <div class="modal-foot">
@@ -980,8 +1069,8 @@
 
   <!-- Comment Editor Modal -->
   <div class="modal-backdrop hidden" id="commentBackdrop">
-    <div class="modal-card" role="dialog" aria-modal="true" style="width:520px;">
-      <div class="modal-head"><h3 data-i18n="comment_title">Archive Comment</h3></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="commentModalTitle" style="width:520px;">
+      <div class="modal-head"><h3 id="commentModalTitle" data-i18n="comment_title">Archive Comment</h3></div>
       <div class="modal-body">
         <textarea class="storm-input mono" id="commentText" style="height:140px;padding:10px;resize:vertical;"></textarea>
       </div>
@@ -994,8 +1083,8 @@
 
   <!-- Rename Entry Modal -->
   <div class="modal-backdrop hidden" id="renameBackdrop">
-    <div class="modal-card" role="dialog" aria-modal="true" style="width:480px;">
-      <div class="modal-head"><h3 data-i18n="rename_title">Rename Archive Entry</h3></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="renameModalTitle" style="width:480px;">
+      <div class="modal-head"><h3 id="renameModalTitle" data-i18n="rename_title">Rename Archive Entry</h3></div>
       <div class="modal-body">
         <input class="storm-input mono" id="renameInput" />
       </div>
@@ -1008,26 +1097,26 @@
 
   <!-- Search Inside Archive Modal -->
   <div class="modal-backdrop hidden" id="searchBackdrop">
-    <div class="modal-card" role="dialog" aria-modal="true" style="width:760px;height:560px;">
-      <div class="modal-head"><h3 data-i18n="search_arch_title">Search Inside Archive</h3></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="searchModalTitle" style="width:760px;height:560px;">
+      <div class="modal-head"><h3 id="searchModalTitle" data-i18n="search_arch_title">Search Inside Archive</h3></div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <input class="storm-input" id="archSrchQuery" style="flex:1;min-width:200px;" data-i18n-ph="ph_search_query" />
           <input class="storm-input mono" id="archSrchExt" style="width:90px;" data-i18n-ph="ph_ext_filter" />
           <button class="btn-3d primary sm" id="btnRunArchSearch" type="button" data-i18n="btn_search_arch">Search</button>
         </div>
-        <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
-          <label class="storm-check"><input type="checkbox" id="chkSrchContent" checked /><span class="box"></span><span data-i18n="opt_search_content">Full-text content</span></label>
-          <label class="storm-check"><input type="checkbox" id="chkSrchCase" /><span class="box"></span><span data-i18n="opt_case_sens">Case sensitive</span></label>
-          <span class="mono" id="archSrchMeta" style="font-size:11.5px;color:var(--muted);"></span>
+        <div class="hv-switch-grid">
+          <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_search_content">Full-text content</span><input type="checkbox" class="hv-switch" role="switch" id="chkSrchContent" checked /></label>
+          <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_case_sens">Case sensitive</span><input type="checkbox" class="hv-switch" role="switch" id="chkSrchCase" /></label>
         </div>
+        <span class="mono" id="archSrchMeta" style="font-size:11.5px;color:var(--muted);"></span>
         <div class="table-wrap" style="flex:1;min-height:0;">
           <table class="storm-table">
             <thead>
               <tr>
-                <th data-i18n="col_match">TYPE</th>
-                <th data-i18n="col_name">NAME</th>
-                <th data-i18n="col_snippet">MATCH</th>
+                <th scope="col" data-i18n="col_match">TYPE</th>
+                <th scope="col" data-i18n="col_name">NAME</th>
+                <th scope="col" data-i18n="col_snippet">MATCH</th>
               </tr>
             </thead>
             <tbody id="archSrchBody"></tbody>
@@ -1042,8 +1131,8 @@
 
   <!-- Export File List Modal -->
   <div class="modal-backdrop hidden" id="exportBackdrop">
-    <div class="modal-card" role="dialog" aria-modal="true" style="width:420px;">
-      <div class="modal-head"><h3 data-i18n="export_list_title">Export File List</h3></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle" style="width:420px;">
+      <div class="modal-head"><h3 id="exportModalTitle" data-i18n="export_list_title">Export File List</h3></div>
       <div class="modal-body" style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
         <button class="btn-3d primary" id="btnExpCsv" type="button">CSV</button>
         <button class="btn-3d primary" id="btnExpJson" type="button">JSON</button>
@@ -1057,7 +1146,7 @@
 
   <!-- Quick Save / Edit Key Vault Modal -->
   <div class="modal-backdrop hidden" id="saveKeyModal">
-    <div class="modal-card modal-sm" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm" role="dialog" aria-modal="true" aria-labelledby="saveKeyTitle">
       <div class="modal-head">
         <h3 id="saveKeyTitle" data-i18n="vault_save_title">Save Archive Key to Vault</h3>
       </div>
@@ -1075,7 +1164,9 @@
           <label class="form-label" data-i18n="vault_sites_lbl">Bound sites (auto-match)</label>
           <input class="storm-input mono" id="saveKeySites" data-i18n-ph="ph_vault_sites" />
         </div>
-        <label class="storm-check"><input type="checkbox" id="saveKeyAuto" checked /><span class="box"></span><span data-i18n="opt_vault_auto_apply">Auto-try on encrypted archives</span></label>
+        <div class="hv-switch-grid">
+          <label class="hv-switch-card"><span class="hv-switch-label" data-i18n="opt_vault_auto_apply">Auto-try on encrypted archives</span><input type="checkbox" class="hv-switch" role="switch" id="saveKeyAuto" checked /></label>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn-3d" id="btnSaveKeyCancel" type="button" data-i18n="btn_cancel">Cancel</button>
@@ -1086,7 +1177,7 @@
 
   <!-- Zero-Disk Pure-RAM Archive Viewer & Media Studio Modal -->
   <div class="modal-backdrop hidden" id="viewerBackdrop">
-    <div class="modal-card viewer-modal-card" role="dialog" aria-modal="true">
+    <div class="modal-card viewer-modal-card" role="dialog" aria-modal="true" aria-labelledby="viewerTitle">
       <div class="modal-head" style="justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
           <h3 id="viewerTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">-</h3>
@@ -1094,9 +1185,9 @@
           <span class="pill-tag mono" id="viewerMeta">-</span>
         </div>
         <div class="toolbar" id="viewerZoomControls" style="gap:5px;">
-          <button class="btn-3d sm" id="btnViewerZoomOut" type="button">-</button>
+          <button class="btn-3d sm" id="btnViewerZoomOut" type="button" data-i18n-aria="tip_zoom_out" data-i18n-title="tip_zoom_out">-</button>
           <button class="btn-3d sm mono" id="btnViewerZoomFit" type="button" data-i18n="viewer_fit">Fit</button>
-          <button class="btn-3d sm" id="btnViewerZoomIn" type="button">+</button>
+          <button class="btn-3d sm" id="btnViewerZoomIn" type="button" data-i18n-aria="tip_zoom_in" data-i18n-title="tip_zoom_in">+</button>
           <button class="btn-3d sm" id="btnViewerRotate" type="button" data-i18n="viewer_rotate">Rotate</button>
         </div>
       </div>
@@ -1108,19 +1199,19 @@
     </div>
   </div>
 
-  <!-- Canonical Exit Confirmation Modal (Law 56, STORM LIMITS parity) -->
+  <!-- Canonical Exit Confirmation Modal -->
   <div class="modal-backdrop hidden" id="exitConfirmModal">
-    <div class="modal-card modal-sm" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm" role="dialog" aria-modal="true" aria-labelledby="exitConfirmTitle">
       <div class="storm-upd-head">
         <div class="storm-upd-icon-box err">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-            <polyline points="16 17 21 12 16 7"/>
-            <line x1="21" y1="12" x2="9" y2="12"/>
+          <svg class="storm-ico" viewBox="0 0 24 24" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke="var(--ico-rose)"/>
+            <polyline points="16 17 21 12 16 7" stroke="var(--ico-amber)"/>
+            <line x1="21" y1="12" x2="9" y2="12" stroke="var(--ico-rose)"/>
           </svg>
         </div>
         <div class="storm-upd-title-col">
-          <h3 data-i18n="exit_confirm_title">Exit STORM ARCHIVATOR?</h3>
+          <h3 id="exitConfirmTitle" data-i18n="exit_confirm_title">Exit STORM ARCHIVATOR?</h3>
           <span class="storm-upd-sub">STORM ARCHIVATOR</span>
         </div>
       </div>

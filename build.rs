@@ -54,5 +54,11 @@ fn main() {
         );
         res.set_manifest(&manifest);
         res.compile().expect("Failed to compile Windows resources");
+        if let Ok(out_dir) = std::env::var("OUT_DIR") {
+            let res_lib = std::path::Path::new(&out_dir).join("resource.lib");
+            if res_lib.exists() {
+                println!("cargo:rustc-link-arg-bin=storm_sfx={}", res_lib.display());
+            }
+        }
     }
 }

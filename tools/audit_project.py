@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,6 +13,73 @@ ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN_DASHES = {"\u2012", "\u2013", "\u2014", "\u2015"}
 SKIP_DIRS = {"target", "Files", "WORK", ".git", "bin", "obj", "__pycache__"}
 TEXT_EXTS = {".rs", ".js", ".html", ".css", ".cs", ".csproj", ".manifest", ".py", ".md", ".toml", ".json", ".ps1", ".xml"}
+CREATE_NO_WINDOW = 0x08000000
+
+
+def run_silent(cmd: list[str], **kwargs):
+    if os.name == "nt":
+        kwargs.setdefault("creationflags", CREATE_NO_WINDOW)
+    return subprocess.run(cmd, **kwargs)
+
+
+def read_pe_file_version(path: Path) -> str | None:
+    if os.name != "nt" or not path.exists():
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class VS_FIXEDFILEINFO(ctypes.Structure):
+        _fields_ = [
+            ("dwSignature", wintypes.DWORD),
+            ("dwStrucVersion", wintypes.DWORD),
+            ("dwFileVersionMS", wintypes.DWORD),
+            ("dwFileVersionLS", wintypes.DWORD),
+            ("dwProductVersionMS", wintypes.DWORD),
+            ("dwProductVersionLS", wintypes.DWORD),
+            ("dwFileFlagsMask", wintypes.DWORD),
+            ("dwFileFlags", wintypes.DWORD),
+            ("dwFileOS", wintypes.DWORD),
+            ("dwFileType", wintypes.DWORD),
+            ("dwFileSubtype", wintypes.DWORD),
+            ("dwFileDateMS", wintypes.DWORD),
+            ("dwFileDateLS", wintypes.DWORD),
+        ]
+
+    ver_dll = ctypes.windll.version
+    ver_dll.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    ver_dll.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    ver_dll.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    ver_dll.GetFileVersionInfoW.restype = wintypes.BOOL
+    ver_dll.VerQueryValueW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.UINT),
+    ]
+    ver_dll.VerQueryValueW.restype = wintypes.BOOL
+
+    p_str = str(path)
+    handle = wintypes.DWORD(0)
+    size = ver_dll.GetFileVersionInfoSizeW(p_str, ctypes.byref(handle))
+    if not size:
+        return None
+    buf = ctypes.create_string_buffer(size)
+    if not ver_dll.GetFileVersionInfoW(p_str, 0, size, buf):
+        return None
+    lp = ctypes.c_void_p()
+    u_len = wintypes.UINT(0)
+    if not ver_dll.VerQueryValueW(buf, "\\", ctypes.byref(lp), ctypes.byref(u_len)):
+        return None
+    if u_len.value < ctypes.sizeof(VS_FIXEDFILEINFO):
+        return None
+    ffi = ctypes.cast(lp, ctypes.POINTER(VS_FIXEDFILEINFO)).contents
+    if ffi.dwSignature != 0xFEEF04BD:
+        return None
+    major = (ffi.dwFileVersionMS >> 16) & 0xFFFF
+    minor = ffi.dwFileVersionMS & 0xFFFF
+    patch = (ffi.dwFileVersionLS >> 16) & 0xFFFF
+    rev = ffi.dwFileVersionLS & 0xFFFF
+    return f"{major}.{minor}.{patch}.{rev}"
 
 
 def check_dashes() -> list[str]:
@@ -64,8 +133,7 @@ def check_i18n() -> list[str]:
             issues.append(f"ui/i18n.js missing language code: {code}")
     if "Object.assign({}, EN" in js:
         issues.append("ui/i18n.js still contains partial Object.assign({}, EN, ...) fallback!")
-    # Parse keys inside each PACKS entry via node for exact 100% parity verification
-    import json, subprocess
+    # Parse keys inside each PACKS entry via node for exact 100% key-set parity verification
     node_script = (
         "const fs=require('fs'),vm=require('vm');"
         "const code=fs.readFileSync(process.argv[1],'utf8');"
@@ -73,17 +141,26 @@ def check_i18n() -> list[str]:
         "vm.runInNewContext(code.replace('const PACKS = {', 'const PACKS = window.__PACKS = {'),ctx);"
         "const P=ctx.window.__PACKS||{};"
         "const ref=Object.keys(P.en||{});"
-        "const out={};"
-        "for(const c of Object.keys(P)){const miss=ref.filter(k=>!(k in P[c])||!String(P[c][k]).trim());if(miss.length)out[c]=miss;}"
-        "console.log(JSON.stringify({refCount:ref.length,langs:Object.keys(P),missing:out}));"
+        "const refSet=new Set(ref);"
+        "const missing={},extra={};"
+        "for(const c of Object.keys(P)){"
+        "const keys=Object.keys(P[c]||{});"
+        "const miss=ref.filter(k=>!(k in P[c])||!String(P[c][k]).trim());"
+        "const ext=keys.filter(k=>!refSet.has(k));"
+        "if(miss.length)missing[c]=miss;"
+        "if(ext.length)extra[c]=ext;"
+        "}"
+        "console.log(JSON.stringify({refCount:ref.length,langs:Object.keys(P),missing,extra}));"
     )
-    res = subprocess.run(["node", "-e", node_script, str(ROOT / "ui" / "i18n.js")], capture_output=True, text=True)
+    res = run_silent(["node", "-e", node_script, str(ROOT / "ui" / "i18n.js")], capture_output=True, text=True, encoding="utf-8")
     if res.returncode == 0 and res.stdout.strip():
         data = json.loads(res.stdout)
-        if len(data["langs"]) != 16:
-            issues.append(f"ui/i18n.js has {len(data['langs'])} packs (expected 16)")
+        if len(data["langs"]) != 16 or set(data["langs"]) != set(expected_codes):
+            issues.append(f"ui/i18n.js language pack set mismatch: {sorted(data['langs'])} (expected 16 canonical packs)")
         for lang, miss in data["missing"].items():
             issues.append(f"ui/i18n.js [{lang}] missing {len(miss)} keys: {miss[:5]}")
+        for lang, ext in data.get("extra", {}).items():
+            issues.append(f"ui/i18n.js [{lang}] has {len(ext)} extra keys not in en: {ext[:5]}")
         # Verify every key referenced in index.html, app.js, charts.js, guide.js exists in en pack
         html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
         app = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
@@ -92,14 +169,14 @@ def check_i18n() -> list[str]:
         used = set(re.findall(r'data-i18n(?:-(?:ph|title|aria))?="([^"]+)"', html))
         used |= set(re.findall(r'\bt\("([a-z0-9_]+)"\)', app + "\n" + charts))
         used |= set(re.findall(r'(?:titleKey|descKey|jumpKey|tKey|dKey):\s*"([^"]+)"', guide))
-        en_raw = subprocess.run(
+        en_raw = run_silent(
             ["node", "-e",
              "const fs=require('fs'),vm=require('vm');const code=fs.readFileSync(process.argv[1],'utf8');"
              "const ctx={window:{},document:{documentElement:{},querySelectorAll:()=>[]}};"
              "vm.runInNewContext(code.replace('const PACKS = {', 'const PACKS = window.__PACKS = {'),ctx);"
              "console.log(JSON.stringify(Object.keys(ctx.window.__PACKS.en||{})));",
              str(ROOT / "ui" / "i18n.js")],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
         if en_raw.returncode == 0 and en_raw.stdout.strip():
             en_keys = set(json.loads(en_raw.stdout))
@@ -154,6 +231,27 @@ def check_version_parity() -> list[str]:
     app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
     if f'"{ver}"' not in app_js:
         issues.append(f"ui/app.js fallback version mismatch (expected {ver})")
+    win_shell = (ROOT / "src" / "win_shell.rs").read_text(encoding="utf-8")
+    shell_ver_ok = (
+        'SHELL_EXT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".0");' in win_shell
+        or f'SHELL_EXT_VERSION: &str = "{ver}.0";' in win_shell
+    )
+    if not shell_ver_ok:
+        issues.append(f"src/win_shell.rs SHELL_EXT_VERSION mismatch (expected {ver}.0 or CARGO_PKG_VERSION)")
+    if os.name == "nt":
+        pe_targets = [
+            ROOT / "target" / "release" / "STORM ARCHIVATOR.exe",
+            ROOT / "target" / "release" / "storm_archivator.exe",
+            ROOT / "target" / "release" / "storm_sfx.exe",
+            ROOT / "shell_ext" / "target" / "release" / "storm_shell_ext.dll",
+        ]
+        for pe_path in pe_targets:
+            if pe_path.exists():
+                fv = read_pe_file_version(pe_path)
+                if not fv or not (fv == f"{ver}.0" or fv.startswith(f"{ver}.")):
+                    issues.append(
+                        f"{pe_path.relative_to(ROOT)} PE FileVersion mismatch (got {fv!r}, expected {ver}.0)"
+                    )
     return issues
 
 
@@ -170,8 +268,7 @@ def check_legal_files() -> list[str]:
 
 def check_all_i18n_literals_and_law61_62() -> list[str]:
     issues = []
-    import json, subprocess
-    res = subprocess.run(
+    res = run_silent(
         ["node", "-e",
          "const fs=require('fs'),vm=require('vm');const code=fs.readFileSync(process.argv[1],'utf8');"
          "const ctx={window:{},document:{documentElement:{},querySelectorAll:()=>[]}};"
@@ -212,7 +309,12 @@ def check_all_i18n_literals_and_law61_62() -> list[str]:
 def check_canonical_ui_rules() -> list[str]:
     issues = []
     app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
-    for th in ("MIDNIGHT", "NIGHT", "DARK", "DAY", "FANTASY", "CYBERPUNK", "WARHAMMER 40K", "ELEMENTAL", "STORM"):
+    for th in (
+        "STORM DAY", "STORM NIGHT", "STORM MIDNIGHT", "STORM DREAM",
+        "STORM ELEMENTS", "STORM GOTHIC", "STORM ENERGY", "STORM BLADE",
+        "STORM ELECTRO", "STORM FANTASY", "STORM CYBERPUNK 2077",
+        "STORM WARHAMMER 40K", "STORM CITY",
+    ):
         if f'name: "{th}"' not in app_js:
             issues.append(f"ui/app.js missing canonical English theme name: {th}")
     if "t(th.labelKey)" in app_js:
@@ -243,9 +345,7 @@ def check_canonical_ui_rules() -> list[str]:
         if marker not in guide_js:
             issues.append(f"ui/guide.js missing canonical interactive marker: {marker} (Law 46)")
 
-    i18n_js = (ROOT / "ui" / "i18n.js").read_text(encoding="utf-8")
-    import json, subprocess
-    res = subprocess.run(
+    res = run_silent(
         ["node", "-e",
          "const fs=require('fs'),vm=require('vm');const code=fs.readFileSync(process.argv[1],'utf8');"
          "const ctx={window:{},document:{documentElement:{},querySelectorAll:()=>[]}};"
@@ -266,8 +366,7 @@ def check_design_parity() -> list[str]:
     cli = Path(r"F:\STORM TEAM\tools\storm_team_cli.py")
     if not cli.exists():
         return []
-    import subprocess
-    res = subprocess.run(
+    res = run_silent(
         [sys.executable, str(cli), "audit-design", "--projects", str(ROOT), "--strict"],
         capture_output=True,
         text=True,
@@ -276,7 +375,7 @@ def check_design_parity() -> list[str]:
     )
     if res.returncode != 0:
         msg = (res.stdout + "\n" + res.stderr).strip().splitlines()
-        return [f"STORM HYPER VELVET 2.0.0 design parity DRIFT: {' | '.join(msg[-4:])}"]
+        return [f"STORM HYPERION 2026 design parity DRIFT: {' | '.join(msg[-4:])}"]
     return []
 
 
@@ -308,7 +407,7 @@ def main() -> None:
         for i in issues:
             print("[FAIL]", i)
         sys.exit(1)
-    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version parity OK, STORM HYPER VELVET 2.0.0 0 DRIFT, EN themes, canonical Guide, 11 fonts, Preview, .ss-portal & Installer standard OK.")
+    print("[PASS] Zero forbidden dashes, README clean, 16 languages x 100% keys OK, version & PE FileVersion parity OK, STORM HYPERION 2026 0 DRIFT, EN themes, canonical Guide, 11 fonts, Preview, .ss-portal & Installer standard OK.")
 
 
 if __name__ == "__main__":

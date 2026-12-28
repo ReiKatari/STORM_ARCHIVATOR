@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -13,7 +13,10 @@ use rayon::prelude::*;
 use crate::engine::entropy::{detect_format, should_auto_store_file, ArchiveFormat};
 use crate::engine::scheduler::SchedulerConfig;
 use crate::engine::security::{
-    normalize_archive_name, safe_join_extract, smart_extract_target, strip_archive_extensions,
+    detect_redundant_root_prefix, ensure_safe_extract_path, is_os_junk_entry,
+    is_rar_part_filename, normalize_archive_name, plan_smart_extract, safe_join_extract,
+    strip_archive_extensions, strip_entry_root_prefix, unique_collision_safe_path,
+    SmartExtractPlan,
 };
 use crate::engine::zip_fast::{
     collect_sources, dos_to_iso, extract_zip, extract_zip_entry_bytes, list_zip, open_seq_read, pack_zip,
@@ -119,11 +122,11 @@ pub fn extract_archive(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -
         }
         ArchiveFormat::TarBr => extract_tar_stream(&arch_path, brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?), 65536), opts, progress),
         ArchiveFormat::TarLzma | ArchiveFormat::TarLz => extract_tar_stream(&arch_path, xz2::read::XzDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?)), opts, progress),
-        ArchiveFormat::TarZ => extract_via_external_7z(&arch_path, &base_dest, &opts.password),
+        ArchiveFormat::TarZ => extract_via_external_7z(&arch_path, &base_dest, opts),
         ArchiveFormat::TarSnappy => extract_tar_stream(&arch_path, snap::read::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, File::open(&arch_path)?)), opts, progress),
         ArchiveFormat::Zst | ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Bz2
         | ArchiveFormat::Lz4 | ArchiveFormat::Br | ArchiveFormat::Lzma | ArchiveFormat::Snappy
-        | ArchiveFormat::UnixZ | ArchiveFormat::Lzip => extract_single_stream(&arch_path, &base_dest, fmt, progress),
+        | ArchiveFormat::UnixZ | ArchiveFormat::Lzip => extract_single_stream(&arch_path, &base_dest, fmt, opts, progress),
         ArchiveFormat::Cab => extract_cab(&arch_path, &base_dest, opts, progress),
         ArchiveFormat::Ar => extract_ar(&arch_path, &base_dest),
         ArchiveFormat::Deb => extract_deb(&arch_path, &base_dest),
@@ -133,15 +136,15 @@ pub fn extract_archive(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -
         ArchiveFormat::Cfb => extract_cfb(&arch_path, &base_dest),
         ArchiveFormat::Lha => extract_lha(&arch_path, &base_dest),
         ArchiveFormat::Arj => arj::extract_arj(&arch_path, &base_dest)
-            .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, &opts.password)),
+            .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, opts)),
         ArchiveFormat::Xar => xar::extract_xar_raw_toc(&arch_path, &base_dest)
-            .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, &opts.password)),
+            .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, opts)),
         ArchiveFormat::ArchLtar => arch::extract_ltar(&arch_path, &base_dest),
         ArchiveFormat::SeaArc => arch::extract_sea_arc(&arch_path, &base_dest)
             .or_else(|_| arch::extract_freearc(&arch_path, &base_dest, &opts.password)),
         ArchiveFormat::FreeArc => arch::extract_freearc(&arch_path, &base_dest, &opts.password)
             .or_else(|_| arch::extract_sea_arc(&arch_path, &base_dest))
-            .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, &opts.password)),
+            .or_else(|_| extract_via_external_7z(&arch_path, &base_dest, opts)),
         ArchiveFormat::Asar => containers::extract_asar(&arch_path, &base_dest),
         ArchiveFormat::Vpk => containers::extract_vpk(&arch_path, &base_dest),
         ArchiveFormat::Pak => containers::extract_pak(&arch_path, &base_dest),
@@ -153,9 +156,9 @@ pub fn extract_archive(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -
         ArchiveFormat::SplitVolume => extract_split(&arch_path, &base_dest, opts, progress),
         ArchiveFormat::Wim | ArchiveFormat::Chm | ArchiveFormat::Dmg | ArchiveFormat::SquashFs
         | ArchiveFormat::Zpaq | ArchiveFormat::SevenZBridge => {
-            extract_via_external_7z(&arch_path, &base_dest, &opts.password)
+            extract_via_external_7z(&arch_path, &base_dest, opts)
         }
-        ArchiveFormat::Unknown => extract_via_external_7z(&arch_path, &base_dest, &opts.password)
+        ArchiveFormat::Unknown => extract_via_external_7z(&arch_path, &base_dest, opts)
             .or_else(|_| extract_zip(opts, progress)),
     };
 
@@ -787,16 +790,6 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
     let mut cur = std::io::Cursor::new(&mmap[..]);
     let archive = sevenz_rust2::Archive::read(&mut cur, &pw)
         .map_err(|e| anyhow!("7z open error: {e}"))?;
-    let all_names: Vec<String> = archive.files.iter().map(|f| f.name.clone()).collect();
-    let total_files = archive.files.iter().filter(|e| !e.is_directory).count();
-    let total_bytes: u64 = archive.files.iter().map(|f| f.size).sum();
-
-    let dest = if opts.smart_extract {
-        smart_extract_target(arch_path, Path::new(&opts.dest_dir), &all_names)
-    } else {
-        PathBuf::from(&opts.dest_dir)
-    };
-    fs::create_dir_all(&dest)?;
 
     let sel: HashSet<String> = opts
         .selected_entries
@@ -804,26 +797,70 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
         .map(|s| normalize_archive_name(s).to_ascii_lowercase())
         .collect();
 
-    // Pre-create all needed directories once to avoid repeated syscalls across workers
-    let mut dirs_to_make = HashSet::<PathBuf>::new();
+    let mut active_names = Vec::new();
+    let mut total_files = 0usize;
+    let mut total_bytes = 0u64;
     for entry in &archive.files {
         let norm = normalize_archive_name(&entry.name);
+        if is_os_junk_entry(&norm) {
+            continue;
+        }
         if !sel.is_empty() {
             let nl = norm.to_ascii_lowercase();
             if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
                 continue;
             }
         }
-        if let Some(out_p) = safe_join_extract(&dest, &norm) {
-            if entry.is_directory {
-                dirs_to_make.insert(out_p);
-            } else if let Some(parent) = out_p.parent() {
-                dirs_to_make.insert(parent.to_path_buf());
+        if !entry.is_directory {
+            total_files += 1;
+            total_bytes += entry.size;
+        }
+        active_names.push(norm);
+    }
+
+    let base_dest = PathBuf::from(&opts.dest_dir);
+    let arch_name = arch_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("archive");
+    let plan = if opts.smart_extract {
+        plan_smart_extract(&base_dest, arch_name, &active_names, opts.overwrite, false)
+    } else {
+        SmartExtractPlan {
+            strip_prefix: detect_redundant_root_prefix(&base_dest, &active_names),
+            target_dir: base_dest,
+            is_single_file: false,
+        }
+    };
+    fs::create_dir_all(&plan.target_dir)?;
+    let base_canon = fs::canonicalize(&plan.target_dir).unwrap_or_else(|_| plan.target_dir.clone());
+
+    // Pre-create all needed directories once to avoid repeated syscalls across workers
+    let mut dirs_to_make = HashSet::<PathBuf>::new();
+    for entry in &archive.files {
+        let norm = normalize_archive_name(&entry.name);
+        if is_os_junk_entry(&norm) {
+            continue;
+        }
+        if !sel.is_empty() {
+            let nl = norm.to_ascii_lowercase();
+            if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                continue;
             }
+        }
+        let rel = strip_entry_root_prefix(&norm, &plan.strip_prefix);
+        if rel.is_empty() {
+            continue;
+        }
+        let out_p = ensure_safe_extract_path(&base_canon, rel).map_err(|e| anyhow!(e))?;
+        if entry.is_directory {
+            dirs_to_make.insert(out_p);
+        } else if let Some(parent) = out_p.parent() {
+            dirs_to_make.insert(parent.to_path_buf());
         }
     }
     for d in dirs_to_make {
-        let _ = fs::create_dir_all(d);
+        fs::create_dir_all(d)?;
     }
 
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
@@ -853,6 +890,10 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                         return Ok(true);
                     }
                     let norm = normalize_archive_name(&entry.name);
+                    if is_os_junk_entry(&norm) {
+                        let _ = std::io::copy(r, &mut std::io::sink());
+                        return Ok(true);
+                    }
                     if !sel.is_empty() {
                         let nl = norm.to_ascii_lowercase();
                         if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
@@ -860,14 +901,21 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                             return Ok(true);
                         }
                     }
-                    let Some(out_p) = safe_join_extract(&dest, &norm) else {
+                    let rel = strip_entry_root_prefix(&norm, &plan.strip_prefix);
+                    if rel.is_empty() {
                         let _ = std::io::copy(r, &mut std::io::sink());
                         return Ok(true);
-                    };
+                    }
+                    let mut out_p = ensure_safe_extract_path(&base_canon, rel)
+                        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg))?;
                     if !overwrite && out_p.exists() {
-                        let _ = std::io::copy(r, &mut std::io::sink());
-                        files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        return Ok(true);
+                        if plan.is_single_file {
+                            out_p = unique_collision_safe_path(&out_p);
+                        } else {
+                            let _ = std::io::copy(r, &mut std::io::sink());
+                            files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            return Ok(true);
+                        }
                     }
                     let mtime_opt = if preserve_ts && entry.has_last_modified_date {
                         Some(std::time::SystemTime::from(entry.last_modified_date))
@@ -953,6 +1001,10 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                 if !progress.check_control() { return Ok(false); }
                 if entry.is_directory { return Ok(true); }
                 let norm = normalize_archive_name(&entry.name);
+                if is_os_junk_entry(&norm) {
+                    let _ = std::io::copy(r, &mut std::io::sink());
+                    return Ok(true);
+                }
                 if !sel.is_empty() {
                     let nl = norm.to_ascii_lowercase();
                     if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
@@ -960,14 +1012,21 @@ fn extract_7z(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<
                         return Ok(true);
                     }
                 }
-                let Some(out_p) = safe_join_extract(&dest, &norm) else {
+                let rel = strip_entry_root_prefix(&norm, &plan.strip_prefix);
+                if rel.is_empty() {
                     let _ = std::io::copy(r, &mut std::io::sink());
                     return Ok(true);
-                };
+                }
+                let mut out_p = ensure_safe_extract_path(&base_canon, rel)
+                    .map_err(|msg| std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg))?;
                 if !overwrite && out_p.exists() {
-                    let _ = std::io::copy(r, &mut std::io::sink());
-                    files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    return Ok(true);
+                    if plan.is_single_file {
+                        out_p = unique_collision_safe_path(&out_p);
+                    } else {
+                        let _ = std::io::copy(r, &mut std::io::sink());
+                        files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        return Ok(true);
+                    }
                 }
                 let mtime_opt = if preserve_ts && entry.has_last_modified_date {
                     Some(std::time::SystemTime::from(entry.last_modified_date))
@@ -1319,6 +1378,8 @@ fn list_rar(path: &Path, password: &str) -> Result<ArchiveInfo> {
             attributes: hdr.file_attr,
         });
     }
+    let vols = split::count_volumes(path);
+    let is_split = vols > 1 || is_rar_part_filename(path);
     let ratio = if total_u > 0 { file_size as f64 / total_u as f64 * 100.0 } else { 0.0 };
     Ok(ArchiveInfo {
         path: path.to_string_lossy().to_string(),
@@ -1334,8 +1395,8 @@ fn list_rar(path: &Path, password: &str) -> Result<ArchiveInfo> {
         dir_count: dc,
         comment: String::new(),
         is_encrypted: any_enc,
-        is_split: path.to_string_lossy().to_ascii_lowercase().contains(".part"),
-        volume_count: 1,
+        is_split,
+        volume_count: vols,
         supports_write: true,
         encoding_used: "utf-16".to_string(),
         entries,
@@ -1354,12 +1415,18 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
     let file_size = fs::metadata(arch_path)?.len();
     let sched = SchedulerConfig::from_profile(opts.profile, opts.custom_threads, opts.ram_limit_mb);
 
-    // Only scan headers first when smart_extract is needed or to detect parallelism eligibility
-    let mut is_solid = false;
+    let sel: HashSet<String> = opts
+        .selected_entries
+        .iter()
+        .map(|s| normalize_archive_name(s).to_ascii_lowercase())
+        .collect();
+
+    let is_solid;
     let mut all_names = Vec::new();
+    let mut active_names = Vec::new();
     let mut total_files = 0usize;
     let mut total_bytes = 0u64;
-    if opts.smart_extract || file_size >= 2 * 1024 * 1024 {
+    {
         let arch = if opts.password.is_empty() {
             unrar::Archive::new(arch_path).open_for_listing()
         } else {
@@ -1370,42 +1437,59 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
         for res in arch {
             let hdr = res.map_err(|e| anyhow!("RAR header error: {e}"))?;
             let norm = normalize_archive_name(&hdr.filename.to_string_lossy().replace('\\', "/"));
-            if !hdr.is_directory() {
-                total_files += 1;
-                total_bytes += hdr.unpacked_size;
+            if !is_os_junk_entry(&norm) {
+                let wanted = sel.is_empty() || {
+                    let nl = norm.to_ascii_lowercase();
+                    sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
+                };
+                if wanted {
+                    if !hdr.is_directory() {
+                        total_files += 1;
+                        total_bytes += hdr.unpacked_size;
+                    }
+                    active_names.push(norm.clone());
+                }
             }
             all_names.push(norm);
         }
     }
 
-    let dest = if opts.smart_extract {
-        smart_extract_target(arch_path, Path::new(&opts.dest_dir), &all_names)
+    let base_dest = PathBuf::from(&opts.dest_dir);
+    let arch_name = arch_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("archive");
+    let plan = if opts.smart_extract {
+        plan_smart_extract(&base_dest, arch_name, &active_names, opts.overwrite, false)
     } else {
-        PathBuf::from(&opts.dest_dir)
+        SmartExtractPlan {
+            strip_prefix: detect_redundant_root_prefix(&base_dest, &active_names),
+            target_dir: base_dest,
+            is_single_file: false,
+        }
     };
-    fs::create_dir_all(&dest)?;
-
-    let sel: HashSet<String> = opts
-        .selected_entries
-        .iter()
-        .map(|s| normalize_archive_name(s).to_ascii_lowercase())
-        .collect();
+    fs::create_dir_all(&plan.target_dir)?;
+    let base_canon = fs::canonicalize(&plan.target_dir).unwrap_or_else(|_| plan.target_dir.clone());
 
     // Parallel multi-handle extraction for non-solid RAR archives (>= 8 entries, >= 2 MB)
     if !is_solid && total_files >= 8 && file_size >= 2 * 1024 * 1024 && sched.threads >= 2 {
         let mut dirs = HashSet::<PathBuf>::new();
-        for name in &all_names {
-            if let Some(target) = safe_join_extract(&dest, name) {
-                if let Some(p) = target.parent() { dirs.insert(p.to_path_buf()); }
+        for name in &active_names {
+            let rel = strip_entry_root_prefix(name, &plan.strip_prefix);
+            if rel.is_empty() {
+                continue;
             }
+            let target = ensure_safe_extract_path(&base_canon, rel).map_err(|e| anyhow!(e))?;
+            if let Some(p) = target.parent() { dirs.insert(p.to_path_buf()); }
         }
-        for d in dirs { let _ = fs::create_dir_all(d); }
+        for d in dirs { fs::create_dir_all(d)?; }
 
-        let k = sched.threads.clamp(2, 4).min(all_names.len());
+        let k = sched.threads.clamp(2, 4).min(all_names.len().max(1));
         let pool = sched.build_pool()?;
         let files_done = std::sync::atomic::AtomicUsize::new(0);
         let bytes_done = std::sync::atomic::AtomicU64::new(0);
         let first_err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+        let overwrite = opts.overwrite;
         pool.install(|| {
             (0..k).into_par_iter().for_each(|worker_id| {
                 if first_err.lock().map(|g| g.is_some()).unwrap_or(false) { return; }
@@ -1434,43 +1518,59 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
                             let norm = normalize_archive_name(&name);
                             let size = header.entry().unpacked_size;
                             let is_dir = header.entry().is_directory();
-                            let wanted = my_turn && (sel.is_empty() || {
+                            let wanted = my_turn && !is_os_junk_entry(&norm) && (sel.is_empty() || {
                                 let nl = norm.to_ascii_lowercase();
                                 sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
                             });
-                            if wanted && !is_dir {
-                                if let Some(target) = safe_join_extract(&dest, &norm) {
-                                    if let Some(p) = target.parent() { let _ = fs::create_dir_all(p); }
-                                    let res = if size <= 16 * 1024 * 1024 {
-                                        header.read().map(|(data, next)| (fs::write(&target, &data), next))
-                                    } else {
-                                        header.extract_to(&target).map(|next| (Ok(()), next))
-                                    };
-                                    match res {
-                                        Ok((Ok(()), next)) => {
-                                            cur = next;
-                                            let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                                            let bd = bytes_done.fetch_add(size, std::sync::atomic::Ordering::Relaxed) + size;
-                                            progress.on_progress(bd, total_bytes, fd, total_files, &norm);
-                                            continue;
-                                        }
-                                        Ok((Err(e), _)) => {
-                                            if let Ok(mut g) = first_err.lock() {
-                                                if g.is_none() { *g = Some(anyhow!("RAR write error: {e}")); }
+                            if wanted {
+                                let rel = strip_entry_root_prefix(&norm, &plan.strip_prefix);
+                                if !rel.is_empty() {
+                                    match ensure_safe_extract_path(&base_canon, rel) {
+                                        Ok(mut target) => {
+                                            if is_dir {
+                                                let _ = fs::create_dir_all(&target);
+                                            } else if !overwrite && target.exists() && !plan.is_single_file {
+                                                // skip existing
+                                            } else {
+                                                if !overwrite && target.exists() && plan.is_single_file {
+                                                    target = unique_collision_safe_path(&target);
+                                                }
+                                                if let Some(p) = target.parent() { let _ = fs::create_dir_all(p); }
+                                                let res = if size <= 16 * 1024 * 1024 {
+                                                    header.read().map(|(data, next)| (fs::write(&target, &data), next))
+                                                } else {
+                                                    header.extract_to(&target).map(|next| (Ok(()), next))
+                                                };
+                                                match res {
+                                                    Ok((Ok(()), next)) => {
+                                                        cur = next;
+                                                        let fd = files_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                                        let bd = bytes_done.fetch_add(size, std::sync::atomic::Ordering::Relaxed) + size;
+                                                        progress.on_progress(bd, total_bytes, fd, total_files, &norm);
+                                                        continue;
+                                                    }
+                                                    Ok((Err(e), _)) => {
+                                                        if let Ok(mut g) = first_err.lock() {
+                                                            if g.is_none() { *g = Some(anyhow!("RAR write error: {e}")); }
+                                                        }
+                                                        break;
+                                                    }
+                                                    Err(e) => {
+                                                        if let Ok(mut g) = first_err.lock() {
+                                                            if g.is_none() { *g = Some(anyhow!("RAR extract error: {e}")); }
+                                                        }
+                                                        break;
+                                                    }
+                                                }
                                             }
-                                            break;
                                         }
-                                        Err(e) => {
+                                        Err(msg) => {
                                             if let Ok(mut g) = first_err.lock() {
-                                                if g.is_none() { *g = Some(anyhow!("RAR extract error: {e}")); }
+                                                if g.is_none() { *g = Some(anyhow!(msg)); }
                                             }
                                             break;
                                         }
                                     }
-                                }
-                            } else if wanted && is_dir {
-                                if let Some(target) = safe_join_extract(&dest, &norm) {
-                                    let _ = fs::create_dir_all(&target);
                                 }
                             }
                             match header.skip() {
@@ -1519,6 +1619,7 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
     let mut created_dirs = HashSet::<PathBuf>::new();
     let mut files = 0usize;
     let mut bytes = 0u64;
+    let overwrite = opts.overwrite;
 
     let pipe_res = std::thread::scope(|scope| -> Result<()> {
         let wh = scope.spawn(move || {
@@ -1549,18 +1650,27 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
             let norm = normalize_archive_name(&name);
             let size = header.entry().unpacked_size;
             let is_dir = header.entry().is_directory();
-            let wanted = sel.is_empty() || {
+            let wanted = !is_os_junk_entry(&norm) && (sel.is_empty() || {
                 let nl = norm.to_ascii_lowercase();
                 sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
-            };
+            });
             if wanted {
-                if let Some(target) = safe_join_extract(&dest, &norm) {
+                let rel = strip_entry_root_prefix(&norm, &plan.strip_prefix);
+                if !rel.is_empty() {
+                    let mut target = ensure_safe_extract_path(&base_canon, rel).map_err(|e| anyhow!(e))?;
                     if is_dir {
-                        if created_dirs.insert(target.clone()) { let _ = fs::create_dir_all(&target); }
+                        if created_dirs.insert(target.clone()) { fs::create_dir_all(&target)?; }
                         cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
+                        continue;
+                    } else if !overwrite && target.exists() && !plan.is_single_file {
+                        cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
+                        continue;
                     } else {
+                        if !overwrite && target.exists() && plan.is_single_file {
+                            target = unique_collision_safe_path(&target);
+                        }
                         if let Some(p) = target.parent() {
-                            if created_dirs.insert(p.to_path_buf()) { let _ = fs::create_dir_all(p); }
+                            if created_dirs.insert(p.to_path_buf()) { fs::create_dir_all(p)?; }
                         }
                         if size <= 16 * 1024 * 1024 {
                             let (data, next) = header.read().map_err(|e| anyhow!("RAR extract error: {e}"))?;
@@ -1572,8 +1682,8 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
                         files += 1;
                         bytes += size;
                         progress.on_progress(bytes, total_bytes.max(bytes), files, total_files.max(files), &norm);
+                        continue;
                     }
-                    continue;
                 }
             }
             cur = header.skip().map_err(|e| anyhow!("RAR skip error: {e}"))?;
@@ -1788,15 +1898,115 @@ fn list_tar_stream<R: Read>(path: &Path, reader: R, fmt: &str, disp: &str) -> Re
     })
 }
 
+struct TempDirGuard(PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn move_extracted_tree(src_dir: &Path, dst_dir: &Path, overwrite: bool, is_single_file: bool) -> Result<()> {
+    fs::create_dir_all(dst_dir)?;
+    for entry in fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src_p = entry.path();
+        let name = entry.file_name();
+        let mut dst_p = dst_dir.join(&name);
+        let is_dir = entry.file_type()?.is_dir();
+        if is_dir {
+            if !dst_p.exists() {
+                if fs::rename(&src_p, &dst_p).is_ok() {
+                    continue;
+                }
+            }
+            move_extracted_tree(&src_p, &dst_p, overwrite, false)?;
+            let _ = fs::remove_dir(&src_p);
+        } else {
+            if dst_p.exists() {
+                if !overwrite {
+                    if is_single_file {
+                        dst_p = unique_collision_safe_path(&dst_p);
+                    } else {
+                        let _ = fs::remove_file(&src_p);
+                        continue;
+                    }
+                } else {
+                    let _ = fs::remove_file(&dst_p);
+                }
+            }
+            if fs::rename(&src_p, &dst_p).is_err() {
+                fs::copy(&src_p, &dst_p)?;
+                let _ = fs::remove_file(&src_p);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn finalize_staged_extraction(
+    staging: &Path,
+    base_dest: &Path,
+    arch_name: &str,
+    seen_entries: &[String],
+    opts: &ExtractOptions,
+) -> Result<()> {
+    let plan = if opts.smart_extract {
+        plan_smart_extract(base_dest, arch_name, seen_entries, opts.overwrite, false)
+    } else {
+        SmartExtractPlan {
+            strip_prefix: detect_redundant_root_prefix(base_dest, seen_entries),
+            target_dir: base_dest.to_path_buf(),
+            is_single_file: false,
+        }
+    };
+
+    if let Some(ref pref) = plan.strip_prefix {
+        for entry in fs::read_dir(staging)? {
+            let entry = entry?;
+            let fname = entry.file_name();
+            let s = fname.to_string_lossy();
+            if entry.file_type()?.is_dir() && (s.eq_ignore_ascii_case(pref) || s.to_lowercase() == pref.to_lowercase()) {
+                move_extracted_tree(&entry.path(), &plan.target_dir, opts.overwrite, plan.is_single_file)?;
+            } else {
+                let mut dst_p = plan.target_dir.join(&fname);
+                if entry.file_type()?.is_dir() {
+                    move_extracted_tree(&entry.path(), &dst_p, opts.overwrite, false)?;
+                } else {
+                    if dst_p.exists() && !opts.overwrite {
+                        if plan.is_single_file {
+                            dst_p = unique_collision_safe_path(&dst_p);
+                        } else {
+                            continue;
+                        }
+                    } else if dst_p.exists() {
+                        let _ = fs::remove_file(&dst_p);
+                    }
+                    if fs::rename(entry.path(), &dst_p).is_err() {
+                        fs::copy(entry.path(), &dst_p)?;
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    if plan.target_dir != base_dest && !plan.target_dir.exists() {
+        if let Some(p) = plan.target_dir.parent() {
+            fs::create_dir_all(p)?;
+        }
+        if fs::rename(staging, &plan.target_dir).is_ok() {
+            return Ok(());
+        }
+    }
+    move_extracted_tree(staging, &plan.target_dir, opts.overwrite, plan.is_single_file)
+}
+
 fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
     let base_dest = PathBuf::from(&opts.dest_dir);
-    let dest = if opts.smart_extract {
-        let stem = strip_archive_extensions(arch_path.file_name().and_then(|n| n.to_str()).unwrap_or("archive"));
-        base_dest.join(stem)
-    } else {
-        base_dest
-    };
-    fs::create_dir_all(&dest)?;
+    fs::create_dir_all(&base_dest)?;
+    let staging_guard = TempDirGuard(base_dest.join(format!(".storm_tar_tmp_{}", rand::random::<u32>())));
+    fs::create_dir_all(&staging_guard.0)?;
+    let staging_canon = fs::canonicalize(&staging_guard.0).unwrap_or_else(|_| staging_guard.0.clone());
 
     let sel: HashSet<String> = opts
         .selected_entries
@@ -1815,6 +2025,7 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
     let mut ar = tar::Archive::new(BufReader::with_capacity(4 * 1024 * 1024, reader));
     let mut files = 0usize;
     let mut bytes = 0u64;
+    let mut seen_entries = Vec::new();
 
     let pipe_res = std::thread::scope(|scope| -> Result<()> {
         let writer_h = scope.spawn(move || {
@@ -1842,23 +2053,35 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
                 return Err(anyhow!("Cancelled"));
             }
             let mut entry = item?;
+            let etype = entry.header().entry_type();
+            if etype.is_symlink() || etype.is_hard_link() {
+                return Err(anyhow!("Symlink/hardlink entry rejected in TAR archive"));
+            }
             let raw_p = entry.path()?.to_string_lossy().replace('\\', "/");
+            if is_os_junk_entry(&raw_p) {
+                continue;
+            }
             let norm = normalize_archive_name(&raw_p);
+            if norm.is_empty() {
+                continue;
+            }
             if !sel.is_empty() {
                 let nl = norm.to_ascii_lowercase();
                 if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
                     continue;
                 }
             }
-            let Some(target) = safe_join_extract(&dest, &norm) else { continue };
-            if entry.header().entry_type().is_dir() {
+            let target = ensure_safe_extract_path(&staging_canon, &raw_p).map_err(|e| anyhow!(e))?;
+            if etype.is_dir() {
+                seen_entries.push(format!("{norm}/"));
                 if created_dirs.insert(target.clone()) {
-                    let _ = fs::create_dir_all(&target);
+                    fs::create_dir_all(&target)?;
                 }
-            } else if entry.header().entry_type().is_file() {
+            } else if etype.is_file() {
+                seen_entries.push(norm.clone());
                 if let Some(p) = target.parent() {
                     if created_dirs.insert(p.to_path_buf()) {
-                        let _ = fs::create_dir_all(p);
+                        fs::create_dir_all(p)?;
                     }
                 }
                 let sz = entry.size();
@@ -1892,6 +2115,12 @@ fn extract_tar_stream<R: Read>(arch_path: &Path, reader: R, opts: &ExtractOption
     if let Some(msg) = write_err.lock().ok().and_then(|g| g.clone()) {
         return Err(anyhow!("TAR write error: {msg}"));
     }
+
+    let arch_name = arch_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("archive");
+    finalize_staged_extraction(&staging_guard.0, &base_dest, arch_name, &seen_entries, opts)?;
     Ok((files, bytes))
 }
 
@@ -2161,11 +2390,15 @@ fn list_single_stream(path: &Path, fmt: ArchiveFormat) -> Result<ArchiveInfo> {
     })
 }
 
-fn extract_single_stream(path: &Path, dest: &Path, fmt: ArchiveFormat, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
+fn extract_single_stream(path: &Path, dest: &Path, fmt: ArchiveFormat, opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
     fs::create_dir_all(dest)?;
+    let base_canon = fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("output");
     let out_name = strip_archive_extensions(fname);
-    let target = safe_join_extract(dest, &out_name).unwrap_or_else(|| dest.join("output.bin"));
+    let mut target = ensure_safe_extract_path(&base_canon, &out_name).map_err(|e| anyhow!(e))?;
+    if !opts.overwrite && target.exists() {
+        target = unique_collision_safe_path(&target);
+    }
     let src = BufReader::with_capacity(BUF_SZ, File::open(path)?);
     let mut out = BufWriter::with_capacity(BUF_SZ, File::create(&target)?);
 
@@ -2192,7 +2425,7 @@ fn extract_single_stream(path: &Path, dest: &Path, fmt: ArchiveFormat, progress:
             out.write_all(&decoded)?;
             decoded.len() as u64
         }
-        ArchiveFormat::Lzip => return extract_via_external_7z(path, dest, ""),
+        ArchiveFormat::Lzip => return extract_via_external_7z(path, dest, opts),
         _ => return Err(anyhow!("Unsupported stream format")),
     };
     out.flush()?;
@@ -2587,7 +2820,8 @@ fn extract_cfb(path: &Path, dest: &Path) -> Result<(usize, u64)> {
     let mut files = 0usize;
     let mut bytes = 0u64;
     for (p, is_dir) in paths {
-        let Some(target) = safe_join_extract(dest, &p) else { continue };
+        let rel = p.trim_start_matches('/');
+        let Some(target) = safe_join_extract(dest, rel) else { continue };
         if is_dir {
             let _ = fs::create_dir_all(&target);
         } else {
@@ -2741,24 +2975,247 @@ fn list_split(path: &Path) -> Result<ArchiveInfo> {
     })
 }
 
+fn strip_split_suffix_only(file_name: &str) -> String {
+    if let Some(dot) = file_name.rfind('.') {
+        let ext = &file_name[dot + 1..];
+        if ext.len() >= 3 && ext.bytes().all(|b| b.is_ascii_digit()) {
+            return file_name[..dot].to_string();
+        }
+        let lower_ext = ext.to_ascii_lowercase();
+        if lower_ext.starts_with('z') && ext.len() >= 3 && ext[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return format!("{}.zip", &file_name[..dot]);
+        }
+        if lower_ext.starts_with('r') && ext.len() >= 3 && ext[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return format!("{}.rar", &file_name[..dot]);
+        }
+    }
+    file_name.to_string()
+}
+
+fn sniff_split_inner_format(inner_name: &str, head: &[u8]) -> ArchiveFormat {
+    let lower = inner_name.to_ascii_lowercase();
+    if lower.ends_with(".tar.zst") || lower.ends_with(".tar.zstd") || lower.ends_with(".tzst") {
+        return ArchiveFormat::TarZst;
+    }
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tar.gzip") || lower.ends_with(".tgz") {
+        return ArchiveFormat::TarGz;
+    }
+    if lower.ends_with(".tar.xz") || lower.ends_with(".txz") {
+        return ArchiveFormat::TarXz;
+    }
+    if lower.ends_with(".tar.bz2") || lower.ends_with(".tar.bzip2") || lower.ends_with(".tbz2") || lower.ends_with(".tbz") {
+        return ArchiveFormat::TarBz2;
+    }
+    if lower.ends_with(".tar.lz4") || lower.ends_with(".tlz4") {
+        return ArchiveFormat::TarLz4;
+    }
+    if lower.ends_with(".tar.br") || lower.ends_with(".tbr") {
+        return ArchiveFormat::TarBr;
+    }
+    if lower.ends_with(".tar.lzma") || lower.ends_with(".tlz") || lower.ends_with(".tar.lz") {
+        return ArchiveFormat::TarLzma;
+    }
+    if lower.ends_with(".tar.sz") || lower.ends_with(".tar.snappy") {
+        return ArchiveFormat::TarSnappy;
+    }
+    if lower.ends_with(".tar") || (head.len() >= 262 && &head[257..262] == b"ustar") {
+        return ArchiveFormat::Tar;
+    }
+    if lower.ends_with(".zip")
+        || (head.len() >= 4 && (&head[0..4] == b"PK\x03\x04" || &head[0..4] == b"PK\x05\x06" || &head[0..4] == b"PK\x07\x08"))
+    {
+        return ArchiveFormat::Zip;
+    }
+    if lower.ends_with(".rar")
+        || (head.len() >= 7 && (&head[0..7] == b"Rar!\x1A\x07\x00" || (head.len() >= 8 && &head[0..8] == b"Rar!\x1A\x07\x01\x00")))
+    {
+        return ArchiveFormat::Rar;
+    }
+    if lower.ends_with(".7z") || (head.len() >= 6 && &head[0..6] == b"7z\xBC\xAF\x27\x1C") {
+        return ArchiveFormat::SevenZ;
+    }
+    ArchiveFormat::Unknown
+}
+
+fn extract_zip_from_reader<R: Read + Seek>(
+    arch_path: &Path,
+    reader: R,
+    opts: &ExtractOptions,
+    progress: Arc<dyn ProgressSink>,
+) -> Result<(usize, u64)> {
+    let mut za = zip::ZipArchive::new(BufReader::with_capacity(2 * 1024 * 1024, reader))?;
+    let total = za.len();
+    let sel: HashSet<String> = opts
+        .selected_entries
+        .iter()
+        .map(|s| normalize_archive_name(s).to_ascii_lowercase())
+        .collect();
+    let enc_ov = if opts.encoding.is_empty() || opts.encoding == "auto" {
+        None
+    } else {
+        Some(opts.encoding.as_str())
+    };
+
+    let mut raw_names = Vec::with_capacity(total);
+    let mut total_bytes = 0u64;
+    for i in 0..total {
+        if let Ok(e) = za.by_index_raw(i) {
+            let name = crate::engine::security::decode_filename_bytes(e.name_raw(), false, enc_ov);
+            if !is_os_junk_entry(&name) {
+                let norm = normalize_archive_name(&name);
+                if sel.is_empty() || {
+                    let nl = norm.to_ascii_lowercase();
+                    sel.contains(&nl) || sel.iter().any(|p| nl.starts_with(&format!("{p}/")))
+                } {
+                    total_bytes += e.size();
+                    raw_names.push(name);
+                }
+            }
+        }
+    }
+
+    let base_dest = PathBuf::from(&opts.dest_dir);
+    let arch_name = arch_path.file_name().and_then(|n| n.to_str()).unwrap_or("archive");
+    let plan = if opts.smart_extract {
+        plan_smart_extract(&base_dest, arch_name, &raw_names, opts.overwrite, false)
+    } else {
+        SmartExtractPlan {
+            strip_prefix: detect_redundant_root_prefix(&base_dest, &raw_names),
+            target_dir: base_dest,
+            is_single_file: false,
+        }
+    };
+    fs::create_dir_all(&plan.target_dir)?;
+    let base_canon = fs::canonicalize(&plan.target_dir).unwrap_or_else(|_| plan.target_dir.clone());
+
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for i in 0..total {
+        if !progress.check_control() {
+            return Err(anyhow!("Cancelled"));
+        }
+        let mut entry = if opts.password.is_empty() {
+            za.by_index(i)?
+        } else {
+            za.by_index_decrypt(i, opts.password.as_bytes())?
+        };
+        let name = crate::engine::security::decode_filename_bytes(entry.name_raw(), false, enc_ov);
+        if entry.unix_mode().map(|m| (m & 0o170000) == 0o120000).unwrap_or(false) {
+            return Err(anyhow!("Symlink entry rejected in split ZIP archive: {name}"));
+        }
+        if is_os_junk_entry(&name) {
+            continue;
+        }
+        let norm = normalize_archive_name(&name);
+        if !sel.is_empty() {
+            let nl = norm.to_ascii_lowercase();
+            if !sel.contains(&nl) && !sel.iter().any(|p| nl.starts_with(&format!("{p}/"))) {
+                continue;
+            }
+        }
+        let rel = strip_entry_root_prefix(&name, &plan.strip_prefix);
+        if rel.is_empty() {
+            continue;
+        }
+        let mut out_p = ensure_safe_extract_path(&base_canon, rel).map_err(|e| anyhow!(e))?;
+        if entry.is_dir() {
+            fs::create_dir_all(&out_p)?;
+            continue;
+        }
+        if !opts.overwrite && out_p.exists() {
+            if plan.is_single_file {
+                out_p = unique_collision_safe_path(&out_p);
+            } else {
+                continue;
+            }
+        }
+        if let Some(p) = out_p.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let mut out_f = BufWriter::with_capacity(2 * 1024 * 1024, File::create(&out_p)?);
+        let n = std::io::copy(&mut entry, &mut out_f)?;
+        out_f.flush()?;
+        files += 1;
+        bytes += n;
+        progress.on_progress(bytes, total_bytes.max(bytes), files, total, &norm);
+    }
+    Ok((files, bytes))
+}
+
 fn extract_split(path: &Path, dest: &Path, opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result<(usize, u64)> {
     fs::create_dir_all(dest)?;
-    let joined_name = strip_archive_extensions(path.file_name().and_then(|n| n.to_str()).unwrap_or("joined.zip"));
-    let tmp_joined = std::env::temp_dir().join(format!("storm_split_{}_{joined_name}", rand::random::<u32>()));
-    crate::engine::zip_fast::join_split_volumes(path, &tmp_joined)?;
-    let mut inner_opts = opts.clone();
-    inner_opts.archive_path = tmp_joined.to_string_lossy().to_string();
-    let fmt = detect_format(&tmp_joined);
-    let res = if fmt != ArchiveFormat::Unknown && fmt != ArchiveFormat::SplitVolume {
+    let vols = split::resolve_split_volume_paths(path);
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("joined.zip");
+    let inner_name = strip_split_suffix_only(fname);
+
+    let mut reader = split::SplitReader::open(path)?;
+    let mut head = [0u8; 512];
+    let n = reader.read(&mut head)?;
+    reader.seek(SeekFrom::Start(0))?;
+    let fmt = sniff_split_inner_format(&inner_name, &head[..n]);
+
+    match fmt {
+        ArchiveFormat::Zip => return extract_zip_from_reader(path, reader, opts, progress),
+        ArchiveFormat::Tar => return extract_tar_stream(path, reader, opts, progress),
+        ArchiveFormat::TarGz => {
+            return extract_tar_stream(path, flate2::read::MultiGzDecoder::new(BufReader::with_capacity(BUF_SZ, reader)), opts, progress);
+        }
+        ArchiveFormat::TarBz2 => {
+            return extract_tar_stream(path, bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(BUF_SZ, reader)), opts, progress);
+        }
+        ArchiveFormat::TarXz | ArchiveFormat::TarLzma | ArchiveFormat::TarLz => {
+            return extract_tar_stream(path, xz2::read::XzDecoder::new_multi_decoder(BufReader::with_capacity(BUF_SZ, reader)), opts, progress);
+        }
+        ArchiveFormat::TarZst => {
+            return extract_tar_stream(path, zstd::stream::read::Decoder::new(BufReader::with_capacity(BUF_SZ, reader))?, opts, progress);
+        }
+        ArchiveFormat::TarLz4 => {
+            return extract_tar_stream(path, lz4_flex::frame::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, reader)), opts, progress);
+        }
+        ArchiveFormat::TarBr => {
+            return extract_tar_stream(path, brotli::Decompressor::new(BufReader::with_capacity(BUF_SZ, reader), 65536), opts, progress);
+        }
+        ArchiveFormat::TarSnappy => {
+            return extract_tar_stream(path, snap::read::FrameDecoder::new(BufReader::with_capacity(BUF_SZ, reader)), opts, progress);
+        }
+        ArchiveFormat::Rar => {
+            if let Some(first_vol) = vols.first() {
+                let low = first_vol.to_string_lossy().to_ascii_lowercase();
+                if low.ends_with(".rar") || low.ends_with(".r00") {
+                    let mut r_opts = opts.clone();
+                    r_opts.archive_path = first_vol.to_string_lossy().to_string();
+                    return extract_rar(&r_opts, progress);
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Scoped RAII temp-dir guard ONLY for formats that require a filesystem path (e.g. .7z.001, .iso.001, raw blob)
+    let tmp_guard = TempDirGuard(std::env::temp_dir().join(format!("storm_split_{}", rand::random::<u32>())));
+    fs::create_dir_all(&tmp_guard.0)?;
+    let tmp_joined = tmp_guard.0.join(&inner_name);
+    {
+        let mut out = BufWriter::with_capacity(8 * 1024 * 1024, File::create(&tmp_joined)?);
+        std::io::copy(&mut reader, &mut out)?;
+        out.flush()?;
+    }
+
+    let inner_fmt = detect_format(&tmp_joined);
+    if inner_fmt != ArchiveFormat::Unknown && inner_fmt != ArchiveFormat::SplitVolume {
+        let mut inner_opts = opts.clone();
+        inner_opts.archive_path = tmp_joined.to_string_lossy().to_string();
         extract_archive(&inner_opts, progress)
     } else {
-        let out_p = dest.join(&joined_name);
+        let base_canon = fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
+        let mut out_p = ensure_safe_extract_path(&base_canon, &inner_name).map_err(|e| anyhow!(e))?;
+        if !opts.overwrite && out_p.exists() {
+            out_p = unique_collision_safe_path(&out_p);
+        }
         fs::copy(&tmp_joined, &out_p)?;
         let sz = fs::metadata(&out_p).map(|m| m.len()).unwrap_or(0);
         Ok((1, sz))
-    };
-    let _ = fs::remove_file(&tmp_joined);
-    res
+    }
 }
 
 fn list_via_external_7z(path: &Path, fmt: ArchiveFormat, password: &str) -> Result<ArchiveInfo> {
@@ -2871,30 +3328,80 @@ fn list_via_external_7z(path: &Path, fmt: ArchiveFormat, password: &str) -> Resu
     })
 }
 
-fn extract_via_external_7z(path: &Path, dest: &Path, password: &str) -> Result<(usize, u64)> {
+#[cfg(target_os = "windows")]
+fn is_reparse_or_symlink_meta(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_reparse_or_symlink_meta(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+fn extract_via_external_7z(path: &Path, dest: &Path, opts: &ExtractOptions) -> Result<(usize, u64)> {
     let Some(zexe) = detect_external_7zip() else {
         return Err(anyhow!("External 7z bridge not available for this exotic container format"));
     };
     fs::create_dir_all(dest)?;
+    let staging = TempDirGuard(dest.join(format!(".storm_7z_tmp_{}", rand::random::<u32>())));
+    fs::create_dir_all(&staging.0)?;
+
     let mut cmd = Command::new(zexe);
     hide_window(&mut cmd);
-    cmd.arg("x").arg("-y").arg(format!("-o{}", dest.display()));
-    if !password.is_empty() {
-        cmd.arg(format!("-p{password}"));
+    cmd.arg("x").arg("-y").arg(format!("-o{}", staging.0.display()));
+    if !opts.password.is_empty() {
+        cmd.arg(format!("-p{}", opts.password));
     }
     cmd.arg(path);
     let out = cmd.output()?;
     if !out.status.success() {
         return Err(anyhow!("7z extract failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
+
     let mut fc = 0usize;
     let mut bytes = 0u64;
-    for e in walkdir::WalkDir::new(dest).into_iter().filter_map(|x| x.ok()) {
-        if e.file_type().is_file() {
+    let mut seen_entries = Vec::new();
+    let mut junk_paths = Vec::new();
+
+    for e in walkdir::WalkDir::new(&staging.0).follow_links(false).into_iter().filter_map(|x| x.ok()) {
+        let ep = e.path();
+        if ep == staging.0 {
+            continue;
+        }
+        let meta = fs::symlink_metadata(ep)?;
+        if is_reparse_or_symlink_meta(&meta) {
+            return Err(anyhow!("Symlink/reparse point rejected in archive: {}", ep.display()));
+        }
+        let rel = ep
+            .strip_prefix(&staging.0)
+            .unwrap_or(ep)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_os_junk_entry(&rel) {
+            junk_paths.push((ep.to_path_buf(), meta.is_dir()));
+            continue;
+        }
+        if meta.is_dir() {
+            seen_entries.push(format!("{rel}/"));
+        } else if meta.is_file() {
             fc += 1;
-            bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            bytes += meta.len();
+            seen_entries.push(rel);
         }
     }
+
+    for (jp, is_dir) in junk_paths.into_iter().rev() {
+        if is_dir {
+            let _ = fs::remove_dir_all(jp);
+        } else {
+            let _ = fs::remove_file(jp);
+        }
+    }
+
+    let arch_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("archive");
+    finalize_staged_extraction(&staging.0, dest, arch_name, &seen_entries, opts)?;
     Ok((fc, bytes))
 }
 
@@ -3057,6 +3564,30 @@ pub fn verify_archive_password(path: &Path, password: &str) -> bool {
     }
 }
 
+struct ZeroizeString(String);
+
+impl ZeroizeString {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+    fn into_inner(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for ZeroizeString {
+    fn drop(&mut self) {
+        // SAFETY: Zeroizes owned String buffer bytes before deallocation.
+        unsafe {
+            let bytes = self.0.as_mut_vec();
+            for b in bytes.iter_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Resolve the best matching Key Vault password for an archive:
 /// Priority 1: vault entries whose bound `sites` match NTFS `:Zone.Identifier` or filename domains.
 /// Priority 2: remaining `auto_apply` entries ordered by `(use_count desc, last_used_at desc)`.
@@ -3096,25 +3627,27 @@ pub fn resolve_vault_password_for_archive(path: &Path, settings: &crate::models:
     });
 
     for (entry, site) in site_candidates {
-        if let Some(pw) = crate::storage::dpapi_unprotect(&entry.secret_b64) {
-            if !pw.is_empty() && verify_archive_password(path, &pw) {
+        if let Some(raw_pw) = crate::storage::dpapi_unprotect(&entry.secret_b64) {
+            let pw = ZeroizeString(raw_pw);
+            if !pw.as_str().is_empty() && verify_archive_password(path, pw.as_str()) {
                 return Some(VaultMatch {
                     id: entry.id.clone(),
                     label: entry.label.clone(),
                     matched_site: Some(site),
-                    password: pw,
+                    password: pw.into_inner(),
                 });
             }
         }
     }
     for entry in general_candidates {
-        if let Some(pw) = crate::storage::dpapi_unprotect(&entry.secret_b64) {
-            if !pw.is_empty() && verify_archive_password(path, &pw) {
+        if let Some(raw_pw) = crate::storage::dpapi_unprotect(&entry.secret_b64) {
+            let pw = ZeroizeString(raw_pw);
+            if !pw.as_str().is_empty() && verify_archive_password(path, pw.as_str()) {
                 return Some(VaultMatch {
                     id: entry.id.clone(),
                     label: entry.label.clone(),
                     matched_site: None,
-                    password: pw,
+                    password: pw.into_inner(),
                 });
             }
         }
