@@ -19,7 +19,10 @@ use storm_archivator_core::engine::security::{
 use storm_archivator_core::engine::vrun::RamStreamCache;
 use storm_archivator_core::engine::zip_fast::{join_split_volumes, repair_zip, split_file_into_volumes, NoopProgress};
 use storm_archivator_core::formats::split::{count_volumes, SplitReader};
-use storm_archivator_core::models::{ExtractOptions, PackOptions};
+use storm_archivator_core::models::{
+    clamp_rect_to_work_area, should_persist_normal_bounds, theme_bg_rgba, ExtractOptions,
+    PackOptions,
+};
 
 fn silent_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
     let mut cmd = std::process::Command::new(program);
@@ -1987,4 +1990,43 @@ fn headless_cli_and_silent_shell_roundtrip() {
     assert!(each_dir.join("bar (2)").is_dir(), "Collision-safe bar (2) missing!");
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn window_geometry_clamping_prevents_offscreen_and_oversized_clip() {
+    // 1. Oversized 1920x1032 at (893, 847) on a 1920x1032 work area clamps cleanly to (0, 0, 1920, 1032)
+    assert_eq!(
+        clamp_rect_to_work_area(Some(893), Some(847), 1920, 1032, 0, 0, 1920, 1032),
+        (0, 0, 1920, 1032)
+    );
+
+    // 2. Off-screen / straddling (3200, 1800) 1400x860 on (0, 0, 3840, 2112) clamps to (2440, 1252, 1400, 860)
+    assert_eq!(
+        clamp_rect_to_work_area(Some(3200), Some(1800), 1400, 860, 0, 0, 3840, 2112),
+        (2440, 1252, 1400, 860)
+    );
+
+    // 3. Negative monitor coords (-1920, 0, 0, 1032) with None pos centers cleanly inside Monitor 3
+    assert_eq!(
+        clamp_rect_to_work_area(None, None, 1400, 860, -1920, 0, 0, 1032),
+        (-1660, 86, 1400, 860)
+    );
+
+    // 4. Minimum size clamp (500x300 -> 1140x680)
+    assert_eq!(
+        clamp_rect_to_work_area(Some(100), Some(100), 500, 300, 0, 0, 1920, 1032),
+        (100, 100, 1140, 680)
+    );
+
+    // 5. Placement guard rejects maximized or full-work-area sizes (within 2px)
+    assert!(!should_persist_normal_bounds(true, 1400, 860, 1920, 1032));
+    assert!(!should_persist_normal_bounds(false, 1920, 1032, 1920, 1032));
+    assert!(!should_persist_normal_bounds(false, 1918, 1030, 1920, 1032));
+    assert!(!should_persist_normal_bounds(false, 500, 300, 1920, 1032));
+    assert!(should_persist_normal_bounds(false, 1400, 860, 1920, 1032));
+
+    // 6. Theme background RGBA matches STORM HYPERION 2026 tokens
+    assert_eq!(theme_bg_rgba("day"), (248, 250, 253, 255));
+    assert_eq!(theme_bg_rgba("midnight"), (10, 9, 28, 255));
+    assert_eq!(theme_bg_rgba("cyberpunk_2077"), (8, 7, 12, 255));
 }

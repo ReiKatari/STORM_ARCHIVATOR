@@ -20,7 +20,10 @@ use storm_archivator_core::engine::security::{
 use storm_archivator_core::engine::tools::run_live_benchmark;
 use storm_archivator_core::engine::vrun::{RamStreamCache, VirtualRunManager};
 use storm_archivator_core::engine::zip_fast::{NoopProgress, ProgressSink};
-use storm_archivator_core::models::{ExtractOptions, JobStatus, PackOptions, UserEvent};
+use storm_archivator_core::models::{
+    clamp_rect_to_work_area, should_persist_normal_bounds, theme_bg_rgba, ExtractOptions,
+    JobStatus, PackOptions, UserEvent,
+};
 use storm_archivator_core::{storage, taskbar, tray, updater, web};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -44,10 +47,13 @@ use windows_sys::Win32::UI::Shell::{
     SetCurrentProcessExplicitAppUserModelID, SetWindowSubclass, HDROP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, EnumChildWindows, EnumWindows, GetWindowRect, GetWindowTextW,
-    IsIconic, IsZoomed, SetForegroundWindow, ShowWindow, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, MSGFLT_ALLOW, SW_MAXIMIZE,
-    SW_RESTORE, SW_SHOW, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    ChangeWindowMessageFilterEx, EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect,
+    GetParent, GetWindowLongW, GetWindowRect, GetWindowTextW, IsIconic, IsZoomed, SendMessageW,
+    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, GWL_STYLE, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    MSGFLT_ALLOW, SIZE_MAXIMIZED, SIZE_RESTORED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_SIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 use wry::{DragDropEvent, WebContext, WebViewBuilder};
 
@@ -202,10 +208,10 @@ unsafe extern "system" fn main_wnd_subclass_proc(
                 }
 
                 // Top-right maximize button rect for Win11 native Snap Layouts hover
-                let max_left = rc.right - (92.0 * scale).round() as i32;
-                let max_right = rc.right - (48.0 * scale).round() as i32;
-                let max_top = rc.top + if zoomed { 0 } else { border };
-                let max_bottom = rc.top + (38.0 * scale).round() as i32;
+                let max_left = rc.right - (88.0 * scale).round() as i32;
+                let max_right = rc.right - (50.0 * scale).round() as i32;
+                let max_top = rc.top;
+                let max_bottom = rc.top + (40.0 * scale).round() as i32;
                 if sx >= max_left && sx < max_right && sy >= max_top && sy < max_bottom {
                     return HTMAXBUTTON as LRESULT;
                 }
@@ -224,6 +230,10 @@ unsafe extern "system" fn main_wnd_subclass_proc(
                     ShowWindow(hwnd, SW_RESTORE);
                 } else {
                     ShowWindow(hwnd, SW_MAXIMIZE);
+                }
+                if ref_data != 0 {
+                    let state = &*(ref_data as *const SubclassState);
+                    let _ = state.proxy.send_event(UserEvent::SyncWindowLayout);
                 }
                 return 0;
             }
@@ -1523,7 +1533,6 @@ fn dispatch_shell_action(action: &str, paths: &[String], jobs: &JobManager, sett
 }
 
 fn is_rect_visible_on_any_monitor(x: i32, y: i32, w: i32, h: i32) -> bool {
-    use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
     let rc = RECT {
         left: x,
@@ -1534,21 +1543,126 @@ fn is_rect_visible_on_any_monitor(x: i32, y: i32, w: i32, h: i32) -> bool {
     unsafe { !MonitorFromRect(&rc, MONITOR_DEFAULTTONULL).is_null() }
 }
 
+unsafe fn resolve_work_area_for_rect(rc: RECT) -> RECT {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+        rcWork: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+        dwFlags: 0,
+    };
+    if !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0 {
+        mi.rcWork
+    } else {
+        RECT { left: 0, top: 0, right: 1920, bottom: 1032 }
+    }
+}
+
+struct WebViewChildSync {
+    parent: HWND,
+    w: i32,
+    h: i32,
+}
+
+unsafe extern "system" fn sync_wry_webview_child_proc(child: HWND, lp: LPARAM) -> BOOL {
+    let info = &*(lp as *const WebViewChildSync);
+    if GetParent(child) == info.parent {
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(child, cls.as_mut_ptr(), cls.len() as i32);
+        if len > 0 {
+            let name = String::from_utf16_lossy(&cls[..len as usize]);
+            if name == "WRY_WEBVIEW" {
+                let _ = SetWindowPos(
+                    child,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    info.w,
+                    info.h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    1
+}
+
+unsafe fn sync_webview_to_client_rect(hwnd: HWND) {
+    let style = GetWindowLongW(hwnd, GWL_STYLE);
+    let needed = (WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) as i32;
+    if (style & needed) != needed {
+        SetWindowLongW(hwnd, GWL_STYLE, style | needed);
+    }
+    let _ = SetWindowPos(
+        hwnd,
+        ptr::null_mut(),
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    );
+    if IsIconic(hwnd) != 0 {
+        return;
+    }
+    let mut cr: RECT = std::mem::zeroed();
+    if GetClientRect(hwnd, &mut cr) != 0 {
+        let cw = cr.right - cr.left;
+        let ch = cr.bottom - cr.top;
+        if cw > 0 && ch > 0 {
+            let size_wp = if IsZoomed(hwnd) != 0 {
+                SIZE_MAXIMIZED as WPARAM
+            } else {
+                SIZE_RESTORED as WPARAM
+            };
+            let lparam = (((ch as usize & 0xFFFF) << 16) | (cw as usize & 0xFFFF)) as LPARAM;
+            let _ = SendMessageW(hwnd, WM_SIZE, size_wp, lparam);
+            let _ = SendMessageW(hwnd, WM_MOVE, 0, 0);
+            let sync_info = WebViewChildSync { parent: hwnd, w: cw, h: ch };
+            EnumChildWindows(
+                hwnd,
+                Some(sync_wry_webview_child_proc),
+                &sync_info as *const WebViewChildSync as LPARAM,
+            );
+        }
+    }
+}
+
 fn persist_window_placement(
     window: &tao::window::Window,
     settings: &Arc<Mutex<storm_archivator_core::models::AppSettings>>,
+    startup_instant: std::time::Instant,
 ) {
-    let is_min = window.is_minimized();
-    if is_min {
+    if startup_instant.elapsed() < Duration::from_millis(600) {
         return;
     }
-    let is_max = window.is_maximized();
+    if !window.is_visible() || window.is_minimized() {
+        return;
+    }
+    let hwnd = window.hwnd() as HWND;
+    let is_max = window.is_maximized() || unsafe { IsZoomed(hwnd) != 0 };
     if let Ok(mut s) = settings.lock() {
         s.window_maximized = is_max;
         if !is_max {
             if let Ok(pos) = window.outer_position() {
                 let sz = window.inner_size();
-                if sz.width >= 600 && sz.height >= 400 {
+                let rc = RECT {
+                    left: pos.x,
+                    top: pos.y,
+                    right: pos.x.saturating_add(sz.width as i32),
+                    bottom: pos.y.saturating_add(sz.height as i32),
+                };
+                let work_rc = unsafe { resolve_work_area_for_rect(rc) };
+                if should_persist_normal_bounds(
+                    is_max,
+                    sz.width,
+                    sz.height,
+                    work_rc.right - work_rc.left,
+                    work_rc.bottom - work_rc.top,
+                ) {
                     s.window_x = Some(pos.x);
                     s.window_y = Some(pos.y);
                     s.window_w = Some(sz.width);
@@ -1653,31 +1767,87 @@ fn main() {
         })
         .unwrap_or((None, None, false));
 
+    let (init_theme, init_accent, init_lang) = settings
+        .lock()
+        .map(|s| (s.theme.clone(), s.accent.clone(), storage::resolve_language(&s.language)))
+        .unwrap_or_else(|_| ("day".to_string(), "#8b5cf6".to_string(), "en".to_string()));
+
     let title = format!("STORM ARCHIVATOR {}", env!("CARGO_PKG_VERSION"));
-    let mut wb = WindowBuilder::new()
+    let window = WindowBuilder::new()
         .with_title(&title)
         .with_decorations(false)
+        .with_resizable(true)
+        .with_transparent(false)
+        .with_visible(false)
         .with_min_inner_size(tao::dpi::LogicalSize::new(1140.0, 680.0))
-        .with_window_icon(load_window_icon());
-    wb = if let Some((w, h)) = saved_sz {
-        wb.with_inner_size(tao::dpi::PhysicalSize::new(w, h))
-    } else {
-        wb.with_inner_size(tao::dpi::LogicalSize::new(1400.0, 860.0))
-    };
-    if let Some((x, y)) = saved_pos {
-        wb = wb.with_position(tao::dpi::PhysicalPosition::new(x, y));
-    }
-    if saved_max {
-        wb = wb.with_maximized(true);
-    }
-    let window = wb.build(&event_loop).expect("Failed to create window");
+        .with_window_icon(load_window_icon())
+        .build(&event_loop)
+        .expect("Failed to create window");
 
     let hwnd = window.hwnd() as HWND;
+    let scale = window.scale_factor().max(1.0);
+    let raw_w = saved_sz
+        .map(|(w, _)| w as i32)
+        .unwrap_or_else(|| (1400.0 * scale).round() as i32);
+    let raw_h = saved_sz
+        .map(|(_, h)| h as i32)
+        .unwrap_or_else(|| (860.0 * scale).round() as i32);
+    let probe_rc = if let Some((px, py)) = saved_pos {
+        RECT {
+            left: px,
+            top: py,
+            right: px.saturating_add(raw_w.max(200)),
+            bottom: py.saturating_add(raw_h.max(200)),
+        }
+    } else {
+        let mut wr: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut wr) } != 0
+            && wr.right > wr.left
+            && wr.bottom > wr.top
+        {
+            wr
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: raw_w.max(200),
+                bottom: raw_h.max(200),
+            }
+        }
+    };
+    let work_rc = unsafe { resolve_work_area_for_rect(probe_rc) };
+    let (cx, cy, cw, ch) = clamp_rect_to_work_area(
+        saved_pos.map(|(x, _)| x),
+        saved_pos.map(|(_, y)| y),
+        raw_w,
+        raw_h,
+        work_rc.left,
+        work_rc.top,
+        work_rc.right,
+        work_rc.bottom,
+    );
+    window.set_inner_size(tao::dpi::PhysicalSize::new(cw as u32, ch as u32));
+    window.set_outer_position(tao::dpi::PhysicalPosition::new(cx, cy));
+
     storage::write_runtime_endpoint_with_hwnd(bound_port, &token, hwnd as isize);
     let elevated = is_process_elevated();
     unsafe {
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        let needed = (WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) as i32;
+        if (style & needed) != needed {
+            SetWindowLongW(hwnd, GWL_STYLE, style | needed);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
         // Bypass UIPI so Explorer Drag-and-Drop always works even when elevated
         DragAcceptFiles(hwnd, 1);
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYGLOBALDATA_MSG, MSGFLT_ALLOW, ptr::null_mut());
@@ -1690,7 +1860,9 @@ fn main() {
     let wv_data = storage::data_dir().join("webview2");
     let mut web_ctx = WebContext::new(Some(wv_data));
     let url = format!("http://127.0.0.1:{bound_port}/");
-    let mut wv_builder = WebViewBuilder::new_with_web_context(&mut web_ctx).with_url(&url);
+    let mut wv_builder = WebViewBuilder::new_with_web_context(&mut web_ctx)
+        .with_url(&url)
+        .with_background_color(theme_bg_rgba(&init_theme));
     if !elevated {
         let dd_proxy = proxy.clone();
         wv_builder = wv_builder.with_drag_drop_handler(move |ev| {
@@ -1705,6 +1877,25 @@ fn main() {
     }
     let webview = wv_builder.build(&window).expect("Failed to create WebView2");
 
+    if saved_max {
+        window.set_visible(true);
+        window.set_maximized(true);
+    } else {
+        window.set_visible(true);
+    }
+    unsafe {
+        sync_webview_to_client_rect(hwnd);
+    }
+    {
+        let sync_proxy = proxy.clone();
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let _ = sync_proxy.send_event(UserEvent::SyncWindowLayout);
+            tokio::time::sleep(Duration::from_millis(330)).await;
+            let _ = sync_proxy.send_event(UserEvent::SyncWindowLayout);
+        });
+    }
+
     if elevated {
         apply_elevated_drop_bypass(hwnd);
         let p_dd = proxy.clone();
@@ -1713,11 +1904,6 @@ fn main() {
             let _ = p_dd.send_event(UserEvent::RefreshElevatedDrop);
         });
     }
-
-    let (init_theme, init_accent, init_lang) = settings
-        .lock()
-        .map(|s| (s.theme.clone(), s.accent.clone(), storage::resolve_language(&s.language)))
-        .unwrap_or_else(|_| ("midnight".to_string(), "#8b5cf6".to_string(), "en".to_string()));
 
     let tray_proxy = proxy.clone();
     let tray_jobs = jobs.clone();
@@ -1823,11 +2009,12 @@ fn main() {
     }
 
     let hwnd_raw = hwnd as isize;
+    let startup_instant = std::time::Instant::now();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                persist_window_placement(&window, &settings);
+                persist_window_placement(&window, &settings, startup_instant);
                 let to_tray = settings.lock().map(|s| s.close_to_tray).unwrap_or(true);
                 if to_tray {
                     window.set_visible(false);
@@ -1842,23 +2029,35 @@ fn main() {
                 }
             }
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::Moved(_), .. } => {
-                persist_window_placement(&window, &settings);
+                persist_window_placement(&window, &settings, startup_instant);
+            }
+            Event::WindowEvent { event: WindowEvent::ScaleFactorChanged { .. }, .. } => {
+                unsafe { sync_webview_to_client_rect(hwnd_raw as HWND); }
+                let _ = proxy.send_event(UserEvent::SyncWindowLayout);
+                persist_window_placement(&window, &settings, startup_instant);
             }
             Event::UserEvent(ev) => match ev {
                 UserEvent::ShowWindow => {
                     window.set_visible(true);
                     window.set_minimized(false);
                     window.set_focus();
-                    unsafe { SetForegroundWindow(hwnd_raw as HWND); }
+                    unsafe {
+                        SetForegroundWindow(hwnd_raw as HWND);
+                        sync_webview_to_client_rect(hwnd_raw as HWND);
+                    }
                 }
                 UserEvent::HideToTray => {
-                    persist_window_placement(&window, &settings);
+                    persist_window_placement(&window, &settings, startup_instant);
                     window.set_visible(false);
                 }
                 UserEvent::MinimizeWindow => window.set_minimized(true),
                 UserEvent::ToggleMaximize => {
                     window.set_maximized(!window.is_maximized());
-                    persist_window_placement(&window, &settings);
+                    unsafe { sync_webview_to_client_rect(hwnd_raw as HWND); }
+                    persist_window_placement(&window, &settings, startup_instant);
+                }
+                UserEvent::SyncWindowLayout => {
+                    unsafe { sync_webview_to_client_rect(hwnd_raw as HWND); }
                 }
                 UserEvent::DragWindow => { let _ = window.drag_window(); }
                 UserEvent::DragResizeWindow(dir_s) => {
@@ -1867,7 +2066,7 @@ fn main() {
                     }
                 }
                 UserEvent::ExitApp => {
-                    persist_window_placement(&window, &settings);
+                    persist_window_placement(&window, &settings, startup_instant);
                     let _ = vrun.cleanup_all();
                     tray.destroy();
                     storage::clear_runtime_endpoint();

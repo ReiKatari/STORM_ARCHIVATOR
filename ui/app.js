@@ -738,7 +738,7 @@
   }
 
   function renderAboutAndSystem() {
-    const ver = state.system.version || "1.4.0";
+    const ver = state.system.version || "1.4.1";
     const modeLbl = state.system.portable ? t("foot_portable") : t("foot_installed");
     const dataDir = state.system.data_dir || "";
     const pathLine = $("sysDataDirLine");
@@ -864,7 +864,7 @@
     applyFallbackI18nDom();
 
     if ($("titlebarText")) $("titlebarText").textContent = "STORM ARCHIVATOR";
-    if ($("aboutVersion")) $("aboutVersion").textContent = state.system.version || "1.4.0";
+    if ($("aboutVersion")) $("aboutVersion").textContent = state.system.version || "1.4.1";
 
     applySettingsModalSize();
     rebuildLocalizedDropdowns();

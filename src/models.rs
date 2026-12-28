@@ -574,6 +574,7 @@ pub enum UserEvent {
     HideToTray,
     MinimizeWindow,
     ToggleMaximize,
+    SyncWindowLayout,
     DragWindow,
     DragResizeWindow(String),
     ExitApp,
@@ -596,6 +597,86 @@ pub enum UserEvent {
     CheckUpdateNow,
     ShowInExplorer(String),
     RefreshElevatedDrop,
+}
+
+/// Exact WebView2 startup background RGBA for all 13 STORM HYPERION 2026 themes
+/// so first paint never flashes white or mismatched dark chrome.
+pub fn theme_bg_rgba(theme: &str) -> (u8, u8, u8, u8) {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "day" | "storm day" | "storm_day" | "storm-day" => (248, 250, 253, 255),
+        "night" | "storm night" | "storm_night" | "storm-night" | "dark" => (6, 7, 10, 255),
+        "midnight" | "storm midnight" | "storm_midnight" | "storm-midnight" => (10, 9, 28, 255),
+        "dream" | "storm dream" | "storm_dream" | "storm-dream" => (228, 210, 252, 255),
+        "elements" | "storm elements" | "storm_elements" | "storm-elements" | "elemental" => {
+            (239, 237, 228, 255)
+        }
+        "gothic" | "storm gothic" | "storm_gothic" | "storm-gothic" => (16, 11, 20, 255),
+        "energy" | "storm energy" | "storm_energy" | "storm-energy" | "storm" => (9, 18, 30, 255),
+        "blade" | "storm blade" | "storm_blade" | "storm-blade" => (15, 18, 22, 255),
+        "electro" | "storm electro" | "storm_electro" | "storm-electro" => (6, 21, 34, 255),
+        "fantasy" | "storm fantasy" | "storm_fantasy" | "storm-fantasy" => (19, 14, 36, 255),
+        "cyberpunk_2077"
+        | "storm cyberpunk 2077"
+        | "storm_cyberpunk_2077"
+        | "storm-cyberpunk-2077"
+        | "cyberpunk" => (8, 7, 12, 255),
+        "warhammer_40k"
+        | "storm warhammer 40k"
+        | "storm_warhammer_40k"
+        | "storm-warhammer-40k"
+        | "warhammer" => (11, 9, 8, 255),
+        "city" | "storm city" | "storm_city" | "storm-city" => (185, 195, 209, 255),
+        _ => (248, 250, 253, 255),
+    }
+}
+
+/// Clamp desired window position and dimensions cleanly inside a monitor work area.
+pub fn clamp_rect_to_work_area(
+    desired_x: Option<i32>,
+    desired_y: Option<i32>,
+    desired_w: i32,
+    desired_h: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+) -> (i32, i32, i32, i32) {
+    let work_w = (work_right - work_left).max(900);
+    let work_h = (work_bottom - work_top).max(540);
+    let w = desired_w.clamp(1140_i32.min(work_w), work_w);
+    let h = desired_h.clamp(680_i32.min(work_h), work_h);
+    let max_x = (work_right - w).max(work_left);
+    let max_y = (work_bottom - h).max(work_top);
+    let x = match desired_x {
+        Some(dx) => dx.clamp(work_left, max_x),
+        None => work_left + ((work_right - work_left) - w).max(0) / 2,
+    };
+    let y = match desired_y {
+        Some(dy) => dy.clamp(work_top, max_y),
+        None => work_top + ((work_bottom - work_top) - h).max(0) / 2,
+    };
+    (x, y, w, h)
+}
+
+/// Guard against persisting maximized or full-work-area dimensions as normal restored bounds.
+pub fn should_persist_normal_bounds(
+    is_max: bool,
+    w: u32,
+    h: u32,
+    work_w: i32,
+    work_h: i32,
+) -> bool {
+    if is_max || w < 600 || h < 400 {
+        return false;
+    }
+    if work_w > 0 && work_h > 0 {
+        let ww = work_w as u32;
+        let wh = work_h as u32;
+        if w >= ww.saturating_sub(2) && h >= wh.saturating_sub(2) {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

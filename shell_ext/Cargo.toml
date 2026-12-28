@@ -1,6 +1,6 @@
 [package]
 name = "storm_shell_ext"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 license = "MIT"
 description = "STORM ARCHIVATOR Windows 11 Modern Explorer Context Menu Extension (IExplorerCommand)"
