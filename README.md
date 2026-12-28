@@ -159,15 +159,15 @@
 
 <div>
 
-****STORM ARCHIVATOR** - Ultraschneller Multi-Thread-Archivierer in Rust mit STORM HYPER VELVET Oberflaeche und ueber 160 Formaten.**
+****STORM ARCHIVATOR** - Ultraschneller Multi-Thread-Archivierer in Rust mit STORM HYPER VELVET Oberfläche und über 160 Formaten.**
 
-- Parallele HyperZIP-Engine fuer ZIP und ZIP+Zstd mit Smart Auto-Store Entropieanalyse und GF(2)-CRC32-Kombination.
+- Parallele HyperZIP-Engine für ZIP und ZIP+Zstd mit Smart Auto-Store Entropieanalyse und GF(2)-CRC32-Kombination.
 - Reiner Rust-RAR5-Kompressor ohne WinRAR sowie paralleles 7Z mit BCJ-x86-Filter und Woerterbuechern bis 64 MB.
-- Unterstuetzung fuer ueber 160 Formate inklusive TAR.ZST (LDM 128 MB), TAR.XZ, TAR.BR, LZ4, ISO und Spiel-Container.
-- Zero-Disk RAM Studio mit HTTP-206-Streaming und temporaerer Sandbox fuer direktes Ausfuehren ohne Entpacken.
-- Natives Windows-11-Kontextmenue fuer leise Hintergrund-Packvorgänge und site-gebundener DPAPI-Passworttresor.
+- Unterstützung für über 160 Formate inklusive TAR.ZST (LDM 128 MB), TAR.XZ, TAR.BR, LZ4, ISO und Spiel-Container.
+- Zero-Disk RAM Studio mit HTTP-206-Streaming und temporaerer Sandbox für direktes Ausführen ohne Entpacken.
+- Natives Windows-11-Kontextmenü für leise Hintergrund-Packvorgänge und site-gebundener DPAPI-Passworttresor.
 
-Laden Sie Setup.exe fuer die vollstaendige Installation oder Portable.zip herunter, oder kompilieren Sie aus den Quellen mit cargo build --release.
+Laden Sie Setup.exe für die vollständige Installation oder Portable.zip herunter, oder kompilieren Sie aus den Quellen mit cargo build --release.
 
 </div>
 
