@@ -1,9 +1,0 @@
-{
-  "schema": "storm.design.parity/2",
-  "project": "STORM ARCHIVATOR",
-  "design_system_version": "3.0.0",
-  "approved_preset": "STORM HYPERION 2026",
-  "manifest_sha256": "d90eb65bc4511ef79dae6206f4441b849f661b5416caeaf8eee5ba31f6959915",
-  "rust_migration_status": "native_rust",
-  "owner_council": "storm-team-archivator"
-}
