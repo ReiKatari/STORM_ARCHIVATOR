@@ -48,14 +48,20 @@ fn decode_cp437(raw: &[u8]) -> String {
         .collect()
 }
 
-fn decode_sfx_filename(raw: &[u8], utf8_flag: bool) -> String {
-    if utf8_flag || raw.is_ascii() {
-        return String::from_utf8_lossy(raw).into_owned();
+fn count_plausible_cyrillic(s: &str) -> usize {
+    let mut score = 0usize;
+    for c in s.chars() {
+        if ('\u{0410}'..='\u{044F}').contains(&c) || c == 'Ё' || c == 'ё' {
+            score += 2;
+        } else if ('\u{2500}'..='\u{259F}').contains(&c) {
+            // Box-drawing chars strongly signal wrong CP866 decoding (e.g. Win1251 A-YA bytes)
+            return 0;
+        }
     }
-    if let Ok(s) = std::str::from_utf8(raw) {
-        return s.to_string();
-    }
-    let (cp866_str, _, _) = encoding_rs::IBM866.decode(raw);
+    score
+}
+
+fn is_mostly_cp866_bytes(raw: &[u8]) -> bool {
     let mut non_ascii = 0usize;
     let mut cyr_bytes = 0usize;
     for &b in raw {
@@ -66,8 +72,40 @@ fn decode_sfx_filename(raw: &[u8], utf8_flag: bool) -> String {
             }
         }
     }
-    let has_box = cp866_str.chars().any(|c| ('\u{2500}'..='\u{259F}').contains(&c));
-    if !has_box && non_ascii > 0 && cyr_bytes * 4 >= non_ascii * 3 {
+    non_ascii > 0 && cyr_bytes * 4 >= non_ascii * 3
+}
+
+fn is_mostly_cp1251_bytes(raw: &[u8]) -> bool {
+    let mut non_ascii = 0usize;
+    let mut cyr_bytes = 0usize;
+    for &b in raw {
+        if b >= 0x80 {
+            non_ascii += 1;
+            if (0xC0..=0xFF).contains(&b) || b == 0xA8 || b == 0xB8 {
+                cyr_bytes += 1;
+            }
+        }
+    }
+    non_ascii > 0 && cyr_bytes * 4 >= non_ascii * 3
+}
+
+fn decode_sfx_filename(raw: &[u8], utf8_flag: bool) -> String {
+    if utf8_flag || raw.is_ascii() {
+        return String::from_utf8_lossy(raw).into_owned();
+    }
+    if let Ok(s) = std::str::from_utf8(raw) {
+        return s.to_string();
+    }
+    let (cp866_str, _, _) = encoding_rs::IBM866.decode(raw);
+    let (w1251_str, _, _) = encoding_rs::WINDOWS_1251.decode(raw);
+    let cp866_score = count_plausible_cyrillic(&cp866_str);
+    let w1251_score = count_plausible_cyrillic(&w1251_str);
+
+    if cp866_score >= w1251_score && cp866_score > 0 && is_mostly_cp866_bytes(raw) {
+        cp866_str.into_owned()
+    } else if w1251_score > 0 && (w1251_score > cp866_score || is_mostly_cp1251_bytes(raw)) {
+        w1251_str.into_owned()
+    } else if cp866_score > 0 {
         cp866_str.into_owned()
     } else {
         decode_cp437(raw)
@@ -193,14 +231,154 @@ fn unique_collision_safe_path(path: &Path) -> PathBuf {
         return path.to_path_buf();
     }
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let is_dir = path.is_dir();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("extracted");
+    let (stem, ext) = if is_dir {
+        (name.to_string(), None)
+    } else if let (Some(s), Some(e)) = (
+        path.file_stem().and_then(|s| s.to_str()),
+        path.extension().and_then(|e| e.to_str()),
+    ) {
+        if !s.is_empty() && name != format!(".{e}") {
+            (s.to_string(), Some(e.to_string()))
+        } else {
+            (name.to_string(), None)
+        }
+    } else {
+        (name.to_string(), None)
+    };
     for idx in 2..=100_000usize {
-        let cand = parent.join(format!("{name} ({idx})"));
+        let cand_name = match &ext {
+            Some(e) => format!("{stem} ({idx}).{e}"),
+            None => format!("{stem} ({idx})"),
+        };
+        let cand = parent.join(cand_name);
         if fs::symlink_metadata(&cand).is_err() {
             return cand;
         }
     }
     path.to_path_buf()
+}
+
+struct SfxExtractPlan {
+    target_dir: PathBuf,
+    strip_prefix: Option<String>,
+    is_single_file: bool,
+}
+
+fn plan_sfx_extract(
+    base_dest: &Path,
+    stem: &str,
+    parsed: &[SfxCdEntry],
+    explicit_out: bool,
+) -> SfxExtractPlan {
+    let mut non_junk_count = 0usize;
+    let mut roots: HashMap<String, String> = HashMap::new();
+    let mut any_nested = false;
+
+    for entry in parsed {
+        if is_os_junk_entry(&entry.name) {
+            continue;
+        }
+        let norm = entry.name.replace('\\', "/");
+        let trimmed = norm.trim_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        non_junk_count += 1;
+        if entry.is_dir || trimmed.contains('/') {
+            any_nested = true;
+        }
+        if let Some(first) = trimmed.split('/').next() {
+            if !first.is_empty() {
+                roots
+                    .entry(first.to_lowercase())
+                    .or_insert_with(|| first.to_string());
+            }
+        }
+    }
+
+    let is_single_file = non_junk_count == 1 && roots.len() == 1 && !any_nested;
+    let single_root_dir = if !is_single_file && roots.len() == 1 {
+        roots.into_values().next()
+    } else {
+        None
+    };
+
+    if explicit_out {
+        if let Some(root) = single_root_dir {
+            let dest_leaf = base_dest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(strip_collision_suffix)
+                .unwrap_or("");
+            let strip_prefix = if !dest_leaf.is_empty() && dest_leaf.to_lowercase() == root.to_lowercase() {
+                Some(root)
+            } else {
+                None
+            };
+            return SfxExtractPlan {
+                target_dir: base_dest.to_path_buf(),
+                strip_prefix,
+                is_single_file: false,
+            };
+        }
+        return SfxExtractPlan {
+            target_dir: base_dest.to_path_buf(),
+            strip_prefix: None,
+            is_single_file,
+        };
+    }
+
+    if non_junk_count == 0 {
+        return SfxExtractPlan {
+            target_dir: unique_collision_safe_path(&base_dest.join(stem)),
+            strip_prefix: None,
+            is_single_file: false,
+        };
+    }
+
+    if is_single_file {
+        return SfxExtractPlan {
+            target_dir: base_dest.to_path_buf(),
+            strip_prefix: None,
+            is_single_file: true,
+        };
+    }
+
+    if let Some(root) = single_root_dir {
+        let base_leaf = base_dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(strip_collision_suffix)
+            .unwrap_or("");
+        if !base_leaf.is_empty() && base_leaf.to_lowercase() == root.to_lowercase() {
+            return SfxExtractPlan {
+                target_dir: base_dest.to_path_buf(),
+                strip_prefix: Some(root),
+                is_single_file: false,
+            };
+        }
+        let candidate = base_dest.join(&root);
+        if fs::symlink_metadata(&candidate).is_ok() {
+            return SfxExtractPlan {
+                target_dir: unique_collision_safe_path(&candidate),
+                strip_prefix: Some(root),
+                is_single_file: false,
+            };
+        }
+        return SfxExtractPlan {
+            target_dir: base_dest.to_path_buf(),
+            strip_prefix: None,
+            is_single_file: false,
+        };
+    }
+
+    SfxExtractPlan {
+        target_dir: unique_collision_safe_path(&base_dest.join(stem)),
+        strip_prefix: None,
+        is_single_file: false,
+    }
 }
 
 fn strip_collision_suffix(leaf: &str) -> &str {
@@ -241,7 +419,12 @@ struct SfxCdEntry {
     local_off: u64,
 }
 
-fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
+fn extract_self_zip(
+    data: &[u8],
+    base_dest: &Path,
+    stem: &str,
+    explicit_out: bool,
+) -> Result<(usize, u64, PathBuf), String> {
     if data.len() < 22 {
         return Err("Archive trailer missing".to_string());
     }
@@ -372,51 +555,34 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
         ));
     }
 
-    // Pre-scan non-junk entries to unwrap matching single root dir (avoid <stem>/<stem>/)
-    let mut roots: HashMap<String, String> = HashMap::new();
-    let mut any_nested = false;
-    for entry in &parsed {
-        if is_os_junk_entry(&entry.name) {
-            continue;
-        }
-        let norm = entry.name.replace('\\', "/");
-        let trimmed = norm.trim_matches('/');
-        if trimmed.is_empty() {
-            continue;
-        }
-        if entry.is_dir || trimmed.contains('/') {
-            any_nested = true;
-        }
-        if let Some(first) = trimmed.split('/').next() {
-            if !first.is_empty() {
-                roots.entry(first.to_lowercase()).or_insert_with(|| first.to_string());
-            }
-        }
-    }
-
-    let strip_prefix: Option<String> = if any_nested && roots.len() == 1 {
-        let (root_lower, root_orig) = roots.into_iter().next().unwrap();
-        let dest_leaf = dest
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(strip_collision_suffix)
-            .unwrap_or("");
-        if !dest_leaf.is_empty() && dest_leaf.to_lowercase() == root_lower {
-            Some(root_orig)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let plan = plan_sfx_extract(base_dest, stem, &parsed, explicit_out);
+    let dest = &plan.target_dir;
+    let target_existed_before = dest.exists();
 
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let dest_canon = fs::canonicalize(dest).map_err(|e| format!("Invalid destination {}: {e}", dest.display()))?;
     if let Ok(meta) = fs::symlink_metadata(&dest_canon) {
         if is_reparse_or_symlink(&meta) {
+            if !target_existed_before {
+                let _ = fs::remove_dir_all(dest);
+            }
             return Err("Extraction destination cannot be a symlink/reparse point".to_string());
         }
     }
+
+    let mut created_files: Vec<PathBuf> = Vec::new();
+    let mut created_dirs: Vec<PathBuf> = Vec::new();
+    let cleanup_partial = |c_files: &[PathBuf], c_dirs: &[PathBuf]| {
+        for fp in c_files {
+            let _ = fs::remove_file(fp);
+        }
+        for dp in c_dirs.iter().rev() {
+            let _ = fs::remove_dir(dp);
+        }
+        if !target_existed_before {
+            let _ = fs::remove_dir_all(dest);
+        }
+    };
 
     let mut files = 0usize;
     let mut total_bytes = 0u64;
@@ -425,43 +591,88 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
         if is_os_junk_entry(&entry.name) {
             continue;
         }
-        let rel_str = strip_root_prefix(&entry.name, strip_prefix.as_deref());
-        if rel_str.is_empty() && strip_prefix.is_some() {
+        let rel_str = strip_root_prefix(&entry.name, plan.strip_prefix.as_deref());
+        if rel_str.is_empty() && plan.strip_prefix.is_some() {
             continue;
         }
-        let target = safe_join_contained(&dest_canon, rel_str)?;
+        let mut target = match safe_join_contained(&dest_canon, rel_str) {
+            Ok(p) => p,
+            Err(e) => {
+                cleanup_partial(&created_files, &created_dirs);
+                return Err(e);
+            }
+        };
 
         if entry.is_dir {
-            fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            if !target.exists() {
+                if let Err(e) = fs::create_dir_all(&target) {
+                    cleanup_partial(&created_files, &created_dirs);
+                    return Err(e.to_string());
+                }
+                created_dirs.push(target);
+            }
             continue;
         }
 
-        let lo = usize::try_from(entry.local_off)
-            .map_err(|_| format!("Invalid local offset for {}", entry.name))?;
-        let lo_hdr_end = lo
-            .checked_add(30)
-            .ok_or_else(|| format!("Local header overflow for {}", entry.name))?;
+        if plan.is_single_file && fs::symlink_metadata(&target).is_ok() {
+            target = unique_collision_safe_path(&target);
+        }
+
+        let lo = match usize::try_from(entry.local_off) {
+            Ok(v) => v,
+            Err(_) => {
+                cleanup_partial(&created_files, &created_dirs);
+                return Err(format!("Invalid local offset for {}", entry.name));
+            }
+        };
+        let lo_hdr_end = match lo.checked_add(30) {
+            Some(v) => v,
+            None => {
+                cleanup_partial(&created_files, &created_dirs);
+                return Err(format!("Local header overflow for {}", entry.name));
+            }
+        };
         if lo_hdr_end > data.len() || &data[lo..lo + 4] != b"PK\x03\x04" {
+            cleanup_partial(&created_files, &created_dirs);
             return Err(format!("Corrupt local header for {}", entry.name));
         }
         let ln = read_u16_le(data, lo + 26) as usize;
         let le = read_u16_le(data, lo + 28) as usize;
-        let pay_s = lo_hdr_end
-            .checked_add(ln)
-            .and_then(|v| v.checked_add(le))
-            .ok_or_else(|| format!("Payload start overflow for {}", entry.name))?;
-        let csz = usize::try_from(entry.comp_sz)
-            .map_err(|_| format!("Invalid packed size for {}", entry.name))?;
-        let pay_e = pay_s
-            .checked_add(csz)
-            .ok_or_else(|| format!("Payload end overflow for {}", entry.name))?;
+        let pay_s = match lo_hdr_end.checked_add(ln).and_then(|v| v.checked_add(le)) {
+            Some(v) => v,
+            None => {
+                cleanup_partial(&created_files, &created_dirs);
+                return Err(format!("Payload start overflow for {}", entry.name));
+            }
+        };
+        let csz = match usize::try_from(entry.comp_sz) {
+            Ok(v) => v,
+            Err(_) => {
+                cleanup_partial(&created_files, &created_dirs);
+                return Err(format!("Invalid packed size for {}", entry.name));
+            }
+        };
+        let pay_e = match pay_s.checked_add(csz) {
+            Some(v) => v,
+            None => {
+                cleanup_partial(&created_files, &created_dirs);
+                return Err(format!("Payload end overflow for {}", entry.name));
+            }
+        };
         if pay_e > data.len() {
+            cleanup_partial(&created_files, &created_dirs);
             return Err(format!("Truncated payload for {}", entry.name));
         }
         let payload = &data[pay_s..pay_e];
 
         if let Some(p) = target.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            if !p.exists() {
+                if let Err(e) = fs::create_dir_all(p) {
+                    cleanup_partial(&created_files, &created_dirs);
+                    return Err(e.to_string());
+                }
+                created_dirs.push(p.to_path_buf());
+            }
         }
         let write_res: Result<(u64, u32), String> = (|| {
             let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target).map_err(|e| e.to_string())?);
@@ -522,23 +733,44 @@ fn extract_self_zip(data: &[u8], dest: &Path) -> Result<(usize, u64), String> {
         })();
         match write_res {
             Ok((written, _)) => {
-                total_bytes = total_bytes
-                    .checked_add(written)
-                    .ok_or_else(|| "Total extracted size overflow".to_string())?;
+                created_files.push(target.clone());
+                total_bytes = match total_bytes.checked_add(written) {
+                    Some(v) => v,
+                    None => {
+                        cleanup_partial(&created_files, &created_dirs);
+                        return Err("Total extracted size overflow".to_string());
+                    }
+                };
                 if total_bytes > MAX_TOTAL_BYTES {
-                    let _ = fs::remove_file(&target);
+                    cleanup_partial(&created_files, &created_dirs);
                     return Err("Extracted data exceeds 64 GiB SFX limit".to_string());
                 }
                 files += 1;
             }
             Err(e) => {
                 let _ = fs::remove_file(&target);
+                cleanup_partial(&created_files, &created_dirs);
                 return Err(e);
             }
         }
     }
-    Ok((files, total_bytes))
+    Ok((files, total_bytes, plan.target_dir))
 }
+
+#[cfg(target_os = "windows")]
+fn attach_parent_console() {
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_parent_console() {}
 
 #[cfg(target_os = "windows")]
 fn show_msg(title: &str, text: &str, is_err: bool) {
@@ -560,54 +792,78 @@ fn show_msg(title: &str, text: &str, is_err: bool) {
 #[cfg(not(target_os = "windows"))]
 fn show_msg(_title: &str, _text: &str, _is_err: bool) {}
 
+fn fail_sfx(silent: bool, code: &str, msg: &str) -> ! {
+    eprintln!("STORM_SFX_ERROR [{code}]: {msg}");
+    if !silent {
+        show_msg("STORM ARCHIVATOR SFX", msg, true);
+    }
+    std::process::exit(1);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let silent = args.iter().any(|a| a == "--silent" || a == "-y");
+    let help = args.iter().any(|a| a == "--help" || a == "-h");
+    if silent || help {
+        attach_parent_console();
+    }
+    if help {
+        let usage = "STORM ARCHIVATOR SFX\nUsage: <archive>.exe [-o <output_dir> | --out <output_dir>] [--silent | -y] [--help | -h]";
+        println!("{usage}");
+        if !silent {
+            show_msg("STORM ARCHIVATOR SFX", usage, false);
+        }
+        return;
+    }
+
+    let mut out_override: Option<PathBuf> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-o" || a == "--out" {
+            let next = args.get(i + 1).map(|s| s.as_str()).unwrap_or("");
+            if next.is_empty()
+                || matches!(next, "--silent" | "-y" | "--help" | "-h" | "-o" | "--out")
+            {
+                fail_sfx(silent, "INVALID_ARGS", &format!("Missing output directory path after {a}"));
+            }
+            out_override = Some(PathBuf::from(next));
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+
     let exe = match std::env::current_exe() {
         Ok(p) => p,
-        Err(e) => {
-            if !silent { show_msg("STORM ARCHIVATOR SFX", &e.to_string(), true); }
-            std::process::exit(1);
-        }
+        Err(e) => fail_sfx(silent, "EXE_PATH", &e.to_string()),
     };
     let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("extracted");
-    let dest = if let Some(pos) = args.iter().position(|a| a == "-o" || a == "--out") {
-        args.get(pos + 1)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| unique_collision_safe_path(&exe.parent().unwrap_or(Path::new(".")).join(stem)))
-    } else {
-        unique_collision_safe_path(&exe.parent().unwrap_or(Path::new(".")).join(stem))
+    let (base_dest, explicit_out) = match out_override {
+        Some(dir) => (dir, true),
+        None => (exe.parent().unwrap_or(Path::new(".")).to_path_buf(), false),
     };
 
     let file = match File::open(&exe) {
         Ok(f) => f,
-        Err(e) => {
-            if !silent { show_msg("STORM ARCHIVATOR SFX", &e.to_string(), true); }
-            std::process::exit(1);
-        }
+        Err(e) => fail_sfx(silent, "OPEN_EXE", &e.to_string()),
     };
     let mmap = match unsafe { memmap2::Mmap::map(&file) } {
         Ok(m) => m,
-        Err(e) => {
-            if !silent { show_msg("STORM ARCHIVATOR SFX", &e.to_string(), true); }
-            std::process::exit(1);
-        }
+        Err(e) => fail_sfx(silent, "MMAP_EXE", &e.to_string()),
     };
 
-    match extract_self_zip(&mmap, &dest) {
-        Ok((files, bytes)) => {
+    match extract_self_zip(&mmap, &base_dest, stem, explicit_out) {
+        Ok((files, bytes, actual_dest)) => {
             if !silent {
                 let mb = bytes as f64 / (1024.0 * 1024.0);
                 show_msg(
                     "STORM ARCHIVATOR SFX",
-                    &format!("Extracted {files} files ({mb:.2} MB) to:\n{}", dest.display()),
+                    &format!("Extracted {files} files ({mb:.2} MB) to:\n{}", actual_dest.display()),
                     false,
                 );
             }
         }
-        Err(e) => {
-            if !silent { show_msg("STORM ARCHIVATOR SFX", &e, true); }
-            std::process::exit(1);
-        }
+        Err(e) => fail_sfx(silent, "EXTRACT_FAILED", &e),
     }
 }

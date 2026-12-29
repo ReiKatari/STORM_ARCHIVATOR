@@ -2,21 +2,64 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Version = "1.4.1"
+$Version = "1.4.2"
+
+# Fail-closed version parity check across Cargo.toml, shell_ext, AppxManifest, and StormInstaller
+$CargoToml = Get-Content (Join-Path $Root "Cargo.toml") -Raw -Encoding UTF8
+if ($CargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"' -or $Matches[1] -ne $Version) {
+    throw "Version mismatch in Cargo.toml: expected '$Version', found '$($Matches[1])'"
+}
+$ShellCargoToml = Get-Content (Join-Path $Root "shell_ext\Cargo.toml") -Raw -Encoding UTF8
+if ($ShellCargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"' -or $Matches[1] -ne $Version) {
+    throw "Version mismatch in shell_ext/Cargo.toml: expected '$Version', found '$($Matches[1])'"
+}
+$AppxManifest = Get-Content (Join-Path $Root "shell_ext\AppxManifest.xml") -Raw -Encoding UTF8
+if ($AppxManifest -notmatch '<Identity[^>]*\bVersion="([^"]+)"' -or $Matches[1] -ne "$Version.0") {
+    throw "Version mismatch in shell_ext/AppxManifest.xml: expected '$Version.0', found '$($Matches[1])'"
+}
+$InstallerCsproj = Get-Content (Join-Path $Root "installer\StormArchivator.Installer.csproj") -Raw -Encoding UTF8
+if ($InstallerCsproj -notmatch '<Version>([^<]+)</Version>' -or $Matches[1] -ne $Version) {
+    throw "Version mismatch in installer/StormArchivator.Installer.csproj <Version>: expected '$Version', found '$($Matches[1])'"
+}
+if ($InstallerCsproj -notmatch '<AssemblyVersion>([^<]+)</AssemblyVersion>' -or $Matches[1] -ne "$Version.0") {
+    throw "Version mismatch in installer/StormArchivator.Installer.csproj <AssemblyVersion>: expected '$Version.0', found '$($Matches[1])'"
+}
+if ($InstallerCsproj -notmatch '<FileVersion>([^<]+)</FileVersion>' -or $Matches[1] -ne "$Version.0") {
+    throw "Version mismatch in installer/StormArchivator.Installer.csproj <FileVersion>: expected '$Version.0', found '$($Matches[1])'"
+}
+$InstallerProgram = Get-Content (Join-Path $Root "installer\Program.cs") -Raw -Encoding UTF8
+if ($InstallerProgram -notmatch 'private\s+const\s+string\s+AppVersion\s*=\s*"([^"]+)"' -or $Matches[1] -ne $Version) {
+    throw "Version mismatch in installer/Program.cs AppVersion: expected '$Version', found '$($Matches[1])'"
+}
+
 $PropsPath = "F:\STORM ALL PROJECTS\.storm-secrets\storm_signing.properties"
 if (-not (Test-Path $PropsPath)) {
     throw "Signing properties not found at $PropsPath"
 }
 $Props = @{}
-Get-Content $PropsPath | ForEach-Object {
-    $line = $_.Trim()
+$CertPassSecure = $null
+foreach ($rawLine in [System.IO.File]::ReadLines($PropsPath)) {
+    $line = $rawLine.Trim()
     if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
         $idx = $line.IndexOf("=")
-        $Props[$line.Substring(0, $idx).Trim()] = $line.Substring($idx + 1).Trim()
+        $key = $line.Substring(0, $idx).Trim()
+        $val = $line.Substring($idx + 1).Trim()
+        if ($key -eq "STORM_CERT_PASSWORD") {
+            if (-not [string]::IsNullOrEmpty($val)) {
+                $CertPassSecure = New-Object System.Security.SecureString
+                foreach ($ch in $val.ToCharArray()) {
+                    $CertPassSecure.AppendChar($ch)
+                }
+                $CertPassSecure.MakeReadOnly()
+            }
+            $val = $null
+        } else {
+            $Props[$key] = $val
+        }
     }
+    $line = $null
 }
 $PfxFile = $Props["STORM_PFX_FILE"]
-$CertPass = $Props["STORM_CERT_PASSWORD"]
 $SignTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
 if (-not $SignTool) { throw "signtool.exe not found" }
 $MakeAppx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
@@ -54,31 +97,6 @@ Copy-Item $ReleaseShellDll $StagedShellDll -Force
 $Thumbprint = ""
 $EphemeralCertThumbprint = ""
 $ConfiguredSha1 = if ($Props["CERT_SHA1"]) { $Props["CERT_SHA1"] } elseif ($Props["STORM_CERT_THUMBPRINT"]) { $Props["STORM_CERT_THUMBPRINT"] } else { "" }
-if ($ConfiguredSha1) {
-    $ConfiguredSha1 = $ConfiguredSha1.Trim().ToUpperInvariant()
-    $existingCert = Get-ChildItem -Path "Cert:\CurrentUser\My\$ConfiguredSha1" -ErrorAction SilentlyContinue
-    if ($existingCert -and $existingCert.HasPrivateKey) {
-        $Thumbprint = $ConfiguredSha1
-    }
-}
-if (-not $Thumbprint) {
-    if (-not $PfxFile -or -not (Test-Path $PfxFile)) {
-        throw "Signing PFX not found at '$PfxFile' and no usable private-key cert found in Cert:\CurrentUser\My."
-    }
-    if ([string]::IsNullOrEmpty($CertPass)) {
-        throw "STORM_CERT_PASSWORD missing in $PropsPath"
-    }
-    $secPass = ConvertTo-SecureString -String $CertPass -AsPlainText -Force
-    $CertPass = $null
-    $Props["STORM_CERT_PASSWORD"] = $null
-    $importedCert = Import-PfxCertificate -FilePath $PfxFile -CertStoreLocation "Cert:\CurrentUser\My" -Password $secPass -Exportable:$false
-    $secPass.Dispose()
-    if (-not $importedCert -or -not $importedCert.Thumbprint) {
-        throw "Failed to import ephemeral signing certificate from $PfxFile"
-    }
-    $Thumbprint = $importedCert.Thumbprint.ToUpperInvariant()
-    $EphemeralCertThumbprint = $Thumbprint
-}
 
 function Invoke-StormSign {
     param(
@@ -87,7 +105,7 @@ function Invoke-StormSign {
     )
     Write-Host "[SIGN] Signing $(Split-Path -Leaf $FilePath)..."
     $tsOk = $false
-    foreach ($tsUrl in @("http://timestamp.digicert.com", "http://timestamp.sectigo.com")) {
+    foreach ($tsUrl in @("https://timestamp.globalsign.com/tsa/r6advanced1", "http://timestamp.digicert.com", "http://timestamp.sectigo.com", "http://tsa.starfieldtech.com")) {
         & $SignTool sign /sha1 $Thumbprint /fd SHA256 /tr $tsUrl /td SHA256 /d $Description $FilePath
         if ($LASTEXITCODE -eq 0) {
             $tsOk = $true
@@ -101,6 +119,27 @@ function Invoke-StormSign {
 }
 
 try {
+if ($ConfiguredSha1) {
+    $ConfiguredSha1 = $ConfiguredSha1.Trim().ToUpperInvariant()
+    $existingCert = Get-ChildItem -Path "Cert:\CurrentUser\My\$ConfiguredSha1" -ErrorAction SilentlyContinue
+    if ($existingCert -and $existingCert.HasPrivateKey) {
+        $Thumbprint = $ConfiguredSha1
+    }
+}
+if (-not $Thumbprint) {
+    if (-not $PfxFile -or -not (Test-Path $PfxFile)) {
+        throw "Signing PFX not found at '$PfxFile' and no usable private-key cert found in Cert:\CurrentUser\My."
+    }
+    if ($null -eq $CertPassSecure -or $CertPassSecure.Length -eq 0) {
+        throw "STORM_CERT_PASSWORD missing in $PropsPath"
+    }
+    $importedCert = Import-PfxCertificate -FilePath $PfxFile -CertStoreLocation "Cert:\CurrentUser\My" -Password $CertPassSecure -Exportable:$false
+    if (-not $importedCert -or -not $importedCert.Thumbprint) {
+        throw "Failed to import ephemeral signing certificate from $PfxFile"
+    }
+    $Thumbprint = $importedCert.Thumbprint.ToUpperInvariant()
+    $EphemeralCertThumbprint = $Thumbprint
+}
 Invoke-StormSign -FilePath $StagedExe -Description "STORM ARCHIVATOR"
 Invoke-StormSign -FilePath $StagedSfx -Description "STORM ARCHIVATOR SFX"
 Invoke-StormSign -FilePath $StagedShellDll -Description "STORM ARCHIVATOR Shell Extension"
@@ -226,6 +265,11 @@ foreach ($bin in @($StagedExe, $StagedSfx, $StagedShellDll, $StagedMsix, $SetupD
     }
 }
 } finally {
+    if ($CertPassSecure) {
+        $CertPassSecure.Dispose()
+        $CertPassSecure = $null
+    }
+    $Thumbprint = $null
     if ($EphemeralCertThumbprint) {
         $certPath = "Cert:\CurrentUser\My\$EphemeralCertThumbprint"
         if (Test-Path $certPath) {
@@ -235,5 +279,6 @@ foreach ($bin in @($StagedExe, $StagedSfx, $StagedShellDll, $StagedMsix, $SetupD
                 Remove-Item -Path $certPath -Force -ErrorAction SilentlyContinue
             }
         }
+        $EphemeralCertThumbprint = $null
     }
 }

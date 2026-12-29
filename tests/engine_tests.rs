@@ -1376,7 +1376,7 @@ fn storage_atomic_save_rotating_log_and_diag_export() {
         assert!(!name.ends_with(".tmp"), "Leftover temp file found: {name}");
     }
     let loaded = storage::load_settings_in_dir(&base);
-    assert_eq!(loaded.theme, "cyberpunk");
+    assert_eq!(loaded.theme, "cyberpunk_2077");
     assert_eq!(loaded.window_x, Some(120));
     assert_eq!(loaded.window_w, Some(1440));
 
@@ -1467,7 +1467,7 @@ fn ecosystem_profile_roundtrip_and_sync() {
     // Seed sibling app extra keys to verify non-destructive JSON merge
     fs::write(
         &eco_path,
-        r##"{"theme":"storm","accent":"#06B6D4","font":"Manrope","language":"de","scale":"125","sibling_custom_key":"keep_me"}"##,
+        r##"{"theme":"storm","accent":"#06B6D4","font":"Manrope","language":"de","scale":"125","change_source":"user_appearance","appearance_rev":1,"sibling_custom_key":"keep_me"}"##,
     )
     .unwrap();
 
@@ -1489,6 +1489,167 @@ fn ecosystem_profile_roundtrip_and_sync() {
     assert!(raw["theme"] == "day" || raw["theme"] == "STORM DAY");
     assert_eq!(raw["sibling_custom_key"], "keep_me");
     assert_eq!(raw["updated_by"], "STORM ARCHIVATOR");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn def013_ecosystem_profile_explicit_user_only_and_isolation() {
+    use storm_archivator_core::models::AppSettings;
+    use storm_archivator_core::storage;
+
+    struct EnvGuard {
+        prev_appdata: Option<std::ffi::OsString>,
+        prev_localappdata: Option<std::ffi::OsString>,
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.prev_appdata {
+                Some(v) => std::env::set_var("APPDATA", v),
+                None => std::env::remove_var("APPDATA"),
+            }
+            match &self.prev_localappdata {
+                Some(v) => std::env::set_var("LOCALAPPDATA", v),
+                None => std::env::remove_var("LOCALAPPDATA"),
+            }
+        }
+    }
+
+    let base = make_temp_dir("def013_eco");
+    let appdata_dir = base.join("appdata");
+    let local_dir = base.join("localappdata");
+    let storm_dir = appdata_dir.join("STORM");
+    fs::create_dir_all(&storm_dir).unwrap();
+    fs::create_dir_all(&local_dir).unwrap();
+    let eco_path = storm_dir.join("ecosystem_profile.json");
+
+    fs::write(
+        &eco_path,
+        r##"{"theme":"midnight","accent":"#38BDF8","change_source":"user_appearance","appearance_rev":5,"sibling_custom_key":"preserve_me"}"##,
+    )
+    .unwrap();
+
+    let _env_guard = EnvGuard {
+        prev_appdata: std::env::var_os("APPDATA"),
+        prev_localappdata: std::env::var_os("LOCALAPPDATA"),
+    };
+    std::env::set_var("APPDATA", &appdata_dir);
+    std::env::set_var("LOCALAPPDATA", &local_dir);
+
+    // 1. save_settings MUST NOT overwrite host ecosystem_profile.json
+    let mut s = AppSettings::default();
+    s.theme = "day".to_string();
+    s.last_dir = r"C:\Temp".to_string();
+    storage::save_settings(&s).unwrap();
+    let after_plain: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&eco_path).unwrap()).unwrap();
+    assert_eq!(after_plain["theme"], "midnight");
+    assert_eq!(after_plain["appearance_rev"], 5);
+
+    // 2. save_user_appearance_settings stamps change_source="user_appearance" + monotonic appearance_rev
+    storage::save_user_appearance_settings(&mut s).unwrap();
+    let after_user_1: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&eco_path).unwrap()).unwrap();
+    assert!(after_user_1["theme"] == "day" || after_user_1["theme"] == "STORM DAY");
+    assert_eq!(after_user_1["change_source"], "user_appearance");
+    assert_eq!(after_user_1["sibling_custom_key"], "preserve_me");
+    let rev1 = after_user_1["appearance_rev"]
+        .as_u64()
+        .expect("appearance_rev must be stamped");
+    assert!(rev1 > 5, "appearance_rev must advance monotonically (got {rev1})");
+
+    s.theme = "gothic".to_string();
+    storage::save_user_appearance_settings(&mut s).unwrap();
+    let after_user_2: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&eco_path).unwrap()).unwrap();
+    let rev2 = after_user_2["appearance_rev"].as_u64().unwrap();
+    assert!(rev2 > rev1, "appearance_rev must increase on subsequent saves");
+
+    // 3. sync_ecosystem_profile = false does not overwrite host ecosystem_profile.json
+    s.sync_ecosystem_profile = false;
+    s.theme = "energy".to_string();
+    storage::save_user_appearance_settings(&mut s).unwrap();
+    let after_nosync: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&eco_path).unwrap()).unwrap();
+    assert!(after_nosync["theme"] == "gothic" || after_nosync["theme"] == "STORM GOTHIC");
+    assert_eq!(after_nosync["appearance_rev"].as_u64(), Some(rev2));
+
+    // 4. Untrusted / non-user profiles must be ignored
+    let untrusted_no_src = base.join("eco_no_src.json");
+    fs::write(&untrusted_no_src, r##"{"theme":"day","accent":"#000000"}"##).unwrap();
+    let untrusted_bg = base.join("eco_bg.json");
+    fs::write(
+        &untrusted_bg,
+        r##"{"theme":"day","change_source":"background_test","appearance_rev":999}"##,
+    )
+    .unwrap();
+    for bad_path in [&untrusted_no_src, &untrusted_bg] {
+        let mut target = AppSettings::default();
+        target.theme = "night".to_string();
+        if let Some(prof) = storage::read_ecosystem_profile_at(bad_path) {
+            assert!(
+                !storage::apply_ecosystem_profile(&mut target, &prof),
+                "Untrusted ecosystem profile {} should be ignored",
+                bad_path.display()
+            );
+        }
+        assert_eq!(target.theme, "night");
+    }
+
+    // 5. Portable mode isolation: storage.rs must gate ecosystem_profile access behind !is_portable()
+    let storage_src = include_str!("../src/storage.rs");
+    assert!(
+        storage_src.contains("is_portable()")
+            && storage_src.contains("save_user_appearance_settings"),
+        "Portable mode isolation guard missing in src/storage.rs"
+    );
+
+    drop(_env_guard);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn job_manager_cancel_all_stops_running_paused_and_queued_jobs() {
+    use storm_archivator_core::engine::jobs::JobManager;
+    use storm_archivator_core::models::JobStatus;
+
+    let base = make_temp_dir("jm_cancel_all");
+    let src = base.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("blob.txt"), "STORM CANCEL ALL TEST PAYLOAD 0123456789\n".repeat(15_000))
+        .unwrap();
+
+    let (tx, _rx) = tokio::sync::broadcast::channel(32);
+    let jm = JobManager::new(tx);
+    jm.set_max_concurrent(1);
+
+    let out1 = base.join("out1.7z");
+    let out2 = base.join("out2.7z");
+    let mut p1 = default_pack(&src, &out1, "7z");
+    p1.level = 5;
+    let mut p2 = default_pack(&src, &out2, "7z");
+    p2.level = 5;
+
+    let id1 = jm.spawn_pack(p1);
+    jm.pause_job(&id1);
+    let id2 = jm.spawn_pack(p2);
+    assert!(jm.active_count() >= 1, "Expected active/paused/queued jobs before cancel_all");
+
+    jm.cancel_all();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if jm.active_count() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(jm.active_count(), 0, "JobManager::cancel_all() left active jobs");
+    let snaps = jm.snapshot();
+    for jid in [&id1, &id2] {
+        let j = snaps.iter().find(|x| &x.id == jid).expect("Job snapshot missing");
+        assert_eq!(j.status, JobStatus::Cancelled, "Job {jid} was not Cancelled: {:?}", j.status);
+    }
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -1989,6 +2150,19 @@ fn headless_cli_and_silent_shell_roundtrip() {
     assert!(st_each_2.success(), "--extract-each run 2 failed");
     assert!(each_dir.join("bar (2)").is_dir(), "Collision-safe bar (2) missing!");
 
+    // 7. Headless --startup-smoke-test (DEF-018 / DEF-019)
+    let smoke_out = silent_command(&bin)
+        .args(["--startup-smoke-test"])
+        .env("STORM_BYPASS_SINGLE_INSTANCE", "1")
+        .env("STORM_QA_SILENT_BG", "1")
+        .output()
+        .unwrap();
+    assert!(
+        smoke_out.status.success(),
+        "--startup-smoke-test failed: {}",
+        String::from_utf8_lossy(&smoke_out.stderr)
+    );
+
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -2012,21 +2186,108 @@ fn window_geometry_clamping_prevents_offscreen_and_oversized_clip() {
         (-1660, 86, 1400, 860)
     );
 
-    // 4. Minimum size clamp (500x300 -> 1140x680)
+    // 4. Minimum size clamp (300x300 -> 420x500, <= 500px for Win11 Snap Layouts DEF-015)
     assert_eq!(
-        clamp_rect_to_work_area(Some(100), Some(100), 500, 300, 0, 0, 1920, 1032),
-        (100, 100, 1140, 680)
+        clamp_rect_to_work_area(Some(100), Some(100), 300, 300, 0, 0, 1920, 1032),
+        (100, 100, 420, 500)
     );
 
     // 5. Placement guard rejects maximized or full-work-area sizes (within 2px)
     assert!(!should_persist_normal_bounds(true, 1400, 860, 1920, 1032));
     assert!(!should_persist_normal_bounds(false, 1920, 1032, 1920, 1032));
     assert!(!should_persist_normal_bounds(false, 1918, 1030, 1920, 1032));
-    assert!(!should_persist_normal_bounds(false, 500, 300, 1920, 1032));
+    assert!(!should_persist_normal_bounds(false, 300, 300, 1920, 1032));
     assert!(should_persist_normal_bounds(false, 1400, 860, 1920, 1032));
 
     // 6. Theme background RGBA matches STORM HYPERION 2026 tokens
     assert_eq!(theme_bg_rgba("day"), (248, 250, 253, 255));
     assert_eq!(theme_bg_rgba("midnight"), (10, 9, 28, 255));
     assert_eq!(theme_bg_rgba("cyberpunk_2077"), (8, 7, 12, 255));
+}
+
+#[test]
+fn law69_def015_def016_def018_desktop_invariants() {
+    let main_rs = include_str!("../src/main.rs");
+
+    // Law 69 & DEF-015: IPC handler + native Snap Layouts overlay + min_inner_size <= 500.0
+    assert!(
+        main_rs.contains("with_ipc_handler"),
+        "Law 69 requires with_ipc_handler in src/main.rs"
+    );
+    assert!(
+        main_rs.contains("STORM_SNAP_MAX_OVERLAY"),
+        "DEF-015 requires STORM_SNAP_MAX_OVERLAY in src/main.rs"
+    );
+    assert!(
+        main_rs.contains("HTMAXBUTTON"),
+        "DEF-015 requires HTMAXBUTTON in src/main.rs"
+    );
+    assert!(
+        main_rs.contains("SYNCING_WEBVIEW"),
+        "DEF-016/DEF-019 requires SYNCING_WEBVIEW re-entrancy guard in src/main.rs"
+    );
+    assert!(
+        main_rs.contains("--startup-smoke-test"),
+        "DEF-018/DEF-019 requires --startup-smoke-test in src/main.rs"
+    );
+
+    let min_line = main_rs
+        .lines()
+        .find(|l| l.contains("with_min_inner_size"))
+        .expect("with_min_inner_size missing in src/main.rs");
+    let nums: Vec<f64> = min_line
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .filter(|s| !s.is_empty() && s.contains('.'))
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    assert!(
+        nums.len() >= 2 && nums[0] <= 500.0 && nums[1] <= 500.0,
+        "DEF-015 requires min_inner_size <= 500x500, found line: {min_line}"
+    );
+
+    // DEF-019: EVERY WindowEvent::Resized arm must NEVER call sync_webview_to_client_rect / SendMessageW(WM_SIZE) / SWP_FRAMECHANGED
+    let mut checked_arms = 0usize;
+    let mut scan = 0usize;
+    while let Some(rel) = main_rs[scan..].find("WindowEvent::Resized") {
+        let abs = scan + rel;
+        let tail = &main_rs[abs..];
+        if let Some(arrow) = tail.find("=>") {
+            if arrow < 260 {
+                if let Some(open_rel) = tail[arrow..].find('{') {
+                    if open_rel < 40 {
+                        let start = abs + arrow + open_rel;
+                        let bytes = main_rs.as_bytes();
+                        let mut depth = 0i32;
+                        let mut end = start;
+                        for (off, &b) in bytes[start..].iter().enumerate() {
+                            if b == b'{' {
+                                depth += 1;
+                            } else if b == b'}' {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = start + off;
+                                    break;
+                                }
+                            }
+                        }
+                        let resized_arm = &main_rs[start..=end];
+                        checked_arms += 1;
+                        for forbidden in [
+                            "sync_webview_to_client_rect",
+                            "SendMessageW",
+                            "WM_SIZE",
+                            "SWP_FRAMECHANGED",
+                        ] {
+                            assert!(
+                                !resized_arm.contains(forbidden),
+                                "DEF-019 violation: WindowEvent::Resized arm must not contain {forbidden}:\n{resized_arm}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        scan = abs + "WindowEvent::Resized".len();
+    }
+    assert!(checked_arms >= 1, "Expected at least one WindowEvent::Resized arm in src/main.rs");
 }

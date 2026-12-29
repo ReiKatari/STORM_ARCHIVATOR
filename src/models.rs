@@ -238,8 +238,10 @@ pub struct AppSettings {
     pub scale: String,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f64,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub close_default_v2_migrated: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -304,6 +306,14 @@ pub struct AppSettings {
     pub window_maximized: bool,
     #[serde(default = "default_true")]
     pub sync_ecosystem_profile: bool,
+    #[serde(default)]
+    pub compact_mode: bool,
+    #[serde(default)]
+    pub icon_only_nav: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default)]
+    pub ecosystem_appearance_rev: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -317,11 +327,101 @@ pub struct EcosystemProfile {
     #[serde(default)]
     pub language: Option<String>,
     #[serde(default)]
-    pub scale: Option<String>,
+    pub scale: Option<serde_json::Value>,
+    #[serde(default)]
+    pub ui_scale: Option<serde_json::Value>,
+    #[serde(default)]
+    pub nav_structure: Option<String>,
+    #[serde(default)]
+    pub icon_pack: Option<String>,
+    #[serde(default)]
+    pub layout_view: Option<String>,
+    #[serde(default)]
+    pub icon_only_nav: Option<bool>,
+    #[serde(default)]
+    pub reduced_motion: Option<bool>,
+    #[serde(default)]
+    pub change_source: Option<String>,
+    #[serde(default)]
+    pub appearance_rev: Option<u64>,
+    #[serde(default)]
+    pub appearance_changed_at: Option<String>,
+    #[serde(default)]
+    pub source_app: Option<String>,
     #[serde(default)]
     pub updated_by: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+}
+
+impl EcosystemProfile {
+    pub fn is_explicit_user_appearance(&self) -> bool {
+        self.change_source
+            .as_deref()
+            .map(|s| s.trim().eq_ignore_ascii_case("user_appearance"))
+            .unwrap_or(false)
+    }
+}
+
+pub const CANONICAL_FONTS: &[&str] = &[
+    "Century Gothic",
+    "Inter",
+    "Plus Jakarta Sans",
+    "Geist",
+    "Manrope",
+    "Outfit",
+    "Montserrat",
+    "Rubik",
+    "Rajdhani",
+    "JetBrains Mono",
+    "Cascadia Code",
+];
+
+pub fn canonical_font_name(raw: &str) -> Option<&'static str> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    match t {
+        "Inter Variable" => return Some("Inter"),
+        "Geist Sans" => return Some("Geist"),
+        "Orbitron" => return Some("Rajdhani"),
+        "Fira Code" => return Some("Cascadia Code"),
+        _ => {}
+    }
+    CANONICAL_FONTS
+        .iter()
+        .copied()
+        .find(|f| f.eq_ignore_ascii_case(t))
+}
+
+pub fn normalize_font_name(raw: &str) -> String {
+    canonical_font_name(raw)
+        .unwrap_or("Century Gothic")
+        .to_string()
+}
+
+pub fn normalize_nav_structure(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "s1" | "s2" | "s3" | "s4" | "s5" => raw.trim().to_ascii_lowercase(),
+        _ => "s1".to_string(),
+    }
+}
+
+pub fn normalize_icon_pack(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "minimal" | "studio_3d" | "neon_prism" | "jewel_craft" | "aurora_glass" => {
+            raw.trim().to_ascii_lowercase()
+        }
+        _ => "studio_3d".to_string(),
+    }
+}
+
+pub fn normalize_layout_view(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "flagship" | "compact" | "minimal" | "cybergrid" => raw.trim().to_ascii_lowercase(),
+        _ => "flagship".to_string(),
+    }
 }
 
 impl Default for AppSettings {
@@ -333,7 +433,8 @@ impl Default for AppSettings {
             language: default_language(),
             scale: default_scale(),
             ui_scale: default_ui_scale(),
-            close_to_tray: true,
+            close_to_tray: false,
+            close_default_v2_migrated: true,
             auto_check_updates: true,
             font_default_v2_migrated: true,
             default_format: default_zip_format(),
@@ -366,6 +467,10 @@ impl Default for AppSettings {
             window_h: None,
             window_maximized: false,
             sync_ecosystem_profile: true,
+            compact_mode: false,
+            icon_only_nav: false,
+            reduced_motion: false,
+            ecosystem_appearance_rev: 0,
         }
     }
 }
@@ -568,12 +673,39 @@ pub fn theme_tray_colors(theme: &str, accent: &str) -> TrayThemeColors {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapMaxRect {
+    pub visible: bool,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl SnapMaxRect {
+    pub fn contains_client_point(&self, x: i32, y: i32) -> bool {
+        self.visible
+            && self.w > 0
+            && self.h > 0
+            && x >= self.x
+            && x < self.x.saturating_add(self.w)
+            && y >= self.y
+            && y < self.y.saturating_add(self.h)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum UserEvent {
+    UiReady,
     ShowWindow,
     HideToTray,
     MinimizeWindow,
     ToggleMaximize,
+    ToggleFullscreen,
+    ExitFullscreen,
+    RequestClose,
+    ToggleCompact(Option<bool>),
+    UpdateSnapOverlay(SnapMaxRect),
     SyncWindowLayout,
     DragWindow,
     DragResizeWindow(String),
@@ -641,10 +773,10 @@ pub fn clamp_rect_to_work_area(
     work_right: i32,
     work_bottom: i32,
 ) -> (i32, i32, i32, i32) {
-    let work_w = (work_right - work_left).max(900);
-    let work_h = (work_bottom - work_top).max(540);
-    let w = desired_w.clamp(1140_i32.min(work_w), work_w);
-    let h = desired_h.clamp(680_i32.min(work_h), work_h);
+    let work_w = (work_right - work_left).max(420);
+    let work_h = (work_bottom - work_top).max(500);
+    let w = desired_w.clamp(420_i32.min(work_w), work_w);
+    let h = desired_h.clamp(500_i32.min(work_h), work_h);
     let max_x = (work_right - w).max(work_left);
     let max_y = (work_bottom - h).max(work_top);
     let x = match desired_x {
@@ -666,7 +798,7 @@ pub fn should_persist_normal_bounds(
     work_w: i32,
     work_h: i32,
 ) -> bool {
-    if is_max || w < 600 || h < 400 {
+    if is_max || w < 420 || h < 480 {
         return false;
     }
     if work_w > 0 && work_h > 0 {

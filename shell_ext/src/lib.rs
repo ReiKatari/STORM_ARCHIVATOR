@@ -517,20 +517,44 @@ fn resolve_lang() -> &'static str {
     resolved
 }
 
-fn resolve_lang_uncached() -> &'static str {
-    if let Some(dir) = dll_dir() {
-        let portable_cfg = dir.join("data").join("settings.json");
-        if dir.join(".portable").exists() && portable_cfg.exists() {
-            if let Some(code) = parse_lang_from_settings(&portable_cfg) {
-                return code;
+fn resolve_lang_from_roots(
+    dll_dir: Option<&Path>,
+    local_appdata: Option<&Path>,
+    roaming_appdata: Option<&Path>,
+) -> Option<&'static str> {
+    if let Some(dir) = dll_dir {
+        if dir.join(".portable").exists() || dir.join("portable.flag").exists() {
+            for cfg in [dir.join("data").join("settings.json"), dir.join("settings.json")] {
+                if cfg.exists() {
+                    if let Some(code) = parse_lang_from_settings(&cfg) {
+                        return Some(code);
+                    }
+                    return None;
+                }
             }
         }
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let cfg = PathBuf::from(appdata).join("STORM ARCHIVATOR").join("settings.json");
-        if let Some(code) = parse_lang_from_settings(&cfg) {
-            return code;
+    if let Some(local) = local_appdata {
+        let local_cfg = local.join("STORM ARCHIVATOR").join("settings.json");
+        if local_cfg.exists() {
+            return parse_lang_from_settings(&local_cfg);
         }
+    }
+    if let Some(roaming) = roaming_appdata {
+        let roaming_cfg = roaming.join("STORM ARCHIVATOR").join("settings.json");
+        if roaming_cfg.exists() {
+            return parse_lang_from_settings(&roaming_cfg);
+        }
+    }
+    None
+}
+
+fn resolve_lang_uncached() -> &'static str {
+    let ddir = dll_dir();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+    if let Some(code) = resolve_lang_from_roots(ddir.as_deref(), local.as_deref(), roaming.as_deref()) {
+        return code;
     }
     let lid = unsafe { GetUserDefaultUILanguage() };
     map_langid(lid)
@@ -1320,5 +1344,58 @@ mod tests {
 
         let long_1 = vec!["C:\\".to_string() + &"a".repeat(3950) + ".zip"];
         assert!(should_spill_paths_file(64, &long_1));
+    }
+
+    #[test]
+    fn test_resolve_lang_from_roots_precedence_and_portable_flag() {
+        let tmp = std::env::temp_dir().join(format!("storm_shell_ext_lang_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let portable_dir = tmp.join("portable_app");
+        let local_dir = tmp.join("local");
+        let roaming_dir = tmp.join("roaming");
+        fs::create_dir_all(portable_dir.join("data")).unwrap();
+        fs::create_dir_all(local_dir.join("STORM ARCHIVATOR")).unwrap();
+        fs::create_dir_all(roaming_dir.join("STORM ARCHIVATOR")).unwrap();
+
+        // 1. portable.flag -> sibling settings.json takes precedence
+        fs::write(portable_dir.join("portable.flag"), b"portable=true\n").unwrap();
+        fs::write(portable_dir.join("settings.json"), br#"{"language":"de"}"#).unwrap();
+        fs::write(local_dir.join("STORM ARCHIVATOR").join("settings.json"), br#"{"language":"fr"}"#).unwrap();
+        fs::write(roaming_dir.join("STORM ARCHIVATOR").join("settings.json"), br#"{"language":"es"}"#).unwrap();
+        assert_eq!(
+            resolve_lang_from_roots(Some(&portable_dir), Some(&local_dir), Some(&roaming_dir)),
+            Some("de")
+        );
+
+        // 2. portable data/settings.json wins over sibling settings.json
+        fs::write(portable_dir.join("data").join("settings.json"), br#"{"language":"ja"}"#).unwrap();
+        assert_eq!(
+            resolve_lang_from_roots(Some(&portable_dir), Some(&local_dir), Some(&roaming_dir)),
+            Some("ja")
+        );
+
+        // 3. Non-portable: LOCALAPPDATA takes precedence over APPDATA
+        let non_portable_dir = tmp.join("std_app");
+        fs::create_dir_all(&non_portable_dir).unwrap();
+        assert_eq!(
+            resolve_lang_from_roots(Some(&non_portable_dir), Some(&local_dir), Some(&roaming_dir)),
+            Some("fr")
+        );
+
+        // 4. Non-portable: LOCALAPPDATA with "auto" does not read stale APPDATA
+        fs::write(local_dir.join("STORM ARCHIVATOR").join("settings.json"), br#"{"language":"auto"}"#).unwrap();
+        assert_eq!(
+            resolve_lang_from_roots(Some(&non_portable_dir), Some(&local_dir), Some(&roaming_dir)),
+            None
+        );
+
+        // 5. Non-portable: APPDATA fallback only when LOCALAPPDATA settings.json does not exist
+        fs::remove_file(local_dir.join("STORM ARCHIVATOR").join("settings.json")).unwrap();
+        assert_eq!(
+            resolve_lang_from_roots(Some(&non_portable_dir), Some(&local_dir), Some(&roaming_dir)),
+            Some("es")
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -102,6 +102,7 @@ pub struct TrayHandle {
     hwnd: isize,
     shared: Arc<Mutex<TraySharedState>>,
     destroyed: Arc<AtomicBool>,
+    join_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl TrayHandle {
@@ -142,16 +143,34 @@ impl TrayHandle {
     }
 
     pub fn destroy(&self) {
-        if self.hwnd == 0 || self.destroyed.load(Ordering::Acquire) {
-            return;
-        }
-        unsafe { PostMessageW(self.hwnd as HWND, WM_DESTROY_TRAY, 0, 0); }
-        for _ in 0..30 {
-            if self.destroyed.load(Ordering::Acquire) {
-                break;
+        if self.hwnd != 0 && !self.destroyed.load(Ordering::Acquire) {
+            unsafe { PostMessageW(self.hwnd as HWND, WM_DESTROY_TRAY, 0, 0); }
+            for _ in 0..30 {
+                if self.destroyed.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        if let Ok(mut guard) = self.join_handle.lock() {
+            if let Some(jh) = guard.take() {
+                for _ in 0..30 {
+                    if jh.is_finished() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if jh.is_finished() || self.destroyed.load(Ordering::Acquire) {
+                    let _ = jh.join();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for TrayHandle {
+    fn drop(&mut self) {
+        self.destroy();
     }
 }
 
@@ -531,7 +550,7 @@ where
     let shared_t = shared.clone();
     let destroyed_t = destroyed.clone();
 
-    std::thread::spawn(move || unsafe {
+    let join_handle = std::thread::spawn(move || unsafe {
         let hinst = GetModuleHandleW(ptr::null());
         let cls_main = to_wide("STORM_ARCHIVATOR_TrayHost");
         let cls_menu = to_wide("STORM_ARCHIVATOR_TrayMenu");
@@ -617,7 +636,12 @@ where
     });
 
     let hwnd = rx.recv().unwrap_or(0);
-    TrayHandle { hwnd, shared, destroyed }
+    TrayHandle {
+        hwnd,
+        shared,
+        destroyed,
+        join_handle: Mutex::new(Some(join_handle)),
+    }
 }
 
 #[cfg(test)]

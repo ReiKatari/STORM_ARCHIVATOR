@@ -423,16 +423,22 @@ pub fn extract_entry_bytes(
             } else if let Some(bi) = archive.stream_map.file_block_index.get(file_idx).copied().flatten() {
                 let mut found = None;
                 let dec = sevenz_rust2::BlockDecoder::new(4, bi, &archive, &pw, &mut cur);
-                let _ = dec.for_each_entries(&mut |entry, r| {
+                let dec_res = dec.for_each_entries(&mut |entry, r| {
                     if normalize_archive_name(&entry.name).to_ascii_lowercase() == target {
                         let mut buf = Vec::new();
-                        let _ = r.take(max_bytes as u64).read_to_end(&mut buf);
+                        r.take(max_bytes as u64).read_to_end(&mut buf)?;
                         found = Some((buf, entry.size, entry.size > max_bytes as u64));
                         return Ok(false);
                     }
                     Ok(true)
                 });
-                found.ok_or_else(|| anyhow!("Entry not found: {entry_path}"))
+                if let Some(res) = found {
+                    Ok(res)
+                } else if let Err(e) = dec_res {
+                    Err(anyhow!("7z entry decode error for '{entry_path}': {e}"))
+                } else {
+                    Err(anyhow!("Entry not found: {entry_path}"))
+                }
             } else {
                 Ok((Vec::new(), 0, false))
             }
@@ -486,7 +492,13 @@ pub fn extract_entry_bytes(
                 preserve_timestamps: false,
                 delete_archive_after: false,
             };
-            let _ = extract_archive(&opts, Arc::new(NoopProgress));
+            if let Err(e) = extract_archive(&opts, Arc::new(NoopProgress)) {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(anyhow!(
+                    "Failed extracting entry '{entry_path}' from {}: {e}",
+                    path.display()
+                ));
+            }
             let candidate = safe_join_extract(&tmp, entry_path).unwrap_or_else(|| tmp.clone());
             let mut found = None;
             if candidate.is_file() {
@@ -1528,14 +1540,30 @@ fn extract_rar(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Result
                                     match ensure_safe_extract_path(&base_canon, rel) {
                                         Ok(mut target) => {
                                             if is_dir {
-                                                let _ = fs::create_dir_all(&target);
+                                                if let Err(e) = fs::create_dir_all(&target) {
+                                                    if let Ok(mut g) = first_err.lock() {
+                                                        if g.is_none() {
+                                                            *g = Some(anyhow!("RAR mkdir error for {}: {e}", target.display()));
+                                                        }
+                                                    }
+                                                    break;
+                                                }
                                             } else if !overwrite && target.exists() && !plan.is_single_file {
                                                 // skip existing
                                             } else {
                                                 if !overwrite && target.exists() && plan.is_single_file {
                                                     target = unique_collision_safe_path(&target);
                                                 }
-                                                if let Some(p) = target.parent() { let _ = fs::create_dir_all(p); }
+                                                if let Some(p) = target.parent() {
+                                                    if let Err(e) = fs::create_dir_all(p) {
+                                                        if let Ok(mut g) = first_err.lock() {
+                                                            if g.is_none() {
+                                                                *g = Some(anyhow!("RAR mkdir error for {}: {e}", p.display()));
+                                                            }
+                                                        }
+                                                        break;
+                                                    }
+                                                }
                                                 let res = if size <= 16 * 1024 * 1024 {
                                                     header.read().map(|(data, next)| (fs::write(&target, &data), next))
                                                 } else {
@@ -2823,7 +2851,7 @@ fn extract_cfb(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         let rel = p.trim_start_matches('/');
         let Some(target) = safe_join_extract(dest, rel) else { continue };
         if is_dir {
-            let _ = fs::create_dir_all(&target);
+            fs::create_dir_all(&target)?;
         } else {
             if let Some(parent) = target.parent() { fs::create_dir_all(parent)?; }
             let mut stream = comp.open_stream(&p)?;
@@ -2911,7 +2939,7 @@ fn extract_lha(path: &Path, dest: &Path) -> Result<(usize, u64)> {
         let is_dir = hdr.is_directory();
         if let Some(target) = safe_join_extract(dest, &name) {
             if is_dir {
-                let _ = fs::create_dir_all(&target);
+                fs::create_dir_all(&target)?;
             } else if reader.is_decoder_supported() {
                 if let Some(p) = target.parent() { fs::create_dir_all(p)?; }
                 let mut out = BufWriter::with_capacity(1024 * 1024, File::create(&target)?);
@@ -3403,11 +3431,6 @@ fn extract_via_external_7z(path: &Path, dest: &Path, opts: &ExtractOptions) -> R
     let arch_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("archive");
     finalize_staged_extraction(&staging.0, dest, arch_name, &seen_entries, opts)?;
     Ok((fc, bytes))
-}
-
-#[allow(dead_code)]
-fn _unused_rayon() {
-    let _ = [1, 2, 3].par_iter().sum::<i32>();
 }
 
 /// Result of resolving a saved DPAPI Key Vault entry against an archive.

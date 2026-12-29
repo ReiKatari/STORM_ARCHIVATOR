@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "storm_shell_ext"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "windows",
  "windows-core",

@@ -36,20 +36,20 @@ impl JobControl {
     }
 
     fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancelled.store(true, Ordering::Release);
         self.set_paused(false);
     }
 
     fn wait_and_check(&self) -> bool {
-        if self.cancelled.load(Ordering::Relaxed) {
+        if self.cancelled.load(Ordering::Acquire) {
             return false;
         }
         if let Ok(mut g) = self.paused.lock() {
-            while *g && !self.cancelled.load(Ordering::Relaxed) {
+            while *g && !self.cancelled.load(Ordering::Acquire) {
                 g = self.cond.wait(g).unwrap_or_else(|e| e.into_inner());
             }
         }
-        !self.cancelled.load(Ordering::Relaxed)
+        !self.cancelled.load(Ordering::Acquire)
     }
 }
 
@@ -159,7 +159,7 @@ impl QueueGate {
     fn acquire(&self, ctrl: &JobControl) -> bool {
         let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if ctrl.cancelled.load(Ordering::Relaxed) {
+            if ctrl.cancelled.load(Ordering::Acquire) {
                 return false;
             }
             if *g < self.max_concurrent.load(Ordering::Relaxed) {
@@ -584,16 +584,15 @@ impl JobManager {
                 last_bytes: AtomicU64::new(0),
                 output_bytes: AtomicU64::new(0),
             });
-            match extract_archive(&extract_opts, sink.clone()) {
-                Ok(_) => match pack_archive(&pack_opts, sink) {
-                    Ok(out_sz) => {
-                        mgr.finalize_job(&job_id, JobStatus::Completed, out_sz, start.elapsed().as_millis() as u64, String::new());
-                    }
-                    Err(e) => {
-                        let st = if e.to_string().contains("Cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
-                        mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
-                    }
-                },
+            let res = match extract_archive(&extract_opts, sink.clone()) {
+                Ok(_) => pack_archive(&pack_opts, sink),
+                Err(e) => Err(e),
+            };
+            drop(_guard);
+            match res {
+                Ok(out_sz) => {
+                    mgr.finalize_job(&job_id, JobStatus::Completed, out_sz, start.elapsed().as_millis() as u64, String::new());
+                }
                 Err(e) => {
                     let st = if e.to_string().contains("Cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
                     mgr.finalize_job(&job_id, st, 0, start.elapsed().as_millis() as u64, e.to_string());
@@ -675,6 +674,28 @@ impl JobManager {
                 c.cancel();
             }
         }
+    }
+
+    /// Atomically flag every Running/Paused/Queued job as cancelled and wake any blocked workers
+    /// so immediate exit (Law 69) stops background work cleanly without hanging.
+    pub fn cancel_all(&self) {
+        if let Ok(ctrls) = self.controls.lock() {
+            for c in ctrls.values() {
+                c.cancel();
+            }
+        }
+        self.gate.cond.notify_all();
+        if let Ok(mut list) = self.jobs.lock() {
+            for j in list.iter_mut() {
+                if matches!(j.status, JobStatus::Running | JobStatus::Paused | JobStatus::Queued) {
+                    j.status = JobStatus::Cancelled;
+                    if j.error.is_empty() {
+                        j.error = "Cancelled".to_string();
+                    }
+                }
+            }
+        }
+        self.emit();
     }
 
     pub fn pause_all(&self) {

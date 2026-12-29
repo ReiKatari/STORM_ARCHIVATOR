@@ -295,6 +295,19 @@ impl VirtualRunManager {
         let id = format!("vr_{:08x}", rand::random::<u32>());
         let sandbox_dir = std::env::temp_dir().join(format!("storm_vrun_{}_{id}", std::process::id()));
         fs::create_dir_all(&sandbox_dir)?;
+        struct SandboxGuard {
+            dir: Option<PathBuf>,
+        }
+        impl Drop for SandboxGuard {
+            fn drop(&mut self) {
+                if let Some(d) = self.dir.take() {
+                    let _ = fs::remove_dir_all(&d);
+                }
+            }
+        }
+        let mut sandbox_guard = SandboxGuard {
+            dir: Some(sandbox_dir.clone()),
+        };
         let sandbox_canon = fs::canonicalize(&sandbox_dir).unwrap_or_else(|_| sandbox_dir.clone());
 
         let mut staged_files = 0usize;
@@ -390,6 +403,7 @@ impl VirtualRunManager {
         if let Ok(mut g) = self.sessions.lock() {
             g.insert(id, session.clone());
         }
+        sandbox_guard.dir = None;
         self.broadcast_sessions();
         Ok((session, target_path))
     }
@@ -469,7 +483,66 @@ impl VirtualRunManager {
         self.broadcast_sessions();
         cnt
     }
+
+    /// Non-blocking immediate-exit cleanup (Law 69): terminates job objects, performs a single
+    /// non-blocking removal pass with zero sleeps, and schedules locked remnants for reboot deletion
+    /// so UI shutdown completes in < 50 ms.
+    pub fn cleanup_all_fast(&self) -> usize {
+        let jobs: Vec<usize> = self
+            .job_handles
+            .lock()
+            .ok()
+            .map(|mut g| g.drain().map(|(_, h)| h).collect())
+            .unwrap_or_default();
+        for h in jobs {
+            terminate_job_handle(h);
+        }
+        let dirs: Vec<PathBuf> = self
+            .sessions
+            .lock()
+            .ok()
+            .map(|mut g| g.drain().map(|(_, s)| PathBuf::from(s.staged_dir)).collect())
+            .unwrap_or_default();
+        let mut cnt = 0usize;
+        for d in dirs {
+            if !d.exists() || fs::remove_dir_all(&d).is_ok() || !d.exists() {
+                cnt += 1;
+            } else {
+                schedule_delete_on_reboot(&d);
+            }
+        }
+        self.broadcast_sessions();
+        cnt
+    }
 }
+
+#[cfg(target_os = "windows")]
+fn schedule_delete_on_reboot(dir: &Path) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x0000_0004;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    for entry in walkdir::WalkDir::new(dir).contents_first(true).into_iter().filter_map(|e| e.ok()) {
+        let p = entry.path();
+        if fs::remove_file(p).is_ok() || fs::remove_dir(p).is_ok() {
+            continue;
+        }
+        let w: Vec<u16> = OsStr::new(p).encode_wide().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = MoveFileExW(w.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn schedule_delete_on_reboot(_dir: &Path) {}
 
 fn remove_dir_with_retries(dir: &Path) -> bool {
     if !dir.exists() {

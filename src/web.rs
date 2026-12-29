@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, HOST,
     IF_NONE_MATCH, ORIGIN, RANGE, SET_COOKIE,
 };
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -52,7 +53,7 @@ const UI_GUIDE_JS: &str = include_str!("../ui/guide.js");
 const UI_APP_JS: &str = include_str!("../ui/app.js");
 const ICON_PNG_BYTES: &[u8] = include_bytes!("../assets/icon_128.png");
 
-const INDEX_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';";
+const INDEX_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';";
 
 pub type EventCb = Arc<dyn Fn(UserEvent) + Send + Sync>;
 
@@ -69,6 +70,7 @@ pub struct AppState {
     pub vrun: Arc<VirtualRunManager>,
     pub stream_cache: Arc<RamStreamCache>,
     pub headless: bool,
+    pub bound_port: Arc<AtomicU16>,
 }
 
 fn vault_entry_json(v: &VaultEntry) -> Value {
@@ -137,7 +139,20 @@ pub fn generate_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn is_localhost_host_header(val: &str) -> bool {
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_localhost_host_header(val: &str, expected_port: u16) -> bool {
     let trimmed = val.trim();
     if trimmed.is_empty() || trimmed.contains('@') || trimmed.contains('/') || trimmed.contains('\\') {
         return false;
@@ -151,12 +166,15 @@ fn is_localhost_host_header(val: &str) -> bool {
             return false;
         }
         if after.is_empty() {
-            return true;
+            return expected_port == 0;
         }
         let Some(port_str) = after.strip_prefix(':') else {
             return false;
         };
-        return !port_str.is_empty() && port_str.parse::<u16>().is_ok();
+        let Ok(p) = port_str.parse::<u16>() else {
+            return false;
+        };
+        return expected_port == 0 || p == expected_port;
     }
     let mut parts = lower.split(':');
     let host = parts.next().unwrap_or("");
@@ -164,15 +182,21 @@ fn is_localhost_host_header(val: &str) -> bool {
     if parts.next().is_some() {
         return false;
     }
-    if let Some(port_str) = port_opt {
-        if port_str.is_empty() || port_str.parse::<u16>().is_err() {
-            return false;
-        }
+    if !matches!(host, "127.0.0.1" | "localhost") {
+        return false;
     }
-    matches!(host, "127.0.0.1" | "localhost")
+    match port_opt {
+        Some(port_str) => {
+            let Ok(p) = port_str.parse::<u16>() else {
+                return false;
+            };
+            expected_port == 0 || p == expected_port
+        }
+        None => expected_port == 0,
+    }
 }
 
-fn is_localhost_origin_header(val: &str) -> bool {
+fn is_localhost_origin_header(val: &str, expected_port: u16) -> bool {
     let trimmed = val.trim();
     if trimmed.is_empty() || trimmed.contains('@') {
         return false;
@@ -190,49 +214,98 @@ fn is_localhost_origin_header(val: &str) -> bool {
         return false;
     };
     let lower = host.to_ascii_lowercase();
-    matches!(lower.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1")
+    if !matches!(lower.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1") {
+        return false;
+    }
+    if expected_port > 0 {
+        return parsed.port_or_known_default() == Some(expected_port);
+    }
+    true
+}
+
+fn is_static_ui_path(path: &str) -> bool {
+    path == "/"
+        || path == "/icon.png"
+        || path == "/favicon.ico"
+        || path.starts_with("/ui/")
+        || path.starts_with("/assets/")
+        || path.starts_with("/fonts/")
+}
+
+fn is_headless_readonly_route(path: &str) -> bool {
+    is_static_ui_path(path)
+        || matches!(
+            path,
+            "/api/bootstrap"
+                | "/api/events"
+                | "/api/drives"
+                | "/api/fs"
+                | "/api/fs/list"
+                | "/api/formats"
+                | "/api/telemetry"
+                | "/api/vrun/sessions"
+        )
+}
+
+fn has_valid_header_token(req: &Request, expected: &str) -> bool {
+    req.headers()
+        .get("x-storm-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|h| constant_time_eq(h, expected))
+        .unwrap_or(false)
 }
 
 fn check_auth(req: &Request, state: &AppState) -> bool {
-    // Reject missing/empty or non-localhost Host and cross-origin Origin headers
+    let expected_port = state.bound_port.load(Ordering::SeqCst);
     let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    if !is_localhost_host_header(host) {
+    if !is_localhost_host_header(host, expected_port) {
         return false;
     }
     if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !is_localhost_origin_header(origin) {
+        if !is_localhost_origin_header(origin, expected_port) {
             return false;
         }
     }
-    if state.headless {
-        return true;
-    }
+
     let path = req.uri().path();
-    if path == "/" || path.starts_with("/ui/") || path == "/icon.png" || path.starts_with("/assets/") || path.starts_with("/fonts/") {
+    let method = req.method();
+    if method == Method::GET && is_static_ui_path(path) {
         return true;
     }
-    if let Some(h) = req.headers().get("x-storm-token").and_then(|v| v.to_str().ok()) {
-        if h == state.token {
+
+    if state.headless {
+        if method == Method::GET && is_headless_readonly_route(path) {
             return true;
         }
+        return has_valid_header_token(req, &state.token);
     }
-    if let Some(c) = req.headers().get(COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in c.split(';') {
-            let p = part.trim();
-            if let Some(val) = p.strip_prefix("storm_arc_tok=") {
-                if val == state.token {
-                    return true;
+
+    if has_valid_header_token(req, &state.token) {
+        return true;
+    }
+
+    // Cookie auth and query token auth are restricted strictly to read-only GET endpoints
+    if method == Method::GET {
+        if let Some(c) = req.headers().get(COOKIE).and_then(|v| v.to_str().ok()) {
+            for part in c.split(';') {
+                let p = part.trim();
+                if let Some(val) = p.strip_prefix("storm_arc_tok=") {
+                    if constant_time_eq(val, &state.token) {
+                        return true;
+                    }
                 }
             }
         }
-    }
-    if let Some(q) = req.uri().query() {
-        for pair in q.split('&') {
-            if let Some(val) = pair.strip_prefix("token=") {
-                if val == state.token {
-                    return true;
+        if matches!(path, "/api/events" | "/api/archive/stream") {
+            if let Some(q) = req.uri().query() {
+                for pair in q.split('&') {
+                    if let Some(val) = pair.strip_prefix("token=") {
+                        if constant_time_eq(val, &state.token) {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -306,13 +379,22 @@ async fn api_font_file(axum::extract::Path(name): axum::extract::Path<String>) -
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
-async fn api_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
+async fn api_bootstrap(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
     let (cpu_pct, ram_mb) = state.jobs.sample_sys();
     let jobs_snap = state.jobs.snapshot();
     let vrun_snap = state.vrun.list_sessions();
     let upd_snap = state.last_update.lock().ok().and_then(|u| u.clone());
-    let token = state.token.clone();
+    let has_hdr_token = headers
+        .get("x-storm-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|h| constant_time_eq(h, &state.token))
+        .unwrap_or(false);
+    let token = if !state.headless || has_hdr_token {
+        state.token.clone()
+    } else {
+        String::new()
+    };
 
     let (sys_info, drives) = tokio::task::spawn_blocking(move || {
         let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
@@ -1234,8 +1316,31 @@ async fn api_job_control(State(state): State<AppState>, Json(req): Json<JobCmdRe
 
 async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Value>) -> impl IntoResponse {
     let updated = if let Ok(mut s) = state.settings.lock() {
-        if let Some(v) = patch.get("theme").and_then(|x| x.as_str()) { s.theme = v.to_string(); }
-        if let Some(v) = patch.get("accent").and_then(|x| x.as_str()) { s.accent = v.to_string(); }
+        let prev_appearance = (
+            s.theme.clone(),
+            s.accent.clone(),
+            s.font.clone(),
+            s.language.clone(),
+            s.scale.clone(),
+            s.nav_structure.clone(),
+            s.icon_pack.clone(),
+            s.layout_view.clone(),
+            s.icon_only_nav,
+            s.reduced_motion,
+        );
+        let prev_compact = s.compact_mode;
+
+        if let Some(v) = patch.get("theme").and_then(|x| x.as_str()) {
+            if let Some(norm) = storage::normalize_ecosystem_theme(v) {
+                s.theme = norm.to_string();
+            }
+        }
+        if let Some(v) = patch.get("accent").and_then(|x| x.as_str()) {
+            let trimmed = v.trim();
+            if trimmed.len() == 7 && trimmed.starts_with('#') && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+                s.accent = trimmed.to_ascii_uppercase();
+            }
+        }
         if let Some(v) = patch.get("font").and_then(|x| x.as_str()) {
             s.font = storage::normalize_font_name(v);
             s.font_default_v2_migrated = true;
@@ -1279,14 +1384,17 @@ async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Valu
             state.jobs.set_max_concurrent(s.max_concurrent_jobs);
         }
         if let Some(v) = patch.get("nav_structure").and_then(|x| x.as_str()) {
-            if !v.trim().is_empty() { s.nav_structure = v.trim().to_string(); }
+            s.nav_structure = crate::models::normalize_nav_structure(v);
         }
         if let Some(v) = patch.get("icon_pack").and_then(|x| x.as_str()) {
-            if !v.trim().is_empty() { s.icon_pack = v.trim().to_string(); }
+            s.icon_pack = crate::models::normalize_icon_pack(v);
         }
         if let Some(v) = patch.get("layout_view").and_then(|x| x.as_str()) {
-            if !v.trim().is_empty() { s.layout_view = v.trim().to_string(); }
+            s.layout_view = crate::models::normalize_layout_view(v);
         }
+        if let Some(v) = patch.get("icon_only_nav").and_then(|x| x.as_bool()) { s.icon_only_nav = v; }
+        if let Some(v) = patch.get("reduced_motion").and_then(|x| x.as_bool()) { s.reduced_motion = v; }
+        if let Some(v) = patch.get("compact_mode").and_then(|x| x.as_bool()) { s.compact_mode = v; }
         if let Some(v) = patch.get("sidebar_width").and_then(|x| x.as_u64()) {
             s.sidebar_width = (v as u32).clamp(220, 520);
         }
@@ -1298,7 +1406,27 @@ async fn api_settings_save(State(state): State<AppState>, Json(patch): Json<Valu
         if let Some(v) = patch.get("settings_modal_h").and_then(|x| x.as_u64()) { s.settings_modal_h = (v as u32).clamp(420, 1200); }
         if let Some(v) = patch.get("skipped_version").and_then(|x| x.as_str()) { s.skipped_version = v.to_string(); }
         if let Some(v) = patch.get("last_dir").and_then(|x| x.as_str()) { s.last_dir = v.to_string(); }
-        let _ = storage::save_settings(&s);
+
+        let next_appearance = (
+            s.theme.clone(),
+            s.accent.clone(),
+            s.font.clone(),
+            s.language.clone(),
+            s.scale.clone(),
+            s.nav_structure.clone(),
+            s.icon_pack.clone(),
+            s.layout_view.clone(),
+            s.icon_only_nav,
+            s.reduced_motion,
+        );
+        if next_appearance != prev_appearance {
+            let _ = storage::save_user_appearance_settings(&mut s);
+        } else {
+            let _ = storage::save_settings(&s);
+        }
+        if s.compact_mode != prev_compact {
+            emit_host(&state, UserEvent::ToggleCompact(Some(s.compact_mode)));
+        }
         emit_host(&state, UserEvent::TrayThemeChanged(s.theme.clone(), s.accent.clone()));
         emit_host(&state, UserEvent::TrayLangChanged(storage::resolve_language(&s.language)));
         s.clone()
@@ -1711,24 +1839,53 @@ struct WinActionReq {
     arg2: String,
 }
 
+fn validate_open_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !matches!(
+        host.as_str(),
+        "github.com" | "stormgamesworld.ru" | "www.stormgamesworld.ru"
+    ) {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
 async fn api_window_action(State(state): State<AppState>, Json(req): Json<WinActionReq>) -> impl IntoResponse {
     match req.action.as_str() {
         "minimize" => emit_host(&state, UserEvent::MinimizeWindow),
         "maximize" => emit_host(&state, UserEvent::ToggleMaximize),
-        "close" => {
-            let to_tray = state.settings.lock().map(|s| s.close_to_tray).unwrap_or(true);
-            if to_tray {
-                emit_host(&state, UserEvent::HideToTray);
-            } else {
-                emit_host(&state, UserEvent::EvalJs("window.__stormRequestExit && window.__stormRequestExit()".to_string()));
-            }
-        }
+        "close" => emit_host(&state, UserEvent::RequestClose),
         "exit" => emit_host(&state, UserEvent::ExitApp),
+        "compact" => {
+            let opt = match req.arg.trim() {
+                "true" | "1" => Some(true),
+                "false" | "0" => Some(false),
+                _ => None,
+            };
+            emit_host(&state, UserEvent::ToggleCompact(opt));
+        }
         "open_data_dir" => {
             let _ = open::that(storage::data_dir());
         }
         "drag" => emit_host(&state, UserEvent::DragWindow),
-        "resize" => emit_host(&state, UserEvent::DragResizeWindow(req.arg)),
+        "resize" => {
+            if !matches!(req.arg.as_str(), "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw") {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Invalid resize direction" })),
+                )
+                    .into_response();
+            }
+            emit_host(&state, UserEvent::DragResizeWindow(req.arg));
+        }
         "pick_archive" => emit_host(&state, UserEvent::PickArchive),
         "pick_files" => emit_host(&state, UserEvent::PickFilesToPack),
         "pick_folder" => emit_host(&state, UserEvent::PickFolderToPack),
@@ -1736,15 +1893,39 @@ async fn api_window_action(State(state): State<AppState>, Json(req): Json<WinAct
         "pick_output" => emit_host(&state, UserEvent::PickOutputArchive(req.arg, req.arg2)),
         "pick_add_to_archive" => emit_host(&state, UserEvent::PickFilesToAddToArchive(req.arg)),
         "pick_file_for" => emit_host(&state, UserEvent::PickFileForInput(req.arg)),
-        "show_explorer" => emit_host(&state, UserEvent::ShowInExplorer(req.arg)),
-        "open_url" => {
-            if req.arg.starts_with("https://") {
-                let _ = open::that(&req.arg);
+        "show_explorer" => {
+            let trimmed = req.arg.trim();
+            if trimmed.is_empty()
+                || req.arg.chars().any(|c| c.is_control())
+                || !Path::new(trimmed).exists()
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Invalid path for show_explorer" })),
+                )
+                    .into_response();
             }
+            emit_host(&state, UserEvent::ShowInExplorer(trimmed.to_string()));
         }
-        _ => {}
+        "open_url" => {
+            let Some(safe_url) = validate_open_url(&req.arg) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Disallowed or invalid URL" })),
+                )
+                    .into_response();
+            };
+            let _ = open::that(&safe_url);
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Unknown window action" })),
+            )
+                .into_response();
+        }
     }
-    Json(json!({ "ok": true }))
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1840,10 +2021,11 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub async fn start_server(state: AppState, bind_port: u16) -> anyhow::Result<SocketAddr> {
-    let app = build_router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], bind_port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let local = listener.local_addr()?;
+    state.bound_port.store(local.port(), Ordering::SeqCst);
+    let app = build_router(state);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

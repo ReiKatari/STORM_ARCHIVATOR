@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,26 +14,134 @@ const SGW_LATEST_URL: &str =
     "https://stormgamesworld.ru/api/programs/releases?repo=STORM_ARCHIVATOR&latest=1";
 const GITHUB_LATEST_URL: &str =
     "https://api.github.com/repos/ReiKatari/STORM_ARCHIVATOR/releases/latest";
+const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_UPDATE_REDIRECTS: usize = 5;
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-pub fn normalize_semver(raw: &str) -> Option<(u32, u32, u32)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreId {
+    Num(u64),
+    Str(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (PreId::Num(a), PreId::Num(b)) => a.cmp(b),
+            (PreId::Num(_), PreId::Str(_)) => Ordering::Less,
+            (PreId::Str(_), PreId::Num(_)) => Ordering::Greater,
+            (PreId::Str(a), PreId::Str(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    pre: Vec<PreId>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)) {
+            Ordering::Equal => match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    for (a, b) in self.pre.iter().zip(other.pre.iter()) {
+                        let c = a.cmp(b);
+                        if c != Ordering::Equal {
+                            return c;
+                        }
+                    }
+                    self.pre.len().cmp(&other.pre.len())
+                }
+            },
+            ord => ord,
+        }
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub fn parse_semver(raw: &str) -> Option<SemVer> {
     let cleaned = raw.trim().trim_start_matches('v').trim_start_matches('V');
-    let core = cleaned.split(['-', '+', ' ']).next().unwrap_or(cleaned).trim();
+    let without_build = cleaned.split('+').next().unwrap_or(cleaned).trim();
+    let (core, pre_raw) = match without_build.split_once('-') {
+        Some((c, p)) => (c.trim(), Some(p.trim())),
+        None => (without_build, None),
+    };
     let mut parts = core.split('.').filter(|s| !s.is_empty());
     let major = parts.next()?.parse::<u32>().ok()?;
     let minor = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     let patch = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-    Some((major, minor, patch))
+    let mut pre = Vec::new();
+    if let Some(pr) = pre_raw {
+        if !pr.is_empty() {
+            for seg in pr.split('.').filter(|s| !s.is_empty()) {
+                if seg.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(n) = seg.parse::<u64>() {
+                        pre.push(PreId::Num(n));
+                        continue;
+                    }
+                }
+                pre.push(PreId::Str(seg.to_ascii_lowercase()));
+            }
+        }
+    }
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+pub fn normalize_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    parse_semver(raw).map(|v| (v.major, v.minor, v.patch))
 }
 
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
-    match (normalize_semver(remote), normalize_semver(current)) {
+    match (parse_semver(remote), parse_semver(current)) {
         (Some(r), Some(c)) => r > c,
         _ => false,
     }
+}
+
+pub fn build_updater_http_client() -> reqwest::Client {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_UPDATE_REDIRECTS {
+            return attempt.stop();
+        }
+        if is_allowed_download_url(attempt.url().as_str()) {
+            attempt.follow()
+        } else {
+            attempt.error("Disallowed update redirect host")
+        }
+    });
+    reqwest::Client::builder()
+        .https_only(true)
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .redirect(redirect_policy)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .expect("Failed to build updater HTTPS client")
 }
 
 fn find_setup_asset(assets: &[Value]) -> (String, String, u64) {
@@ -176,8 +285,8 @@ pub async fn check_for_updates(client: &reqwest::Client) -> UpdateInfo {
 
     let mut chosen = match (sgw_opt.as_ref(), gh_opt.as_ref()) {
         (Some(s), Some(g)) => {
-            let sv = normalize_semver(&s.latest_version).unwrap_or((0, 0, 0));
-            let gv = normalize_semver(&g.latest_version).unwrap_or((0, 0, 0));
+            let sv = parse_semver(&s.latest_version);
+            let gv = parse_semver(&g.latest_version);
             if gv > sv { g.clone() } else { s.clone() }
         }
         (Some(s), None) => s.clone(),
@@ -237,6 +346,7 @@ pub fn is_allowed_download_url(raw_url: &str) -> bool {
     matches!(
         host.as_str(),
         "stormgamesworld.ru"
+            | "www.stormgamesworld.ru"
             | "github.com"
             | "api.github.com"
             | "objects.githubusercontent.com"
@@ -244,16 +354,47 @@ pub fn is_allowed_download_url(raw_url: &str) -> bool {
     )
 }
 
+fn is_hex_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn file_basename_ci(raw: &str, target_lower: &str) -> bool {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches('*')
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`');
+    let base = cleaned.rsplit(['/', '\\']).next().unwrap_or(cleaned);
+    base.eq_ignore_ascii_case(target_lower)
+}
+
 pub fn extract_expected_sha256(notes: &str, asset_name: &str) -> Option<String> {
-    let target = asset_name.to_ascii_lowercase();
+    let target = asset_name.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
     for line in notes.lines() {
-        let lower = line.to_ascii_lowercase();
-        if !target.is_empty() && !lower.contains(&target) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        for tok in line.split(|c: char| !c.is_ascii_hexdigit()) {
-            if tok.len() == 64 {
-                return Some(tok.to_ascii_lowercase());
+        // Standard sha256sum format: `<64-hex>  [*]<asset_name>`
+        let mut ws = trimmed.split_whitespace();
+        if let (Some(first), Some(second), None) = (ws.next(), ws.next(), ws.next()) {
+            if is_hex_sha256(first) && file_basename_ci(second, &target) {
+                return Some(first.to_ascii_lowercase());
+            }
+        }
+        // Structured key-value formats: `<asset_name>: <64-hex>` or `SHA256(<asset_name>)= <64-hex>`
+        if let Some((lhs, rhs)) = trimmed.split_once(':').or_else(|| trimmed.split_once('=')) {
+            let lhs_clean = lhs
+                .trim()
+                .strip_prefix("SHA256(")
+                .or_else(|| lhs.trim().strip_prefix("sha256("))
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(lhs);
+            let hash_tok = rhs.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
+            if is_hex_sha256(hash_tok) && file_basename_ci(lhs_clean, &target) {
+                return Some(hash_tok.to_ascii_lowercase());
             }
         }
     }
@@ -351,12 +492,12 @@ fn run_wintrust_verify(wide: &[u16], rev_checks: u32, prov_flags: u32) -> i32 {
 }
 
 #[cfg(target_os = "windows")]
-fn extract_authenticode_signer_subject(wide: &[u16]) -> Option<String> {
+fn extract_authenticode_signer_rdn(wide: &[u16]) -> Option<String> {
     use std::ptr;
     use windows_sys::Win32::Security::Cryptography::{
         CertCloseStore, CertFreeCertificateContext, CertGetNameStringW,
         CertGetSubjectCertificateFromStore, CryptMsgClose, CryptMsgGetParam, CryptQueryObject,
-        CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+        CERT_INFO, CERT_NAME_RDN_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
         CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE, CMSG_SIGNER_CERT_INFO_PARAM,
         HCERTSTORE, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
     };
@@ -420,11 +561,11 @@ fn extract_authenticode_signer_subject(wide: &[u16]) -> Option<String> {
                 )
             };
             if !p_cert.is_null() {
-                let mut name_buf = [0u16; 256];
+                let mut name_buf = [0u16; 512];
                 let chars = unsafe {
                     CertGetNameStringW(
                         p_cert,
-                        CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                        CERT_NAME_RDN_TYPE,
                         0,
                         ptr::null(),
                         name_buf.as_mut_ptr(),
@@ -446,53 +587,53 @@ fn extract_authenticode_signer_subject(wide: &[u16]) -> Option<String> {
     subject
 }
 
-/// Verify Windows Authenticode trust chain (with revocation check and offline-only fallback)
-/// and return the signer subject display name when present.
+/// Verify Windows Authenticode trust chain with strict certificate revocation check
+/// (fail-closed) and return the signer RDN subject when present.
 #[cfg(target_os = "windows")]
 pub fn verify_authenticode_trust(path: &std::path::Path) -> anyhow::Result<Option<String>> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Security::WinTrust::{
-        WTD_REVOCATION_CHECK_CHAIN, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE,
-        WTD_REVOKE_WHOLECHAIN,
+        WTD_REVOCATION_CHECK_CHAIN, WTD_REVOKE_WHOLECHAIN,
     };
 
-    const CERT_E_REVOCATION_FAILURE: i32 = 0x800B_010E_u32 as i32;
-    const CRYPT_E_NO_REVOCATION_CHECK: i32 = 0x8009_2012_u32 as i32;
-    const CRYPT_E_REVOCATION_OFFLINE: i32 = 0x8009_2013_u32 as i32;
-
     let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
-    let mut status = run_wintrust_verify(&wide, WTD_REVOKE_WHOLECHAIN, WTD_REVOCATION_CHECK_CHAIN);
-    if matches!(
-        status,
-        CERT_E_REVOCATION_FAILURE | CRYPT_E_NO_REVOCATION_CHECK | CRYPT_E_REVOCATION_OFFLINE
-    ) {
-        status = run_wintrust_verify(&wide, WTD_REVOKE_NONE, WTD_REVOCATION_CHECK_NONE);
-    }
+    let status = run_wintrust_verify(&wide, WTD_REVOKE_WHOLECHAIN, WTD_REVOCATION_CHECK_CHAIN);
     if status != 0 {
         anyhow::bail!("Authenticode WinVerifyTrust verification failed (status=0x{:08X})", status as u32);
     }
-    Ok(extract_authenticode_signer_subject(&wide))
+    Ok(extract_authenticode_signer_rdn(&wide))
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn verify_authenticode_trust(_path: &std::path::Path) -> anyhow::Result<Option<String>> {
-    Ok(None)
+    anyhow::bail!("Authenticode trust verification is unavailable on non-Windows platforms")
+}
+
+pub fn is_exact_storm_team_cn(rdn_subject: &str) -> bool {
+    rdn_subject.split(',').any(|part| {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            k.trim().eq_ignore_ascii_case("CN")
+                && v.trim().trim_matches('"').eq_ignore_ascii_case("STORM TEAM")
+        } else {
+            false
+        }
+    })
 }
 
 #[cfg(target_os = "windows")]
 pub fn verify_authenticode_signature(path: &std::path::Path) -> anyhow::Result<()> {
     let subject = verify_authenticode_trust(path)?
         .ok_or_else(|| anyhow::anyhow!("Authenticode signer certificate subject missing"))?;
-    if !subject.to_ascii_uppercase().contains("STORM") {
-        anyhow::bail!("Authenticode signer '{}' is not an authorized STORM publisher", subject);
+    if !is_exact_storm_team_cn(&subject) {
+        anyhow::bail!("Authenticode signer '{}' does not match CN=STORM TEAM", subject);
     }
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn verify_authenticode_signature(_path: &std::path::Path) -> anyhow::Result<()> {
-    Ok(())
+    anyhow::bail!("Authenticode signature verification is unavailable on non-Windows platforms")
 }
 
 pub async fn download_and_verify_installer(
@@ -526,9 +667,19 @@ pub async fn download_and_verify_installer(
     std::fs::create_dir_all(&upd_dir)?;
     let dest = upd_dir.join(&fname);
     let resp = client.get(url).send().await?;
+    if !is_allowed_download_url(resp.url().as_str()) {
+        let _ = std::fs::remove_dir_all(&upd_dir);
+        anyhow::bail!("Disallowed update redirect destination");
+    }
     if !resp.status().is_success() {
         let _ = std::fs::remove_dir_all(&upd_dir);
         anyhow::bail!("Update download failed: HTTP {}", resp.status());
+    }
+    if let Some(cl) = resp.content_length() {
+        if cl > MAX_UPDATE_BYTES {
+            let _ = std::fs::remove_dir_all(&upd_dir);
+            anyhow::bail!("Update installer exceeds maximum size limit (256 MB)");
+        }
     }
     let mut stream = resp.bytes_stream();
     let mut out = match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
@@ -551,6 +702,11 @@ pub async fn download_and_verify_installer(
                 return Err(e.into());
             }
         };
+        if total.saturating_add(b.len() as u64) > MAX_UPDATE_BYTES {
+            drop(out);
+            let _ = std::fs::remove_dir_all(&upd_dir);
+            anyhow::bail!("Update installer exceeds maximum size limit (256 MB)");
+        }
         if mz_len < 2 {
             let take = (2 - mz_len).min(b.len());
             mz_head[mz_len..mz_len + take].copy_from_slice(&b[..take]);

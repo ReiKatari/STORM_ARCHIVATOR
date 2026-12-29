@@ -1605,9 +1605,9 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
         Some(opts.encoding.as_str())
     };
     let (mut entries, _) = parse_zip_cd(&mmap, enc_ov)?;
-    let cd_meta: Vec<(bool, u32)> = entries
+    let cd_meta: Vec<(bool, u32, u16, u16)> = entries
         .iter()
-        .map(|e| ((e.flags & GP_UTF8) != 0, e.ext_attr))
+        .map(|e| ((e.flags & GP_UTF8) != 0, e.ext_attr, e.dos_time, e.dos_date))
         .collect();
 
     entries.retain(|e| !is_os_junk_entry(&e.name));
@@ -1707,13 +1707,18 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                     return;
                 }
                 if !overwrite && out_path.exists() {
-                    files_done.fetch_add(1, Ordering::Relaxed);
+                    let bd = bytes_done.fetch_add(entry.uncomp_size, Ordering::Relaxed) + entry.uncomp_size;
+                    let fd = files_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress.on_progress(bd, total_bytes, fd, files_total, &entry.name);
                     return;
                 }
                 let Some(payload) = locate_payload(&mmap, entry.local_offset, entry.comp_size) else {
                     if let Ok(mut slot) = err_slot.lock() {
-                        *slot = Some(format!("Corrupt offset for {}", entry.name));
+                        if slot.is_none() {
+                            *slot = Some(format!("Corrupt offset for {}", entry.name));
+                        }
                     }
+                    cancelled.store(true, Ordering::Relaxed);
                     return;
                 };
 
@@ -1864,6 +1869,7 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
                             *slot = Some(format!("{}: {e}", entry.name));
                         }
                     }
+                    cancelled.store(true, Ordering::Relaxed);
                 }
 
                 let bd = bytes_done.fetch_add(entry.uncomp_size, Ordering::Relaxed) + entry.uncomp_size;
@@ -1873,11 +1879,11 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
         );
     });
 
-    if cancelled.load(Ordering::Relaxed) {
-        return Err(anyhow!("Cancelled"));
-    }
     if let Some(msg) = err_slot.lock().ok().and_then(|s| s.clone()) {
         return Err(anyhow!(msg));
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(anyhow!("Cancelled"));
     }
     progress.on_progress(total_bytes, total_bytes, files_total, files_total, "Done");
     Ok((files_total, total_bytes))
@@ -1886,7 +1892,7 @@ pub fn extract_zip(opts: &ExtractOptions, progress: Arc<dyn ProgressSink>) -> Re
 fn extract_zip_fallback(
     arch_path: &Path,
     plan: &SmartExtractPlan,
-    cd_meta: &[(bool, u32)],
+    cd_meta: &[(bool, u32, u16, u16)],
     opts: &ExtractOptions,
     progress: Arc<dyn ProgressSink>,
 ) -> Result<(usize, u64)> {
@@ -1918,7 +1924,7 @@ fn extract_zip_fallback(
         if !progress.check_control() {
             return Err(anyhow!("Cancelled"));
         }
-        let (gp_utf8, ext_attr) = cd_meta.get(i).copied().unwrap_or((false, 0));
+        let (gp_utf8, ext_attr, dos_time, dos_date) = cd_meta.get(i).copied().unwrap_or((false, 0, 0, 0));
         if ((ext_attr >> 16) & 0o170000) == 0o120000 {
             return Err(anyhow!("Symlink entry rejected in ZIP archive at index {i}"));
         }
@@ -1964,6 +1970,13 @@ fn extract_zip_fallback(
         let mut out_f = BufWriter::with_capacity(2 * 1024 * 1024, File::create(&out_p)?);
         let n = std::io::copy(&mut entry, &mut out_f)?;
         out_f.flush()?;
+        if opts.preserve_timestamps {
+            if let Some(st) = dos_to_system_time(dos_time, dos_date) {
+                if let Ok(inner_f) = out_f.into_inner() {
+                    let _ = inner_f.set_modified(st);
+                }
+            }
+        }
         extracted_files += 1;
         extracted_bytes += n;
         progress.on_progress(extracted_bytes, total_bytes, extracted_files, total, &norm);

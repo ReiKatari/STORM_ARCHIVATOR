@@ -540,6 +540,48 @@ fn unregister_win11_sparse_package() {
     );
 }
 
+#[cfg(target_os = "windows")]
+fn system_file_assoc_menu_key(ext: &str) -> String {
+    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    format!(r"Software\Classes\SystemFileAssociations\.{clean}\shell\STORM_ARCHIVATOR")
+}
+
+#[cfg(target_os = "windows")]
+fn remove_system_file_assoc_menus() {
+    for ext in crate::engine::entropy::ALL_ASSOCIATED_EXTENSIONS {
+        reg_delete_tree(&system_file_assoc_menu_key(ext));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn remove_all_classic_menus() {
+    for r in CLASSIC_MENU_ROOTS {
+        reg_delete_tree(r);
+    }
+    remove_system_file_assoc_menus();
+}
+
+#[cfg(target_os = "windows")]
+fn classic_shell_ext_dll_path() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dll = exe.parent()?.join("storm_shell_ext.dll");
+    if dll.exists() {
+        Some(dll.to_string_lossy().to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn register_classic_com_menu_entry(base: &str, exe: &str) -> Result<()> {
+    reg_delete_tree(base);
+    reg_set_sz(base, Some("MUIVerb"), "STORM ARCHIVATOR")?;
+    reg_set_sz(base, Some("Icon"), &format!("{exe},0"))?;
+    reg_set_sz(base, Some("MultiSelectModel"), "Player")?;
+    reg_set_sz(base, Some("ExplorerCommandHandler"), SHELL_EXT_CLSID_BRACED)?;
+    Ok(())
+}
+
 /// Idempotently ensure the Windows 11 top-level modern context menu Sparse Package is registered.
 pub fn ensure_win11_sparse_package(_lang: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
@@ -549,6 +591,7 @@ pub fn ensure_win11_sparse_package(_lang: &str) -> Result<()> {
             reg_delete_tree(CLASSIC_MENU_ROOTS[0]);
             reg_delete_tree(CLASSIC_MENU_ROOTS[1]);
             reg_delete_tree(CLASSIC_MENU_ROOTS[3]);
+            remove_system_file_assoc_menus();
             notify_shell_changed();
         }
         return Ok(());
@@ -562,9 +605,7 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
         if !enabled {
-            for r in CLASSIC_MENU_ROOTS {
-                reg_delete_tree(r);
-            }
+            remove_all_classic_menus();
             unregister_win11_sparse_package();
             notify_shell_changed();
             return Ok(());
@@ -573,7 +614,7 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
         let exe = std::env::current_exe()?.to_string_lossy().to_string();
         let lbl = ctx_labels(lang);
 
-        let install_menu = |base: &str, arg_token: &str, include_archive_ops: bool| -> Result<()> {
+        let install_static_menu = |base: &str, arg_token: &str, include_archive_ops: bool| -> Result<()> {
             reg_delete_tree(base);
             reg_set_sz(base, Some("MUIVerb"), "STORM ARCHIVATOR")?;
             reg_set_sz(base, Some("Icon"), &format!("{exe},0"))?;
@@ -581,11 +622,14 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
             reg_set_sz(base, Some("MultiSelectModel"), "Player")?;
 
             let mut idx = 0usize;
-            let mut add = |label: &str, cmd_args: String, sep_before: bool| -> Result<()> {
+            let mut add = |label: &str, cmd_args: String, sep_before: bool, multi_model: &str, applies_to: Option<&str>| -> Result<()> {
                 let k = format!(r"{base}\shell\{idx:02}_item");
                 reg_set_sz(&k, Some("MUIVerb"), label)?;
                 reg_set_sz(&k, Some("Icon"), &format!("{exe},0"))?;
-                reg_set_sz(&k, Some("MultiSelectModel"), "Player")?;
+                reg_set_sz(&k, Some("MultiSelectModel"), multi_model)?;
+                if let Some(aqs) = applies_to {
+                    reg_set_sz(&k, Some("AppliesTo"), aqs)?;
+                }
                 if sep_before {
                     reg_set_dword(&k, "CommandFlags", 0x08)?;
                 }
@@ -595,19 +639,21 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
             };
 
             if include_archive_ops {
-                add(lbl.open, format!("\"{arg_token}\""), false)?;
-                add(lbl.extract_smart, format!("--extract-smart \"{arg_token}\""), false)?;
-                add(lbl.extract_here, format!("--extract-here \"{arg_token}\""), false)?;
-                add(lbl.extract_to_folder, format!("--extract-to-folder \"{arg_token}\""), false)?;
-                add(lbl.extract_each, format!("--extract-each \"{arg_token}\""), false)?;
-                add(lbl.extract_prompt, format!("--extract-prompt \"{arg_token}\""), false)?;
-                add(lbl.test, format!("--test \"{arg_token}\""), false)?;
+                const NON_DIR_AQS: &str = r#"System.ItemType:<>"Directory""#;
+                add(lbl.open, format!("\"{arg_token}\""), false, "Player", Some(NON_DIR_AQS))?;
+                add(lbl.extract_smart, format!("--extract-smart \"{arg_token}\""), false, "Player", Some(NON_DIR_AQS))?;
+                add(lbl.extract_here, format!("--extract-here \"{arg_token}\""), false, "Player", Some(NON_DIR_AQS))?;
+                // Single-vs-multi parity with Win11 COM: hide ExtractToFolder on multi-select, keep ExtractEach
+                add(lbl.extract_to_folder, format!("--extract-to-folder \"{arg_token}\""), false, "Single", Some(NON_DIR_AQS))?;
+                add(lbl.extract_each, format!("--extract-each \"{arg_token}\""), false, "Player", Some(NON_DIR_AQS))?;
+                add(lbl.extract_prompt, format!("--extract-prompt \"{arg_token}\""), false, "Player", Some(NON_DIR_AQS))?;
+                add(lbl.test, format!("--test \"{arg_token}\""), false, "Player", Some(NON_DIR_AQS))?;
             }
-            add(lbl.pack_dialog, format!("--pack-dialog \"{arg_token}\""), include_archive_ops)?;
-            add(lbl.pack_zip, format!("--pack-zip \"{arg_token}\""), false)?;
-            add(lbl.pack_rar, format!("--pack-rar \"{arg_token}\""), false)?;
-            add(lbl.pack_7z, format!("--pack-7z \"{arg_token}\""), false)?;
-            add(lbl.pack_zst, format!("--pack-zst \"{arg_token}\""), false)?;
+            add(lbl.pack_dialog, format!("--pack-dialog \"{arg_token}\""), include_archive_ops, "Player", None)?;
+            add(lbl.pack_zip, format!("--pack-zip \"{arg_token}\""), false, "Player", None)?;
+            add(lbl.pack_rar, format!("--pack-rar \"{arg_token}\""), false, "Player", None)?;
+            add(lbl.pack_7z, format!("--pack-7z \"{arg_token}\""), false, "Player", None)?;
+            add(lbl.pack_zst, format!("--pack-zst \"{arg_token}\""), false, "Player", None)?;
             Ok(())
         };
 
@@ -617,11 +663,31 @@ pub fn set_context_menu(enabled: bool, lang: &str) -> Result<()> {
             reg_delete_tree(CLASSIC_MENU_ROOTS[0]);
             reg_delete_tree(CLASSIC_MENU_ROOTS[1]);
             reg_delete_tree(CLASSIC_MENU_ROOTS[3]);
+            remove_system_file_assoc_menus();
+        } else if let Some(dll_path) = classic_shell_ext_dll_path() {
+            // Win10 classic ExplorerCommandHandler using storm_shell_ext.dll (full dynamic labels & single/multi parity)
+            reg_set_sz(SHELL_EXT_CLSID_KEY, None, "STORM ARCHIVATOR")?;
+            let inproc = format!(r"{SHELL_EXT_CLSID_KEY}\InprocServer32");
+            reg_set_sz(&inproc, None, &dll_path)?;
+            reg_set_sz(&inproc, Some("ThreadingModel"), "Apartment")?;
+
+            register_classic_com_menu_entry(CLASSIC_MENU_ROOTS[0], &exe)?;
+            register_classic_com_menu_entry(CLASSIC_MENU_ROOTS[1], &exe)?;
+            register_classic_com_menu_entry(CLASSIC_MENU_ROOTS[3], &exe)?;
+            for ext in crate::engine::entropy::ALL_ASSOCIATED_EXTENSIONS {
+                let key = system_file_assoc_menu_key(ext);
+                register_classic_com_menu_entry(&key, &exe)?;
+            }
         } else {
-            // Pack-only menu on arbitrary files and folders; full archive menu on associated archive ProgID
-            install_menu(CLASSIC_MENU_ROOTS[0], "%1", false)?;
-            install_menu(CLASSIC_MENU_ROOTS[1], "%1", false)?;
-            install_menu(CLASSIC_MENU_ROOTS[3], "%1", true)?;
+            // Static registry fallback when storm_shell_ext.dll is not present alongside the binary
+            reg_delete_tree(SHELL_EXT_CLSID_KEY);
+            install_static_menu(CLASSIC_MENU_ROOTS[0], "%1", false)?;
+            install_static_menu(CLASSIC_MENU_ROOTS[1], "%1", false)?;
+            install_static_menu(CLASSIC_MENU_ROOTS[3], "%1", true)?;
+            for ext in crate::engine::entropy::ALL_ASSOCIATED_EXTENSIONS {
+                let key = system_file_assoc_menu_key(ext);
+                install_static_menu(&key, "%1", true)?;
+            }
         }
 
         // Background menu only opens app
@@ -721,7 +787,9 @@ pub fn clear_file_associations(extensions: &[String]) -> Result<()> {
             }
         }
         reg_delete_tree(r"Software\Classes\STORM.ARCHIVATOR.Archive");
-        reg_delete_tree(r"Software\STORM ARCHIVATOR\Capabilities");
+        reg_delete_tree(r"Software\STORM ARCHIVATOR");
+        reg_delete_tree(r"Software\Microsoft\Windows\CurrentVersion\App Paths\STORM ARCHIVATOR.exe");
+        reg_delete_tree(r"Software\Microsoft\Windows\CurrentVersion\App Paths\storm_archivator.exe");
         let reg_apps = to_wide(r"Software\RegisteredApplications");
         let app_vn = to_wide("STORM ARCHIVATOR");
         let mut rahk: HKEY = ptr::null_mut();
@@ -777,5 +845,22 @@ mod tests {
         assert_eq!(ctx_labels("ur").extract_prompt, "فائلیں نکالیں...");
         assert_eq!(ctx_labels("ru").extract_each, "Распаковать каждый архив в свою папку");
         assert_eq!(ctx_labels("en").extract_each, "Extract each archive to its own folder");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_system_file_assoc_menu_keys_cover_all_archives() {
+        let exts = crate::engine::entropy::ALL_ASSOCIATED_EXTENSIONS;
+        for required in ["zip", "7z", "rar", "zst", "iso", "001", "r00", "z01", "tar", "gz", "xz", "bz2", "lz4"] {
+            assert!(exts.contains(&required), "missing required ext {required}");
+        }
+        assert_eq!(
+            system_file_assoc_menu_key(".ZIP"),
+            r"Software\Classes\SystemFileAssociations\.zip\shell\STORM_ARCHIVATOR"
+        );
+        assert_eq!(
+            system_file_assoc_menu_key("001"),
+            r"Software\Classes\SystemFileAssociations\.001\shell\STORM_ARCHIVATOR"
+        );
     }
 }
